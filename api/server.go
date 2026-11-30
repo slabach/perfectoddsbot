@@ -26,15 +26,7 @@ func NewServer(s *discordgo.Session, db *gorm.DB) *Server {
 		log.Println("Warning: SESSION_SECRET not set; using ephemeral in-memory secret for web sessions")
 	}
 
-	baseURL := strings.TrimSpace(os.Getenv("WEB_BASE_URL"))
-	if baseURL == "" {
-		port := strings.TrimSpace(os.Getenv("PORT"))
-		if port == "" {
-			port = "8080"
-		}
-		baseURL = "http://localhost:" + port
-	}
-	baseURL = strings.TrimRight(baseURL, "/")
+	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("WEB_BASE_URL")), "/")
 
 	authMgr := &auth.Manager{
 		Session:       s,
@@ -131,16 +123,13 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// StartServer launches the embedded API & web console HTTP server in the background when enabled or PORT is set.
+// StartServer launches the embedded API & web console HTTP server in the background on :$PORT (default :8080).
 func StartServer(s *discordgo.Session, db *gorm.DB) {
-	port := strings.TrimSpace(os.Getenv("PORT"))
-	webEnabled := strings.EqualFold(strings.TrimSpace(os.Getenv("WEB_ENABLED")), "true")
-	clientID := strings.TrimSpace(os.Getenv("DISCORD_CLIENT_ID"))
-
-	if port == "" && !webEnabled && clientID == "" {
-		log.Println("Web console disabled (set PORT, WEB_ENABLED=true, or DISCORD_CLIENT_ID to enable)")
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("WEB_ENABLED")), "false") {
+		log.Println("Web console explicitly disabled via WEB_ENABLED=false")
 		return
 	}
+	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = "8080"
 	}
@@ -153,7 +142,7 @@ func StartServer(s *discordgo.Session, db *gorm.DB) {
 	}
 
 	go func() {
-		log.Printf("PerfectOddsBot API & web console listening on :%s (base URL: %s)", port, srv.Auth.BaseURL)
+		log.Printf("PerfectOddsBot API & web console listening on :%s", port)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Printf("API server error: %v", err)
 		}

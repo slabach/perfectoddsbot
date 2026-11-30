@@ -40,7 +40,7 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 	shareURL := ""
 	if g.WatchlistShareToken != nil && *g.WatchlistShareToken != "" {
-		shareURL = strings.TrimRight(h.BaseURL, "/") + "/share/" + *g.WatchlistShareToken
+		shareURL = auth.RequestBaseURL(r, h.BaseURL) + "/share/" + *g.WatchlistShareToken
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -185,7 +185,7 @@ func (h *Handler) HandleGenerateShareLink(w http.ResponseWriter, r *http.Request
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"token":    token,
-		"shareUrl": strings.TrimRight(h.BaseURL, "/") + "/share/" + token,
+		"shareUrl": auth.RequestBaseURL(r, h.BaseURL) + "/share/" + token,
 	})
 }
 

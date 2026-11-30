@@ -129,12 +129,36 @@ func (m *Manager) VerifySession(token string) (*SessionData, error) {
 	return &data, nil
 }
 
-func (m *Manager) isSecureCookie() bool {
-	return strings.HasPrefix(strings.ToLower(m.BaseURL), "https://")
+// RequestBaseURL returns the configured BaseURL override if set, or infers scheme + host from the incoming HTTP request.
+func RequestBaseURL(r *http.Request, configuredBaseURL string) string {
+	if trimmed := strings.TrimRight(strings.TrimSpace(configuredBaseURL), "/"); trimmed != "" {
+		return trimmed
+	}
+	if r == nil {
+		return "http://localhost:8080"
+	}
+	scheme := "http"
+	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		scheme = strings.Split(proto, ",")[0]
+	} else if r.TLS != nil {
+		scheme = "https"
+	}
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = r.Host
+	}
+	if host == "" {
+		host = "localhost:8080"
+	}
+	return strings.TrimRight(fmt.Sprintf("%s://%s", strings.TrimSpace(scheme), host), "/")
 }
 
-func (m *Manager) oauthRedirectURI() string {
-	return strings.TrimRight(m.BaseURL, "/") + "/auth/discord/callback"
+func (m *Manager) isSecureCookie(r *http.Request) bool {
+	return strings.HasPrefix(strings.ToLower(RequestBaseURL(r, m.BaseURL)), "https://")
+}
+
+func (m *Manager) oauthRedirectURI(r *http.Request) string {
+	return RequestBaseURL(r, m.BaseURL) + "/auth/discord/callback"
 }
 
 func (m *Manager) HandleDiscordLogin(w http.ResponseWriter, r *http.Request) {
@@ -149,14 +173,14 @@ func (m *Manager) HandleDiscordLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    state,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   m.isSecureCookie(),
+		Secure:   m.isSecureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   600,
 	})
 
 	params := url.Values{}
 	params.Set("client_id", m.ClientID)
-	params.Set("redirect_uri", m.oauthRedirectURI())
+	params.Set("redirect_uri", m.oauthRedirectURI(r))
 	params.Set("response_type", "code")
 	params.Set("scope", "identify guilds")
 	params.Set("state", state)
@@ -188,7 +212,7 @@ func (m *Manager) HandleDiscordCallback(w http.ResponseWriter, r *http.Request) 
 	form.Set("client_secret", m.ClientSecret)
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
-	form.Set("redirect_uri", m.oauthRedirectURI())
+	form.Set("redirect_uri", m.oauthRedirectURI(r))
 
 	tokenReq, _ := http.NewRequest(http.MethodPost, discordAPIBase+"/oauth2/token", strings.NewReader(form.Encode()))
 	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -264,7 +288,7 @@ func (m *Manager) HandleDiscordCallback(w http.ResponseWriter, r *http.Request) 
 		Value:    signed,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   m.isSecureCookie(),
+		Secure:   m.isSecureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(ttl),
 	})
@@ -284,7 +308,7 @@ func (m *Manager) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   m.isSecureCookie(),
+		Secure:   m.isSecureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})

@@ -81,7 +81,7 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 
 	shareURL := ""
 	if gCtx.Guild.WatchlistShareToken != nil && *gCtx.Guild.WatchlistShareToken != "" {
-		shareURL = strings.TrimRight(h.BaseURL, "/") + "/share/" + *gCtx.Guild.WatchlistShareToken
+		shareURL = auth.RequestBaseURL(r, h.BaseURL) + "/share/" + *gCtx.Guild.WatchlistShareToken
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
