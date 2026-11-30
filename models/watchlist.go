@@ -1,0 +1,274 @@
+package models
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+const (
+	MediaTypeMovie = "movie"
+	MediaTypeTV    = "tv"
+	MediaTypeGame  = "game"
+
+	WatchlistStatusUnwatched = "unwatched"
+	WatchlistStatusWatching  = "watching"
+	WatchlistStatusWatched   = "watched"
+
+	ScheduleTypeNone    = "none"
+	ScheduleTypeMonthly = "monthly"
+	ScheduleTypeWeekly  = "weekly"
+
+	ActivityCategoryWatchlist = "watchlist"
+	ActivityCategoryPoll      = "poll"
+	ActivityCategorySpin      = "spin"
+	ActivityCategoryRating    = "rating"
+	ActivityCategoryBet       = "bet"
+	ActivityCategoryConsole   = "console"
+)
+
+type WatchlistList struct {
+	gorm.Model
+	ID                uint       `gorm:"primaryKey"`
+	GuildID           string     `gorm:"index;size:64"`
+	OwnerDiscordID    string     `gorm:"index;size:64"`
+	IsPersonal        bool       `gorm:"default:false;index"`
+	IsDefault         bool       `gorm:"default:false"`
+	Name              string     `gorm:"size:128;not null"`
+	Slug              string     `gorm:"index;size:128;not null"`
+	AllowedMediaTypes string     `gorm:"size:64;default:'movie,tv'"`
+	MaxItemsPerUser   int        `gorm:"default:0"`
+	BettingEnabled    bool       `gorm:"default:true"`
+	ChannelID         string     `gorm:"size:64"`
+	ScheduleType      string     `gorm:"size:16;default:'none'"`
+	ScheduleDay       int        `gorm:"default:1"`
+	ScheduleHour      int        `gorm:"default:12"`
+	ScheduleTimezone  string     `gorm:"size:64;default:'America/New_York'"`
+	LastSpunAt        *time.Time
+	NextSpinAt        *time.Time `gorm:"index"`
+}
+
+func (l *WatchlistList) normalize() {
+	if l == nil {
+		return
+	}
+	if strings.TrimSpace(l.AllowedMediaTypes) == "" {
+		l.AllowedMediaTypes = MediaTypeMovie + "," + MediaTypeTV
+	}
+	if strings.TrimSpace(l.ScheduleType) == "" {
+		l.ScheduleType = ScheduleTypeNone
+	}
+	if strings.TrimSpace(l.ScheduleTimezone) == "" {
+		l.ScheduleTimezone = "America/New_York"
+	}
+}
+
+func (l *WatchlistList) BeforeCreate(tx *gorm.DB) error {
+	l.normalize()
+	return nil
+}
+
+func (l *WatchlistList) BeforeSave(tx *gorm.DB) error {
+	l.normalize()
+	return nil
+}
+
+func (l *WatchlistList) AllowedTypesSlice() []string {
+	if l == nil || strings.TrimSpace(l.AllowedMediaTypes) == "" {
+		return []string{MediaTypeMovie, MediaTypeTV}
+	}
+	parts := strings.Split(l.AllowedMediaTypes, ",")
+	var out []string
+	for _, p := range parts {
+		trimmed := strings.ToLower(strings.TrimSpace(p))
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return []string{MediaTypeMovie, MediaTypeTV}
+	}
+	return out
+}
+
+func (l *WatchlistList) AllowsMediaType(mediaType string) bool {
+	target := strings.ToLower(strings.TrimSpace(mediaType))
+	for _, allowed := range l.AllowedTypesSlice() {
+		if allowed == target {
+			return true
+		}
+	}
+	return false
+}
+
+type WatchlistItem struct {
+	gorm.Model
+	ID                uint          `gorm:"primaryKey"`
+	ListID            uint          `gorm:"index;not null"`
+	List              WatchlistList `gorm:"foreignKey:ListID"`
+	GuildID           string        `gorm:"index;size:64"`
+	MediaType         string        `gorm:"size:16;not null"`
+	ExternalSource    string        `gorm:"size:32;not null"`
+	ExternalID        string        `gorm:"index;size:64;not null"`
+	IMDbID            string        `gorm:"size:32"`
+	Title             string        `gorm:"size:255;not null"`
+	ReleaseYear       int
+	Overview          string     `gorm:"type:text"`
+	PosterURL         string     `gorm:"size:512"`
+	TrailerURL        string     `gorm:"size:512"`
+	RuntimeMinutes    int
+	ExternalRating    float64
+	GenresJSON        string     `gorm:"type:json"`
+	ProvidersJSON     string     `gorm:"type:json"`
+	Status            string     `gorm:"size:16;default:'unwatched';index"`
+	AddedByDiscordID  string     `gorm:"index;size:64"`
+	AddedByUsername   string     `gorm:"size:128"`
+	SelectedAt        *time.Time
+	WatchedAt         *time.Time
+	MetadataUpdatedAt *time.Time
+	Tags              []WatchlistTag `gorm:"many2many:watchlist_item_tags;"`
+}
+
+func (i *WatchlistItem) normalizeJSONFields() {
+	if i == nil {
+		return
+	}
+	if strings.TrimSpace(i.GenresJSON) == "" {
+		i.GenresJSON = "[]"
+	}
+	if strings.TrimSpace(i.ProvidersJSON) == "" {
+		i.ProvidersJSON = "{}"
+	}
+	if strings.TrimSpace(i.Status) == "" {
+		i.Status = WatchlistStatusUnwatched
+	}
+}
+
+func (i *WatchlistItem) BeforeCreate(tx *gorm.DB) error {
+	i.normalizeJSONFields()
+	return nil
+}
+
+func (i *WatchlistItem) BeforeSave(tx *gorm.DB) error {
+	i.normalizeJSONFields()
+	return nil
+}
+
+func (i *WatchlistItem) GenresSlice() []string {
+	if i == nil || strings.TrimSpace(i.GenresJSON) == "" {
+		return []string{}
+	}
+	var genres []string
+	if err := json.Unmarshal([]byte(i.GenresJSON), &genres); err != nil {
+		return []string{}
+	}
+	return genres
+}
+
+func (i *WatchlistItem) ProvidersMap() map[string][]string {
+	if i == nil || strings.TrimSpace(i.ProvidersJSON) == "" {
+		return map[string][]string{}
+	}
+	var providers map[string][]string
+	if err := json.Unmarshal([]byte(i.ProvidersJSON), &providers); err != nil {
+		return map[string][]string{}
+	}
+	return providers
+}
+
+type WatchlistTag struct {
+	gorm.Model
+	ID      uint   `gorm:"primaryKey"`
+	GuildID string `gorm:"uniqueIndex:idx_tag_guild_slug;size:64"`
+	Name    string `gorm:"size:64;not null"`
+	Slug    string `gorm:"uniqueIndex:idx_tag_guild_slug;size:64;not null"`
+}
+
+type WatchlistItemTag struct {
+	WatchlistItemID uint `gorm:"primaryKey"`
+	WatchlistTagID  uint `gorm:"primaryKey"`
+}
+
+type WatchlistRating struct {
+	gorm.Model
+	ID              uint    `gorm:"primaryKey"`
+	WatchlistItemID uint    `gorm:"uniqueIndex:idx_rating_item_user;not null"`
+	GuildID         string  `gorm:"index;size:64"`
+	UserDiscordID   string  `gorm:"uniqueIndex:idx_rating_item_user;size:64;not null"`
+	Username        string  `gorm:"size:128"`
+	Score           float64 `gorm:"not null"`
+	Review          string  `gorm:"type:text"`
+}
+
+type WatchlistPoll struct {
+	gorm.Model
+	ID               uint       `gorm:"primaryKey"`
+	ListID           uint       `gorm:"index;not null"`
+	GuildID          string     `gorm:"index;size:64;not null"`
+	ChannelID        string     `gorm:"size:64"`
+	MessageID        string     `gorm:"size:64"`
+	Title            string     `gorm:"size:255;not null"`
+	CreatedByDiscord string     `gorm:"size:64"`
+	IsQuickCheck     bool       `gorm:"default:false"`
+	MultiVote        bool       `gorm:"default:false"`
+	ExpiresAt        *time.Time `gorm:"index"`
+	Closed           bool       `gorm:"default:false;index"`
+	WinnerItemID     *uint
+	Options          []WatchlistPollOption `gorm:"foreignKey:PollID"`
+}
+
+type WatchlistPollOption struct {
+	gorm.Model
+	ID              uint   `gorm:"primaryKey"`
+	PollID          uint   `gorm:"index;not null"`
+	WatchlistItemID *uint  `gorm:"index"`
+	Label           string `gorm:"size:255;not null"`
+}
+
+type WatchlistPollVote struct {
+	gorm.Model
+	ID            uint   `gorm:"primaryKey"`
+	PollID        uint   `gorm:"index;not null"`
+	OptionID      uint   `gorm:"index;not null"`
+	UserDiscordID string `gorm:"index;size:64;not null"`
+}
+
+type WatchlistSpinPool struct {
+	gorm.Model
+	ID           uint    `gorm:"primaryKey"`
+	ListID       uint    `gorm:"index;not null"`
+	GuildID      string  `gorm:"index;size:64;not null"`
+	ChannelID    string  `gorm:"size:64"`
+	MessageID    string  `gorm:"size:64"`
+	Locked       bool    `gorm:"default:false"`
+	Resolved     bool    `gorm:"default:false;index"`
+	WinnerItemID *uint
+	TotalPool    float64 `gorm:"default:0"`
+	Wagers       []WatchlistSpinWager `gorm:"foreignKey:PoolID"`
+}
+
+type WatchlistSpinWager struct {
+	gorm.Model
+	ID              uint    `gorm:"primaryKey"`
+	PoolID          uint    `gorm:"index;not null"`
+	UserID          uint    `gorm:"index;not null"`
+	DiscordID       string  `gorm:"index;size:64;not null"`
+	WatchlistItemID uint    `gorm:"index;not null"`
+	Amount          float64 `gorm:"not null"`
+	Paid            bool    `gorm:"default:false"`
+}
+
+type WatchlistActivity struct {
+	gorm.Model
+	ID             uint   `gorm:"primaryKey"`
+	GuildID        string `gorm:"index;size:64;not null"`
+	ListID         *uint  `gorm:"index"`
+	ActorDiscordID string `gorm:"index;size:64"`
+	ActorName      string `gorm:"size:128"`
+	Category       string `gorm:"index;size:32;not null"`
+	Action         string `gorm:"size:64;not null"`
+	TargetTitle    string `gorm:"size:255"`
+	Details        string `gorm:"type:text"`
+}

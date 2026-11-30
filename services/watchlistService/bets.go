@@ -1,0 +1,845 @@
+package watchlistService
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"perfectOddsBot/models"
+	"perfectOddsBot/services/betService"
+	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/messageService"
+	"strconv"
+	"strings"
+
+	"github.com/bwmarrin/discordgo"
+	"gorm.io/gorm"
+)
+
+func init() {
+	// Register fair-safe spin pool lock & auto-settlement hooks with Phase 2's ExecuteWheelSpin.
+	SetSpinHooks(LockSpinPoolsForList, SettleSpinPoolsForList)
+}
+
+type ParimutuelPayout struct {
+	WagerID   uint
+	UserID    uint
+	DiscordID string
+	Stake     float64
+	Payout    float64
+	IsRefund  bool
+}
+
+type ParimutuelSummary struct {
+	TotalPool        float64
+	WinningStake     float64
+	RefundedAll      bool
+	Payouts          []ParimutuelPayout
+	WinningWagerCnt  int
+	LosingWagerCnt   int
+}
+
+// ComputeParimutuelPayouts calculates proportional payouts for a wheel-spin prediction pool.
+// If nobody backed the winning item, every wager is refunded 100%.
+func ComputeParimutuelPayouts(wagers []models.WatchlistSpinWager, winnerItemID uint) ParimutuelSummary {
+	summary := ParimutuelSummary{}
+	if len(wagers) == 0 {
+		return summary
+	}
+
+	for _, w := range wagers {
+		summary.TotalPool += w.Amount
+		if w.WatchlistItemID == winnerItemID {
+			summary.WinningStake += w.Amount
+			summary.WinningWagerCnt++
+		} else {
+			summary.LosingWagerCnt++
+		}
+	}
+
+	if summary.WinningStake <= 0 {
+		summary.RefundedAll = true
+		for _, w := range wagers {
+			summary.Payouts = append(summary.Payouts, ParimutuelPayout{
+				WagerID:   w.ID,
+				UserID:    w.UserID,
+				DiscordID: w.DiscordID,
+				Stake:     w.Amount,
+				Payout:    math.Round(w.Amount*10) / 10,
+				IsRefund:  true,
+			})
+		}
+		return summary
+	}
+
+	for _, w := range wagers {
+		if w.WatchlistItemID != winnerItemID {
+			continue
+		}
+		share := (w.Amount / summary.WinningStake) * summary.TotalPool
+		summary.Payouts = append(summary.Payouts, ParimutuelPayout{
+			WagerID:   w.ID,
+			UserID:    w.UserID,
+			DiscordID: w.DiscordID,
+			Stake:     w.Amount,
+			Payout:    math.Round(share*10) / 10,
+			IsRefund:  false,
+		})
+	}
+	return summary
+}
+
+// EvaluateRatingOverUnder determines the winning option for a Rating Over/Under bet:
+// 1 = Over, 2 = Under, 0 = exact push (refund).
+func EvaluateRatingOverUnder(avgRating float64, line float64) int {
+	// Compare at 1-decimal precision to avoid floating point artifacts.
+	avgRounded := math.Round(avgRating*10) / 10
+	lineRounded := math.Round(line*10) / 10
+	if avgRounded > lineRounded {
+		return 1
+	}
+	if avgRounded < lineRounded {
+		return 2
+	}
+	return 0
+}
+
+func handleBetGroup(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
+	if !common.IsAdmin(s, i) {
+		respondEphemeral(s, i, "Only server admins can open watchlist bets.")
+		return
+	}
+	if len(opts) == 0 {
+		respondEphemeral(s, i, "Please specify a bet type (`rating-ou` or `spin-pool`).")
+		return
+	}
+
+	action := opts[0]
+	switch action.Name {
+	case "rating-ou":
+		handleCreateRatingOUBet(s, i, db, guild, action.Options)
+	case "spin-pool":
+		handleCreateSpinPool(s, i, db, guild, action.Options)
+	default:
+		respondEphemeral(s, i, fmt.Sprintf("Unknown bet subcommand `%s`.", action.Name))
+	}
+}
+
+func handleCreateRatingOUBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
+	m := optionMap(opts)
+	userID, username := interactionUser(i)
+
+	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+	if list.IsPersonal {
+		respondEphemeral(s, i, "Watchlist bets are only available on shared server lists.")
+		return
+	}
+	if !list.BettingEnabled {
+		respondEphemeral(s, i, fmt.Sprintf("Betting is disabled on **%s**. Enable it via `/watchlist lists config`.", list.Name))
+		return
+	}
+
+	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	rawLine := getStringOpt(m, "line")
+	line, err := ParseAndValidateScore(rawLine)
+	if err != nil {
+		respondEphemeral(s, i, fmt.Sprintf("Invalid Over/Under line: %v", err))
+		return
+	}
+
+	oddsOver := -110
+	oddsUnder := -110
+	if v, ok := getIntOpt(m, "odds-over"); ok && v != 0 {
+		oddsOver = v
+	}
+	if v, ok := getIntOpt(m, "odds-under"); ok && v != 0 {
+		oddsUnder = v
+	}
+
+	opt1 := fmt.Sprintf("Over %.1f", line)
+	opt2 := fmt.Sprintf("Under %.1f", line)
+	description := fmt.Sprintf("🎬 %s — Server Rating Over/Under %.1f", item.Title, line)
+	itemID := item.ID
+	lineCopy := line
+
+	bet := models.Bet{
+		Description:     description,
+		Option1:         opt1,
+		Option2:         opt2,
+		Odds1:           oddsOver,
+		Odds2:           oddsUnder,
+		Active:          true,
+		GuildID:         guild.GuildID,
+		ChannelID:       i.ChannelID,
+		AdminCreated:    true,
+		WatchlistItemID: &itemID,
+		RatingOverUnder: &lineCopy,
+	}
+	if err := db.Create(&bet).Error; err != nil {
+		common.SendError(s, i, err, db)
+		return
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title:       "📢 Watchlist Rating Over/Under Bet",
+		Description: fmt.Sprintf("**%s**\nWill the server's average `/watchlist rate` score finish **Over** or **Under %.1f / 10**?\n*(Exact %.1f tie pushes and refunds all wagers.)*", item.Title, line, line),
+		Fields: []*discordgo.MessageEmbedField{
+			{Name: fmt.Sprintf("1️⃣ %s", opt1), Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(oddsOver))), Inline: true},
+			{Name: fmt.Sprintf("2️⃣ %s", opt2), Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(oddsUnder))), Inline: true},
+		},
+		Color: ColorPerfectFallOrange,
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: fmt.Sprintf("%s • Fair-safe bet (zero effect on wheel RNG)", list.Name),
+		},
+	}
+	if item.PosterURL != "" {
+		embed.Thumbnail = &discordgo.MessageEmbedThumbnail{URL: item.PosterURL}
+	}
+
+	betButtons := messageService.GetAllButtonList(s, i, opt1, opt2, bet.ID)
+	components := []discordgo.MessageComponent{
+		discordgo.ActionsRow{Components: betButtons},
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.Button{
+					Label:    "Auto-Resolve from Server Ratings (Admin)",
+					Style:    discordgo.PrimaryButton,
+					CustomID: fmt.Sprintf("wl_bet_autoresolve_%d", bet.ID),
+					Emoji:    &discordgo.ComponentEmoji{Name: "📊"},
+				},
+			},
+		},
+	}
+
+	if err := respondWithEmbed(s, i, embed, components, false); err != nil {
+		common.SendError(s, i, err, db)
+		return
+	}
+
+	if msg, err := s.InteractionResponse(i.Interaction); err == nil && msg != nil {
+		msgID := msg.ID
+		bet.MessageID = &msgID
+		bet.ChannelID = msg.ChannelID
+		db.Save(&bet)
+	}
+
+	LogActivity(db, guild.GuildID, &list.ID, userID, username, models.ActivityCategoryBet, "create_rating_bet", item.Title,
+		fmt.Sprintf("Opened Rating Over/Under %.1f bet (#%d)", line, bet.ID))
+}
+
+func handleAutoResolveRatingBetButton(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	if !common.IsAdmin(s, i) {
+		respondEphemeral(s, i, "Only server admins can resolve watchlist bets.")
+		return nil
+	}
+
+	betID, err := strconv.Atoi(strings.TrimPrefix(customID, "wl_bet_autoresolve_"))
+	if err != nil {
+		return nil
+	}
+
+	var bet models.Bet
+	if err := db.First(&bet, betID).Error; err != nil {
+		respondEphemeral(s, i, "Bet not found.")
+		return nil
+	}
+	if bet.Paid {
+		respondEphemeral(s, i, "This bet has already been resolved and paid out.")
+		return nil
+	}
+	if bet.WatchlistItemID == nil || bet.RatingOverUnder == nil {
+		respondEphemeral(s, i, "This bet is not linked to a Watchlist Rating Over/Under.")
+		return nil
+	}
+
+	var ratings []models.WatchlistRating
+	db.Where("watchlist_item_id = ?", *bet.WatchlistItemID).Find(&ratings)
+	if len(ratings) == 0 {
+		respondEphemeral(s, i, "No server ratings have been submitted for this title yet! Collect at least 1 rating via `/watchlist rate` first.")
+		return nil
+	}
+
+	sum := 0.0
+	for _, r := range ratings {
+		sum += r.Score
+	}
+	avg := math.Round((sum/float64(len(ratings)))*10) / 10
+	outcome := EvaluateRatingOverUnder(avg, *bet.RatingOverUnder)
+
+	if outcome == 0 {
+		// Exact push: refund all bet entries cleanly
+		if err := refundBinaryBetPush(db, &bet); err != nil {
+			return err
+		}
+		messageService.CloseBetMessages(s, db, bet, fmt.Sprintf("🤝 Bet Pushed (Avg %.1f == %.1f) — Wagers Refunded", avg, *bet.RatingOverUnder))
+		respondEphemeral(s, i, fmt.Sprintf("🤝 Server average rating was **%.1f / 10** (%d ratings) — exact push against %.1f! All wagers have been refunded.", avg, len(ratings), *bet.RatingOverUnder))
+		return nil
+	}
+
+	betService.ResolveBetByID(s, i, betID, outcome, db)
+	if i.Message != nil {
+		_, _ = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+			ID:         i.Message.ID,
+			Channel:    i.ChannelID,
+			Components: &[]discordgo.MessageComponent{},
+		})
+	}
+	return nil
+}
+
+func refundBinaryBetPush(db *gorm.DB, bet *models.Bet) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var entries []models.BetEntry
+		if err := tx.Where("bet_id = ?", bet.ID).Find(&entries).Error; err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			var user models.User
+			if err := tx.First(&user, entry.UserID).Error; err == nil {
+				user.Points += float64(entry.Amount)
+				if err := tx.Save(&user).Error; err != nil {
+					return err
+				}
+			}
+		}
+		bet.Active = false
+		bet.Paid = true
+		return tx.Save(bet).Error
+	})
+}
+
+func handleCreateSpinPool(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
+	m := optionMap(opts)
+	userID, username := interactionUser(i)
+
+	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+	if list.IsPersonal {
+		respondEphemeral(s, i, "Spin prediction pools are only available on shared server lists.")
+		return
+	}
+	if !list.BettingEnabled {
+		respondEphemeral(s, i, fmt.Sprintf("Betting is disabled on **%s**. Enable it via `/watchlist lists config`.", list.Name))
+		return
+	}
+
+	var existingOpen int64
+	db.Model(&models.WatchlistSpinPool{}).Where("list_id = ? AND resolved = ?", list.ID, false).Count(&existingOpen)
+	if existingOpen > 0 {
+		respondEphemeral(s, i, fmt.Sprintf("**%s** already has an active Wheel-Spin Prediction Pool open.", list.Name))
+		return
+	}
+
+	var candidates []models.WatchlistItem
+	db.Where("list_id = ? AND status = ?", list.ID, models.WatchlistStatusUnwatched).Order("id ASC").Find(&candidates)
+	if len(candidates) < 2 {
+		respondEphemeral(s, i, fmt.Sprintf("**%s** needs at least 2 unwatched entries to open a spin prediction pool.", list.Name))
+		return
+	}
+
+	pool := models.WatchlistSpinPool{
+		ListID:    list.ID,
+		GuildID:   guild.GuildID,
+		ChannelID: i.ChannelID,
+		Locked:    false,
+		Resolved:  false,
+		TotalPool: 0,
+	}
+	if err := db.Create(&pool).Error; err != nil {
+		common.SendError(s, i, err, db)
+		return
+	}
+
+	embed := BuildSpinPoolEmbed(list, &pool, candidates, nil, nil)
+	components := BuildSpinPoolComponents(&pool, candidates)
+
+	if err := respondWithEmbed(s, i, embed, components, false); err != nil {
+		common.SendError(s, i, err, db)
+		return
+	}
+
+	if msg, err := s.InteractionResponse(i.Interaction); err == nil && msg != nil {
+		pool.MessageID = msg.ID
+		pool.ChannelID = msg.ChannelID
+		db.Model(&pool).Updates(map[string]interface{}{"message_id": msg.ID, "channel_id": msg.ChannelID})
+	}
+
+	LogActivity(db, guild.GuildID, &list.ID, userID, username, models.ActivityCategoryBet, "create_spin_pool", list.Name,
+		fmt.Sprintf("Opened Wheel-Spin Prediction Pool #%d (%d candidates)", pool.ID, len(candidates)))
+}
+
+func BuildSpinPoolEmbed(list *models.WatchlistList, pool *models.WatchlistSpinPool, candidates []models.WatchlistItem, wagers []models.WatchlistSpinWager, summary *ParimutuelSummary) *discordgo.MessageEmbed {
+	stakeByItem := make(map[uint]float64)
+	bettorsByItem := make(map[uint]int)
+	for _, w := range wagers {
+		stakeByItem[w.WatchlistItemID] += w.Amount
+		bettorsByItem[w.WatchlistItemID]++
+	}
+
+	var lines []string
+	for _, it := range candidates {
+		stake := stakeByItem[it.ID]
+		winMark := ""
+		if pool.WinnerItemID != nil && *pool.WinnerItemID == it.ID {
+			winMark = " 🏆"
+		}
+		if stake > 0 && pool.TotalPool > 0 {
+			mult := pool.TotalPool / stake
+			lines = append(lines, fmt.Sprintf("• **%s**%s — `%.0f pts` (%d wager(s) • **%.2fx** payout)", it.Title, winMark, stake, bettorsByItem[it.ID], mult))
+		} else {
+			lines = append(lines, fmt.Sprintf("• **%s**%s — `0 pts`", it.Title, winMark))
+		}
+	}
+
+	statusStr := "🟢 Open — Pick a title below to wager points!"
+	color := ColorPerfectFallOrange
+	if pool.Resolved {
+		statusStr = "🏁 Settled"
+		color = ColorPerfectFallWin
+	} else if pool.Locked {
+		statusStr = "🔒 Locked — Waiting for wheel spin!"
+		color = ColorPerfectFallNavy
+	}
+
+	desc := fmt.Sprintf("%s\n**Total Pool:** `%.1f pts` • **Wagers:** `%d`\n*Parimutuel pool — winners split the entire pot proportionally. If nobody picks the winner, everyone is refunded 100%%. Zero impact on wheel RNG.*\n\n%s",
+		statusStr, pool.TotalPool, len(wagers), strings.Join(lines, "\n"))
+
+	fields := []*discordgo.MessageEmbedField{}
+	if summary != nil {
+		if summary.RefundedAll {
+			fields = append(fields, &discordgo.MessageEmbedField{
+				Name:  "Outcome",
+				Value: "No one backed the winning title — **all wagers refunded 100%**!",
+			})
+		} else if len(summary.Payouts) > 0 {
+			var winners []string
+			for _, p := range summary.Payouts {
+				winners = append(winners, fmt.Sprintf("<@%s>: `+%.1f pts` (bet %.0f)", p.DiscordID, p.Payout, p.Stake))
+			}
+			fields = append(fields, &discordgo.MessageEmbedField{
+				Name:  "🏆 Pool Winners",
+				Value: truncate(strings.Join(winners, "\n"), 1024),
+			})
+		}
+	}
+
+	return &discordgo.MessageEmbed{
+		Title:       fmt.Sprintf("🎰 Wheel-Spin Prediction Pool — %s", list.Name),
+		Description: truncate(desc, 3800),
+		Color:       color,
+		Fields:      fields,
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: fmt.Sprintf("Pool #%d • Auto-locks & settles when %s spins", pool.ID, list.Name),
+		},
+	}
+}
+
+func BuildSpinPoolComponents(pool *models.WatchlistSpinPool, candidates []models.WatchlistItem) []discordgo.MessageComponent {
+	if pool.Resolved {
+		return []discordgo.MessageComponent{}
+	}
+
+	var rows []discordgo.MessageComponent
+	if !pool.Locked && len(candidates) > 0 {
+		limit := len(candidates)
+		if limit > 25 {
+			limit = 25
+		}
+		menuOpts := make([]discordgo.SelectMenuOption, 0, limit)
+		for _, it := range candidates[:limit] {
+			desc := "Back this title to win the next spin"
+			if it.AddedByUsername != "" {
+				desc = fmt.Sprintf("Submitted by %s", it.AddedByUsername)
+			}
+			menuOpts = append(menuOpts, discordgo.SelectMenuOption{
+				Label:       truncate(it.Title, 100),
+				Value:       strconv.FormatUint(uint64(it.ID), 10),
+				Description: truncate(desc, 100),
+			})
+		}
+		rows = append(rows, discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.SelectMenu{
+					CustomID:    fmt.Sprintf("wl_pool_pick_%d", pool.ID),
+					Placeholder: "Choose a title to wager points on...",
+					Options:     menuOpts,
+				},
+			},
+		})
+	}
+
+	var adminButtons []discordgo.MessageComponent
+	if !pool.Locked {
+		adminButtons = append(adminButtons, discordgo.Button{
+			Label:    "Lock Pool (Admin)",
+			Style:    discordgo.SecondaryButton,
+			CustomID: fmt.Sprintf("wl_pool_lock_%d", pool.ID),
+			Emoji:    &discordgo.ComponentEmoji{Name: "🔒"},
+		})
+	}
+	adminButtons = append(adminButtons, discordgo.Button{
+		Label:    "Cancel & Refund (Admin)",
+		Style:    discordgo.DangerButton,
+		CustomID: fmt.Sprintf("wl_pool_cancel_%d", pool.ID),
+		Emoji:    &discordgo.ComponentEmoji{Name: "❌"},
+	})
+
+	rows = append(rows, discordgo.ActionsRow{Components: adminButtons})
+	return rows
+}
+
+func PlaceSpinPoolWager(db *gorm.DB, guild *models.Guild, pool *models.WatchlistSpinPool, item *models.WatchlistItem, userID string, username string, amount float64) (*models.WatchlistSpinWager, error) {
+	if pool.Resolved {
+		return nil, errors.New("this prediction pool is already settled")
+	}
+	if pool.Locked {
+		return nil, errors.New("this prediction pool is locked")
+	}
+	if amount < 1 || math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return nil, errors.New("wager amount must be at least 1 point")
+	}
+	amount = math.Floor(amount)
+
+	var wager models.WatchlistSpinWager
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var user models.User
+		res := tx.FirstOrCreate(&user, models.User{DiscordID: userID, GuildID: guild.GuildID})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 1 {
+			user.Points = guild.StartingPoints
+		}
+		if user.Points < amount {
+			return fmt.Errorf("insufficient points (you have **%.1f** pts, tried to wager **%.0f** pts)", user.Points, amount)
+		}
+		user.Points -= amount
+		if username != "" {
+			user.Username = &username
+		}
+		if err := tx.Save(&user).Error; err != nil {
+			return err
+		}
+
+		wager = models.WatchlistSpinWager{
+			PoolID:          pool.ID,
+			UserID:          user.ID,
+			DiscordID:       userID,
+			WatchlistItemID: item.ID,
+			Amount:          amount,
+		}
+		if err := tx.Create(&wager).Error; err != nil {
+			return err
+		}
+
+		pool.TotalPool += amount
+		return tx.Model(&models.WatchlistSpinPool{}).Where("id = ?", pool.ID).Update("total_pool", pool.TotalPool).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	LogActivity(db, guild.GuildID, &pool.ListID, userID, username, models.ActivityCategoryBet, "spin_wager", item.Title,
+		fmt.Sprintf("Wagered %.0f pts on Pool #%d", amount, pool.ID))
+	return &wager, nil
+}
+
+func refreshSpinPoolMessage(s *discordgo.Session, db *gorm.DB, pool *models.WatchlistSpinPool, summary *ParimutuelSummary) {
+	if s == nil || pool == nil || pool.ChannelID == "" || pool.MessageID == "" {
+		return
+	}
+	var list models.WatchlistList
+	if err := db.First(&list, pool.ListID).Error; err != nil {
+		return
+	}
+	var candidates []models.WatchlistItem
+	db.Where("list_id = ? AND (status = ? OR id = ?)", list.ID, models.WatchlistStatusUnwatched, pool.WinnerItemID).
+		Order("id ASC").Find(&candidates)
+	var wagers []models.WatchlistSpinWager
+	db.Where("pool_id = ?", pool.ID).Find(&wagers)
+
+	embed := BuildSpinPoolEmbed(&list, pool, candidates, wagers, summary)
+	components := BuildSpinPoolComponents(pool, candidates)
+	_, _ = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+		ID:         pool.MessageID,
+		Channel:    pool.ChannelID,
+		Embeds:     &[]*discordgo.MessageEmbed{embed},
+		Components: &components,
+	})
+}
+
+func handleSpinPoolPickSelect(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	poolID, err := strconv.ParseUint(strings.TrimPrefix(customID, "wl_pool_pick_"), 10, 64)
+	if err != nil {
+		return nil
+	}
+	values := i.MessageComponentData().Values
+	if len(values) == 0 {
+		return nil
+	}
+	itemID, err := strconv.ParseUint(values[0], 10, 64)
+	if err != nil {
+		return nil
+	}
+
+	var pool models.WatchlistSpinPool
+	if err := db.First(&pool, poolID).Error; err != nil {
+		respondEphemeral(s, i, "Prediction pool not found.")
+		return nil
+	}
+	if pool.Locked || pool.Resolved {
+		respondEphemeral(s, i, "This prediction pool is no longer accepting wagers.")
+		return nil
+	}
+
+	var item models.WatchlistItem
+	if err := db.First(&item, itemID).Error; err != nil {
+		respondEphemeral(s, i, "Title not found.")
+		return nil
+	}
+
+	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseModal,
+		Data: &discordgo.InteractionResponseData{
+			CustomID: fmt.Sprintf("wl_pool_wager_%d_%d", pool.ID, item.ID),
+			Title:    truncate(fmt.Sprintf("Back: %s", item.Title), 45),
+			Components: []discordgo.MessageComponent{
+				discordgo.ActionsRow{
+					Components: []discordgo.MessageComponent{
+						discordgo.TextInput{
+							CustomID:    "amount",
+							Label:       "Wager Amount (whole points)",
+							Style:       discordgo.TextInputShort,
+							Placeholder: "e.g. 50",
+							Required:    true,
+							MinLength:   1,
+							MaxLength:   9,
+						},
+					},
+				},
+			},
+		},
+	})
+}
+
+func handleSpinPoolWagerModal(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	parts := strings.Split(strings.TrimPrefix(customID, "wl_pool_wager_"), "_")
+	if len(parts) != 2 {
+		return nil
+	}
+	poolID, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil {
+		return nil
+	}
+	itemID, err := strconv.ParseUint(parts[1], 10, 64)
+	if err != nil {
+		return nil
+	}
+
+	var pool models.WatchlistSpinPool
+	if err := db.First(&pool, poolID).Error; err != nil {
+		respondEphemeral(s, i, "Prediction pool not found.")
+		return nil
+	}
+	var item models.WatchlistItem
+	if err := db.First(&item, itemID).Error; err != nil {
+		respondEphemeral(s, i, "Title not found.")
+		return nil
+	}
+	guild, err := guildService.GetGuildInfo(s, db, i.GuildID, i.ChannelID)
+	if err != nil {
+		return err
+	}
+
+	rawAmt := ""
+	for _, comp := range i.ModalSubmitData().Components {
+		if row, ok := comp.(*discordgo.ActionsRow); ok {
+			for _, inner := range row.Components {
+				if ti, ok := inner.(*discordgo.TextInput); ok && ti.CustomID == "amount" {
+					rawAmt = strings.TrimSpace(ti.Value)
+				}
+			}
+		}
+	}
+	amt, err := strconv.ParseFloat(rawAmt, 64)
+	if err != nil || amt < 1 {
+		respondEphemeral(s, i, "Please enter a valid positive number of points.")
+		return nil
+	}
+
+	userID, username := interactionUser(i)
+	wager, err := PlaceSpinPoolWager(db, guild, &pool, &item, userID, username, amt)
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return nil
+	}
+
+	refreshSpinPoolMessage(s, db, &pool, nil)
+	respondEphemeral(s, i, fmt.Sprintf("🎰 Wagered **%.0f pts** on **%s** in Pool #%d! (Pool total: **%.1f pts**)", wager.Amount, item.Title, pool.ID, pool.TotalPool))
+	return nil
+}
+
+func handleSpinPoolLockButton(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	if !common.IsAdmin(s, i) {
+		respondEphemeral(s, i, "Only server admins can lock a prediction pool.")
+		return nil
+	}
+	poolID, err := strconv.ParseUint(strings.TrimPrefix(customID, "wl_pool_lock_"), 10, 64)
+	if err != nil {
+		return nil
+	}
+
+	var pool models.WatchlistSpinPool
+	if err := db.First(&pool, poolID).Error; err != nil {
+		respondEphemeral(s, i, "Pool not found.")
+		return nil
+	}
+	pool.Locked = true
+	db.Save(&pool)
+	refreshSpinPoolMessage(s, db, &pool, nil)
+	respondEphemeral(s, i, fmt.Sprintf("🔒 Pool #%d is now locked.", pool.ID))
+	return nil
+}
+
+func handleSpinPoolCancelButton(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	if !common.IsAdmin(s, i) {
+		respondEphemeral(s, i, "Only server admins can cancel a prediction pool.")
+		return nil
+	}
+	poolID, err := strconv.ParseUint(strings.TrimPrefix(customID, "wl_pool_cancel_"), 10, 64)
+	if err != nil {
+		return nil
+	}
+
+	var pool models.WatchlistSpinPool
+	if err := db.First(&pool, poolID).Error; err != nil {
+		respondEphemeral(s, i, "Pool not found.")
+		return nil
+	}
+	if pool.Resolved {
+		respondEphemeral(s, i, "This pool is already settled.")
+		return nil
+	}
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var wagers []models.WatchlistSpinWager
+		if err := tx.Where("pool_id = ? AND paid = ?", pool.ID, false).Find(&wagers).Error; err != nil {
+			return err
+		}
+		for _, w := range wagers {
+			var user models.User
+			if err := tx.First(&user, w.UserID).Error; err == nil {
+				user.Points += w.Amount
+				if err := tx.Save(&user).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Model(&models.WatchlistSpinWager{}).Where("id = ?", w.ID).Update("paid", true).Error; err != nil {
+				return err
+			}
+		}
+		pool.Locked = true
+		pool.Resolved = true
+		return tx.Save(&pool).Error
+	})
+	if err != nil {
+		return err
+	}
+
+	refreshSpinPoolMessage(s, db, &pool, &ParimutuelSummary{RefundedAll: true})
+	respondEphemeral(s, i, fmt.Sprintf("❌ Pool #%d cancelled and all wagers refunded.", pool.ID))
+	return nil
+}
+
+// LockSpinPoolsForList locks any open WatchlistSpinPool right before ExecuteWheelSpin draws.
+func LockSpinPoolsForList(s *discordgo.Session, db *gorm.DB, list *models.WatchlistList, _ *models.WatchlistItem) {
+	if db == nil || list == nil {
+		return
+	}
+	var openPools []models.WatchlistSpinPool
+	db.Where("list_id = ? AND resolved = ? AND locked = ?", list.ID, false, false).Find(&openPools)
+	for idx := range openPools {
+		p := &openPools[idx]
+		p.Locked = true
+		db.Model(p).Update("locked", true)
+		refreshSpinPoolMessage(s, db, p, nil)
+	}
+}
+
+// SettleSpinPoolsForList settles any locked/unresolved WatchlistSpinPool immediately after ExecuteWheelSpin reveals the winner.
+func SettleSpinPoolsForList(s *discordgo.Session, db *gorm.DB, list *models.WatchlistList, winner *models.WatchlistItem) {
+	if db == nil || list == nil || winner == nil {
+		return
+	}
+	var pools []models.WatchlistSpinPool
+	db.Where("list_id = ? AND resolved = ?", list.ID, false).Find(&pools)
+
+	for idx := range pools {
+		pool := &pools[idx]
+		var wagers []models.WatchlistSpinWager
+		db.Where("pool_id = ? AND paid = ?", pool.ID, false).Find(&wagers)
+
+		summary := ComputeParimutuelPayouts(wagers, winner.ID)
+		winnerID := winner.ID
+
+		err := db.Transaction(func(tx *gorm.DB) error {
+			for _, p := range summary.Payouts {
+				var user models.User
+				if err := tx.First(&user, p.UserID).Error; err == nil {
+					user.Points += p.Payout
+					if err := tx.Save(&user).Error; err != nil {
+						return err
+					}
+				}
+			}
+			if len(wagers) > 0 {
+				if err := tx.Model(&models.WatchlistSpinWager{}).Where("pool_id = ?", pool.ID).Update("paid", true).Error; err != nil {
+					return err
+				}
+			}
+			pool.Locked = true
+			pool.Resolved = true
+			pool.WinnerItemID = &winnerID
+			return tx.Save(pool).Error
+		})
+		if err != nil {
+			log.Printf("Error settling spin pool %d: %v", pool.ID, err)
+			continue
+		}
+
+		LogActivity(db, pool.GuildID, &pool.ListID, "scheduler", "Spin Pool", models.ActivityCategoryBet, "settle_spin_pool", winner.Title,
+			fmt.Sprintf("Settled Pool #%d (total=%.1f pts, winners=%d, refundedAll=%v)", pool.ID, summary.TotalPool, summary.WinningWagerCnt, summary.RefundedAll))
+
+		refreshSpinPoolMessage(s, db, pool, &summary)
+
+		if s != nil && pool.ChannelID != "" && len(wagers) > 0 {
+			var lines []string
+			if summary.RefundedAll {
+				lines = append(lines, fmt.Sprintf("No one backed **%s** — all **%.1f pts** in wagers were refunded 100%%!", winner.Title, summary.TotalPool))
+			} else {
+				for _, p := range summary.Payouts {
+					lines = append(lines, fmt.Sprintf("• <@%s> won **+%.1f pts** (wagered %.0f pts)", p.DiscordID, p.Payout, p.Stake))
+				}
+			}
+			_, _ = s.ChannelMessageSendEmbed(pool.ChannelID, &discordgo.MessageEmbed{
+				Title:       fmt.Sprintf("🏁 Spin Pool #%d Settled — %s", pool.ID, winner.Title),
+				Description: strings.Join(lines, "\n"),
+				Color:       ColorPerfectFallWin,
+				Footer:      &discordgo.MessageEmbedFooter{Text: fmt.Sprintf("Total Pool: %.1f pts • %s", summary.TotalPool, list.Name)},
+			})
+		}
+	}
+}

@@ -118,6 +118,19 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 
 		// Runs every hour to clean up old play history
 		scheduler_jobs.CleanupPlayHistory(s, db)
+
+		// Runs every hour to prune watchlist activity logs older than 90 days
+		scheduler_jobs.CleanupWatchlistActivity(s, db)
+	})
+
+	// Watchlist scheduled wheel spins & poll expirations (checks every minute)
+	_, err = cronService.AddFunc("0 * * * * *", func() {
+		if spinErr := scheduler_jobs.CheckWatchlistSpins(s, db); spinErr != nil {
+			fmt.Println(spinErr)
+		}
+		if pollErr := scheduler_jobs.CheckWatchlistPolls(s, db); pollErr != nil {
+			fmt.Println(pollErr)
+		}
 	})
 
 	if err != nil {

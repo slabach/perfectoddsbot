@@ -1,0 +1,486 @@
+package watchlistService
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"perfectOddsBot/models"
+	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/extService"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"gorm.io/gorm"
+)
+
+type AddItemResult struct {
+	Item            *models.WatchlistItem
+	ActiveUserCount int64
+	PointsAwarded   float64
+}
+
+// AddItemToList runs full validation (media type, duplicate check, per-user cap), persists the item & tags,
+// logs activity, and grants fair participation points on server lists.
+func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList, userID string, username string, details *extService.MediaDetails, rawTags string) (*AddItemResult, error) {
+	if details == nil {
+		return nil, errors.New("media details are required")
+	}
+	if !list.AllowsMediaType(details.MediaType) {
+		return nil, fmt.Errorf("**%s** only accepts `%s` entries (`%s` is a %s).",
+			list.Name, list.AllowedMediaTypes, details.Title, extService.FormatMediaTypeLabel(details.MediaType))
+	}
+
+	// Duplicate check (active non-deleted items on this list)
+	var dup models.WatchlistItem
+	err := db.Where("list_id = ? AND external_source = ? AND external_id = ?",
+		list.ID, details.Source, details.ExternalID).First(&dup).Error
+	if err == nil {
+		return nil, fmt.Errorf("**%s** is already on **%s** (status: `%s`).", dup.Title, list.Name, dup.Status)
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	// Per-user active entry cap (only unwatched queued items count toward the cap!)
+	var activeCount int64
+	if !list.IsPersonal && list.MaxItemsPerUser > 0 {
+		var userItems []models.WatchlistItem
+		db.Where("list_id = ? AND added_by_discord_id = ? AND status = ?",
+			list.ID, userID, models.WatchlistStatusUnwatched).Order("created_at ASC").Find(&userItems)
+		activeCount = int64(len(userItems))
+		if int(activeCount) >= list.MaxItemsPerUser {
+			titles := make([]string, 0, len(userItems))
+			for _, it := range userItems {
+				titles = append(titles, fmt.Sprintf("• %s", it.Title))
+			}
+			return nil, fmt.Errorf("you already have **%d/%d** active picks on **%s**:\n%s\nRemove one with `/watchlist remove` to swap it out.",
+				activeCount, list.MaxItemsPerUser, list.Name, strings.Join(titles, "\n"))
+		}
+	}
+
+	genresBytes, _ := json.Marshal(details.Genres)
+	if len(genresBytes) == 0 || string(genresBytes) == "null" {
+		genresBytes = []byte("[]")
+	}
+	providersBytes, _ := json.Marshal(details.Providers)
+	if len(providersBytes) == 0 || string(providersBytes) == "null" {
+		providersBytes = []byte("{}")
+	}
+
+	now := time.Now()
+	guildID := ""
+	if !list.IsPersonal && guild != nil {
+		guildID = guild.GuildID
+	}
+
+	item := models.WatchlistItem{
+		ListID:            list.ID,
+		GuildID:           guildID,
+		MediaType:         details.MediaType,
+		ExternalSource:    details.Source,
+		ExternalID:        details.ExternalID,
+		IMDbID:            details.IMDbID,
+		Title:             details.Title,
+		ReleaseYear:       details.ReleaseYear,
+		Overview:          details.Overview,
+		PosterURL:         details.PosterURL,
+		TrailerURL:        details.TrailerURL,
+		RuntimeMinutes:    details.RuntimeMinutes,
+		ExternalRating:    details.ExternalRating,
+		GenresJSON:        string(genresBytes),
+		ProvidersJSON:     string(providersBytes),
+		Status:            models.WatchlistStatusUnwatched,
+		AddedByDiscordID:  userID,
+		AddedByUsername:   username,
+		MetadataUpdatedAt: &now,
+	}
+
+	if err := db.Create(&item).Error; err != nil {
+		return nil, err
+	}
+
+	if tags := ParseTags(rawTags); len(tags) > 0 {
+		tagScope := guildID
+		if list.IsPersonal {
+			tagScope = "personal:" + userID
+		}
+		_ = SetItemTags(db, tagScope, &item, tags)
+	}
+
+	// Reload tags & list for embed rendering
+	db.Preload("Tags").First(&item, item.ID)
+
+	if !list.IsPersonal && guild != nil {
+		LogActivity(db, guild.GuildID, &list.ID, userID, username, models.ActivityCategoryWatchlist, "add", item.Title,
+			fmt.Sprintf("Added %s to %s", extService.FormatMediaTypeLabel(item.MediaType), list.Name))
+	}
+
+	pointsAwarded := AwardAddParticipationPoints(db, guild, list, userID, username, item.ExternalSource, item.ExternalID)
+
+	return &AddItemResult{
+		Item:            &item,
+		ActiveUserCount: activeCount + 1,
+		PointsAwarded:   pointsAwarded,
+	}, nil
+}
+
+func ParseTags(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]bool)
+	var out []string
+	for _, p := range parts {
+		clean := strings.TrimSpace(p)
+		if clean == "" {
+			continue
+		}
+		if len(clean) > 32 {
+			clean = clean[:32]
+		}
+		slug := Slugify(clean)
+		if seen[slug] {
+			continue
+		}
+		seen[slug] = true
+		out = append(out, clean)
+		if len(out) >= 10 {
+			break
+		}
+	}
+	return out
+}
+
+func SetItemTags(db *gorm.DB, guildID string, item *models.WatchlistItem, tagNames []string) error {
+	if item == nil {
+		return errors.New("item is required")
+	}
+	var tags []models.WatchlistTag
+	for _, name := range tagNames {
+		slug := Slugify(name)
+		var tag models.WatchlistTag
+		err := db.Where("guild_id = ? AND slug = ?", guildID, slug).First(&tag).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			tag = models.WatchlistTag{
+				GuildID: guildID,
+				Name:    name,
+				Slug:    slug,
+			}
+			if createErr := db.Create(&tag).Error; createErr != nil {
+				return createErr
+			}
+		} else if err != nil {
+			return err
+		}
+		tags = append(tags, tag)
+	}
+	return db.Model(item).Association("Tags").Replace(tags)
+}
+
+func RemoveItem(db *gorm.DB, guildID string, list *models.WatchlistList, item *models.WatchlistItem, actorID string, actorName string, isAdmin bool) error {
+	if list.IsPersonal {
+		if list.OwnerDiscordID != actorID {
+			return errors.New("you can only remove items from your own personal list")
+		}
+	} else if !isAdmin && item.AddedByDiscordID != actorID {
+		return errors.New("you can only remove your own picks (admins can remove any pick)")
+	}
+
+	if err := db.Delete(item).Error; err != nil {
+		return err
+	}
+
+	if !list.IsPersonal && guildID != "" {
+		LogActivity(db, guildID, &list.ID, actorID, actorName, models.ActivityCategoryWatchlist, "remove", item.Title,
+			fmt.Sprintf("Removed from %s", list.Name))
+	}
+	return nil
+}
+
+func UpdateItemStatus(db *gorm.DB, guildID string, list *models.WatchlistList, item *models.WatchlistItem, newStatus string, actorID string, actorName string, isAdmin bool) error {
+	if list.IsPersonal {
+		if list.OwnerDiscordID != actorID {
+			return errors.New("you can only update items on your own personal list")
+		}
+	} else if !isAdmin {
+		return errors.New("only server admins can change item statuses on a server list")
+	}
+
+	clean := strings.ToLower(strings.TrimSpace(newStatus))
+	switch clean {
+	case models.WatchlistStatusUnwatched, models.WatchlistStatusWatching, models.WatchlistStatusWatched:
+	default:
+		return fmt.Errorf("invalid status `%s` (use `unwatched`, `watching`, or `watched`)", newStatus)
+	}
+
+	now := time.Now()
+	item.Status = clean
+	switch clean {
+	case models.WatchlistStatusWatched:
+		item.WatchedAt = &now
+	case models.WatchlistStatusWatching:
+		item.SelectedAt = &now
+	case models.WatchlistStatusUnwatched:
+		item.WatchedAt = nil
+	}
+
+	if err := db.Save(item).Error; err != nil {
+		return err
+	}
+
+	if !list.IsPersonal && guildID != "" {
+		LogActivity(db, guildID, &list.ID, actorID, actorName, models.ActivityCategoryWatchlist, "status", item.Title,
+			fmt.Sprintf("Marked as %s on %s", clean, list.Name))
+	}
+	return nil
+}
+
+func lookupListItem(db *gorm.DB, listID uint, itemArg string) (*models.WatchlistItem, error) {
+	trimmed := strings.TrimSpace(itemArg)
+	if trimmed == "" {
+		return nil, errors.New("please specify an item")
+	}
+
+	var item models.WatchlistItem
+	if id, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
+		if err := db.Preload("Tags").Where("id = ? AND list_id = ?", id, listID).First(&item).Error; err == nil {
+			return &item, nil
+		}
+	}
+
+	if err := db.Preload("Tags").Where("list_id = ? AND LOWER(title) = LOWER(?)", listID, trimmed).First(&item).Error; err == nil {
+		return &item, nil
+	}
+
+	if err := db.Preload("Tags").Where("list_id = ? AND LOWER(title) LIKE LOWER(?)", listID, "%"+trimmed+"%").Order("created_at DESC").First(&item).Error; err == nil {
+		return &item, nil
+	}
+
+	return nil, fmt.Errorf("could not find `%s` on that list", trimmed)
+}
+
+func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
+	m := optionMap(opts)
+	query := getStringOpt(m, "query")
+	listArg := getStringOpt(m, "list")
+	rawTags := getStringOpt(m, "tags")
+	userID, username := interactionUser(i)
+
+	if query == "" {
+		respondEphemeral(s, i, "Please provide a movie/TV title or an IMDb/TMDB link.")
+		return
+	}
+
+	list, err := ResolveTargetList(db, guild, userID, listArg)
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	region := guild.WatchlistRegion
+	if region == "" {
+		region = "US"
+	}
+
+	provider := GetMediaProvider()
+	ref := extService.ParseMediaRef(query)
+
+	var targetType, targetID string
+	switch ref.Kind {
+	case "token", "tmdb_url":
+		targetType = ref.MediaType
+		targetID = ref.ExternalID
+	case "imdb":
+		results, findErr := provider.Search(ref.IMDbID, list.AllowedTypesSlice())
+		if findErr != nil {
+			respondEphemeral(s, i, fmt.Sprintf("Failed to look up IMDb ID `%s`: %v", ref.IMDbID, findErr))
+			return
+		}
+		if len(results) == 0 {
+			respondEphemeral(s, i, fmt.Sprintf("No matching title found for IMDb ID `%s` (allowed types on **%s**: `%s`).", ref.IMDbID, list.Name, list.AllowedMediaTypes))
+			return
+		}
+		targetType = results[0].MediaType
+		targetID = results[0].ExternalID
+	default:
+		results, searchErr := provider.Search(query, list.AllowedTypesSlice())
+		if searchErr != nil {
+			respondEphemeral(s, i, fmt.Sprintf("Search failed: %v", searchErr))
+			return
+		}
+		if len(results) == 0 {
+			respondEphemeral(s, i, fmt.Sprintf("No results found for `%s` matching **%s** (`%s`).", query, list.Name, list.AllowedMediaTypes))
+			return
+		}
+		if len(results) == 1 {
+			targetType = results[0].MediaType
+			targetID = results[0].ExternalID
+		} else {
+			// Plain-text fallback: let the user pick from the top 5 matches via an ephemeral dropdown.
+			limit := len(results)
+			if limit > 5 {
+				limit = 5
+			}
+			menuOpts := make([]discordgo.SelectMenuOption, 0, limit)
+			for _, r := range results[:limit] {
+				desc := extService.FormatMediaTypeLabel(r.MediaType)
+				if r.ReleaseYear > 0 {
+					desc = fmt.Sprintf("%s • %d", desc, r.ReleaseYear)
+				}
+				label := r.Title
+				if len(label) > 100 {
+					label = label[:97] + "..."
+				}
+				menuOpts = append(menuOpts, discordgo.SelectMenuOption{
+					Label:       label,
+					Value:       extService.FormatAutocompleteValue(r),
+					Description: desc,
+				})
+			}
+
+			encodedTags := strings.ReplaceAll(rawTags, "|", "")
+			if len(encodedTags) > 40 {
+				encodedTags = encodedTags[:40]
+			}
+			customID := fmt.Sprintf("wl_addpick_%d_%s", list.ID, encodedTags)
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Content: fmt.Sprintf("Multiple matches found for **%s** — pick one to add to **%s**:", query, list.Name),
+					Flags:   discordgo.MessageFlagsEphemeral,
+					Components: []discordgo.MessageComponent{
+						discordgo.ActionsRow{
+							Components: []discordgo.MessageComponent{
+								discordgo.SelectMenu{
+									CustomID:    customID,
+									Placeholder: "Choose the exact title...",
+									Options:     menuOpts,
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+	}
+
+	details, err := provider.GetDetails(targetType, targetID, region)
+	if err != nil {
+		respondEphemeral(s, i, fmt.Sprintf("Failed to load title details from TMDB: %v", err))
+		return
+	}
+
+	res, err := AddItemToList(db, guild, list, userID, username, details, rawTags)
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	embed := BuildItemAddedEmbed(list, res.Item, res.ActiveUserCount, res.PointsAwarded)
+	components := BuildItemActionComponents(list, res.Item)
+	_ = respondWithEmbed(s, i, embed, components, list.IsPersonal)
+}
+
+func handleRemove(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
+	m := optionMap(opts)
+	userID, username := interactionUser(i)
+
+	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	if err := RemoveItem(db, guild.GuildID, list, item, userID, username, common.IsAdmin(s, i)); err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	respondEphemeral(s, i, fmt.Sprintf("Removed **%s** from **%s**.", item.Title, list.Name))
+}
+
+func handleStatus(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
+	m := optionMap(opts)
+	userID, username := interactionUser(i)
+
+	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	newStatus := getStringOpt(m, "status")
+	if err := UpdateItemStatus(db, guild.GuildID, list, item, newStatus, userID, username, common.IsAdmin(s, i)); err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	respondEphemeral(s, i, fmt.Sprintf("Updated **%s** on **%s** to `%s`.", item.Title, list.Name, item.Status))
+}
+
+func handleTag(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
+	m := optionMap(opts)
+	userID, username := interactionUser(i)
+
+	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
+	if err != nil {
+		respondEphemeral(s, i, err.Error())
+		return
+	}
+
+	isAdmin := common.IsAdmin(s, i)
+	if list.IsPersonal {
+		if list.OwnerDiscordID != userID {
+			respondEphemeral(s, i, "You can only tag items on your own personal list.")
+			return
+		}
+	} else if !isAdmin && item.AddedByDiscordID != userID {
+		respondEphemeral(s, i, "You can only edit tags on your own picks (admins can tag any pick).")
+		return
+	}
+
+	rawTags := getStringOpt(m, "tags")
+	tags := ParseTags(rawTags)
+	guildScope := guild.GuildID
+	if list.IsPersonal {
+		guildScope = "personal:" + userID
+	}
+
+	if err := SetItemTags(db, guildScope, item, tags); err != nil {
+		common.SendError(s, i, err, db)
+		return
+	}
+
+	if !list.IsPersonal {
+		LogActivity(db, guild.GuildID, &list.ID, userID, username, models.ActivityCategoryWatchlist, "tag", item.Title,
+			fmt.Sprintf("Tags set to: %s", strings.Join(tags, ", ")))
+	}
+
+	if len(tags) == 0 {
+		respondEphemeral(s, i, fmt.Sprintf("Cleared tags on **%s**.", item.Title))
+		return
+	}
+	respondEphemeral(s, i, fmt.Sprintf("Updated tags on **%s**: `%s`", item.Title, strings.Join(tags, "`, `")))
+}

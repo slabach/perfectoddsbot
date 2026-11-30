@@ -38,6 +38,15 @@ type Guild struct {
 	TarotExpansion      bool `gorm:"default:true"`
 	CollegiateExpansion bool `gorm:"default:true"`
 	SyndicateExpansion  bool `gorm:"default:true"`
+
+	// Watchlist settings
+	WatchlistExpansion  bool    `gorm:"default:true"`
+	WatchlistChannelID  string
+	WatchlistRegion     string  `gorm:"size:8;default:'US'"`
+	WatchlistRewardAdd  float64 `gorm:"default:5"`
+	WatchlistRewardVote float64 `gorm:"default:2"`
+	WatchlistRewardRate float64 `gorm:"default:10"`
+	WatchlistShareToken *string `gorm:"uniqueIndex;size:64"`
 }
 
 func (g *Guild) normalizeRestrictedDrawJSONFields() {

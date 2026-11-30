@@ -7,6 +7,7 @@ import (
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/guildService"
 	"perfectOddsBot/services/interactionService"
+	"perfectOddsBot/services/watchlistService"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
@@ -69,6 +70,8 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 		cardService.ShowRecap(s, i, db)
 	case "toggle-card-drawing":
 		guildService.ToggleCardDrawing(s, i, db)
+	case "watchlist":
+		watchlistService.HandleWatchlistCommand(s, i, db)
 	}
 }
 
@@ -98,6 +101,7 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 		{"create-cbb-bet", "Create a new College Basketball bet", false, true},
 		{"subscribe-to-team", "Choose a College team to subscribe to all CFB & CBB events for", true, true},
 		{"toggle-card-drawing", "Toggle card drawing on/off for this server", true, false},
+		{"watchlist", "Manage server and cross-server personal movie/TV watchlists", false, false},
 	}
 
 	var fields []*discordgo.MessageEmbedField
@@ -304,6 +308,7 @@ func RegisterCommands(s *discordgo.Session) error {
 			Name:        "toggle-card-drawing",
 			Description: "🛡 Toggle card drawing on/off for this server - ADMIN ONLY",
 		},
+		buildWatchlistApplicationCommand(),
 	}
 
 	// map of commands to keep
