@@ -186,13 +186,15 @@ func runApp() {
 		}
 	}(dg)
 
+	// Start the HTTP API & web console before registering slash commands so local dev and OAuth aren't blocked by Discord command rate limits.
+	api.StartServer(dg, db)
+
 	err = services.RegisterCommands(dg)
 	if err != nil {
 		log.Fatalf("Error registering commands: %v", err)
 	}
 
 	scheduler.SetupCron(dg, db)
-	api.StartServer(dg, db)
 
 	log.Println("Bot is running. Press CTRL+C to exit.")
 	select {}

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Search, Star, Trash2, ExternalLink, Film, Tv, Sparkles, X } from 'lucide-react';
+import { Plus, Search, Star, Trash2, ExternalLink, Film, Tv, Sparkles, X, Pencil, Upload, UserCheck } from 'lucide-react';
 import { apiFetch } from '../../api';
-import { MediaSearchHit, WatchlistItem, WatchlistList } from '../../types';
+import { GuildMemberOption, MediaSearchHit, WatchlistItem, WatchlistList } from '../../types';
+import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
 
 interface Props {
   guildId: string;
@@ -35,6 +36,7 @@ export const WatchlistTab: React.FC<Props> = ({
   const [addListId, setAddListId] = useState<number>(0);
   const [addQuery, setAddQuery] = useState('');
   const [addTags, setAddTags] = useState('');
+  const [addError, setAddError] = useState<string | null>(null);
   const [searchHits, setSearchHits] = useState<MediaSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
 
@@ -43,8 +45,29 @@ export const WatchlistTab: React.FC<Props> = ({
   const [rateScore, setRateScore] = useState('8.0');
   const [rateReview, setRateReview] = useState('');
 
+  // Import modal state
+  const [showImport, setShowImport] = useState(false);
+
+  // Edit entry modal state (admin)
+  const [members, setMembers] = useState<GuildMemberOption[]>([]);
+  const [editingItem, setEditingItem] = useState<WatchlistItem | null>(null);
+  const [editUserMode, setEditUserMode] = useState<'member' | 'custom'>('member');
+  const [editMemberId, setEditMemberId] = useState('');
+  const [editCustomUser, setEditCustomUser] = useState('');
+  const [editStatus, setEditStatus] = useState('unwatched');
+  const [editListId, setEditListId] = useState<number>(0);
+  const [editTags, setEditTags] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
   // Wheel spin busy state
   const [spinning, setSpinning] = useState(false);
+
+  useEffect(() => {
+    if (readOnly || !isAdmin) return;
+    apiFetch<{ members: GuildMemberOption[] }>(`/api/guilds/${guildId}/members`)
+      .then((res) => setMembers(res.members || []))
+      .catch(() => setMembers([]));
+  }, [guildId, isAdmin, readOnly]);
 
   const loadData = async () => {
     if (readOnly) return;
@@ -108,6 +131,7 @@ export const WatchlistTab: React.FC<Props> = ({
     : items;
 
   const handleAddHit = async (hit?: MediaSearchHit) => {
+    setAddError(null);
     setError(null);
     setBanner(null);
     try {
@@ -125,13 +149,14 @@ export const WatchlistTab: React.FC<Props> = ({
       setShowAdd(false);
       setAddQuery('');
       setAddTags('');
+      setAddError(null);
       setSearchHits([]);
       setBanner(
         `Added "${res.item.Title}"${res.pointsAwarded > 0 ? ` (+${res.pointsAwarded} pts)` : ''} and synced to Discord.`
       );
       loadData();
     } catch (e: any) {
-      setError(e.message);
+      setAddError((e.message || 'Failed to add title').replace(/\*\*/g, ''));
     }
   };
 
@@ -181,23 +206,105 @@ export const WatchlistTab: React.FC<Props> = ({
     }
   };
 
+  const openEditModal = (item: WatchlistItem) => {
+    setEditingItem(item);
+    setEditStatus(item.Status);
+    setEditListId(item.ListID);
+    setEditTags((item.Tags || []).map((t) => t.Name).join(', '));
+    const matchedMember = item.AddedByDiscordID
+      ? members.find((m) => m.discordId === item.AddedByDiscordID)
+      : undefined;
+    if (matchedMember) {
+      setEditUserMode('member');
+      setEditMemberId(matchedMember.discordId);
+      setEditCustomUser(matchedMember.username);
+    } else if (members.length > 0 && (!item.AddedByDiscordID || item.AddedByUsername.startsWith('User not found'))) {
+      setEditUserMode('member');
+      setEditMemberId('');
+      setEditCustomUser(item.AddedByUsername || '');
+    } else {
+      setEditUserMode('custom');
+      setEditMemberId(item.AddedByDiscordID || '');
+      setEditCustomUser(item.AddedByUsername || '');
+    }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem) return;
+    setSavingEdit(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const body: Record<string, unknown> = {
+        status: editStatus,
+        listId: editListId,
+        tags: editTags,
+      };
+      if (editUserMode === 'member') {
+        if (editMemberId) {
+          const picked = members.find((m) => m.discordId === editMemberId);
+          body.addedByDiscordId = editMemberId;
+          body.addedByUsername = picked?.username || editMemberId;
+        }
+      } else {
+        body.addedByDiscordId = '';
+        body.addedByUsername = editCustomUser.trim() || 'User not found';
+      }
+
+      await apiFetch(`/api/guilds/${guildId}/items/${editingItem.ID}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      });
+      setBanner(`Updated "${editingItem.Title}".`);
+      setEditingItem(null);
+      loadData();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleImported = (res: ImportResult) => {
+    setShowImport(false);
+    const details: string[] = [];
+    if (res.skipped > 0) details.push(`${res.skipped} duplicate(s) skipped`);
+    if (res.unresolvedUsers > 0) {
+      details.push(`${res.unresolvedUsers} with unresolved user — click Edit on those cards to assign a member`);
+    }
+    setBanner(
+      `Imported ${res.imported} title(s) into "${res.listName}"${details.length > 0 ? ` (${details.join('; ')})` : ''}.`
+    );
+    loadData();
+  };
+
   const handleSpinWheel = async () => {
     const targetList =
       selectedListId !== 'all'
         ? lists.find((l) => String(l.ID) === selectedListId)
         : lists.find((l) => l.IsDefault) || lists[0];
     if (!targetList) return;
-    if (!confirm(`Run a fair equal-odds wheel spin on "${targetList.Name}"? This will announce the winner in Discord.`)) {
+    if (!confirm(`Run a wheel spin on "${targetList.Name}"? This will announce the winner in Discord.`)) {
       return;
     }
     setSpinning(true);
     setError(null);
     setBanner(null);
     try {
-      const res = await apiFetch<{ winner: WatchlistItem }>(`/api/guilds/${guildId}/lists/${targetList.ID}/spin`, {
+      const res = await apiFetch<{
+        winner: WatchlistItem;
+        threadId?: string;
+        threadName?: string;
+        threadWarning?: string;
+      }>(`/api/guilds/${guildId}/lists/${targetList.ID}/spin`, {
         method: 'POST',
       });
-      setBanner(`🎡 Wheel Spin Winner for ${targetList.Name}: "${res.winner.Title}"! Announced in Discord.`);
+      const threadNote = res.threadId ? ` Thread "${res.threadName}" created.` : '';
+      setBanner(`🎡 Wheel Spin Winner for ${targetList.Name}: "${res.winner.Title}"! Announced in Discord.${threadNote}`);
+      if (res.threadWarning) {
+        setError(res.threadWarning);
+      }
       loadData();
     } catch (e: any) {
       setError(e.message);
@@ -219,45 +326,67 @@ export const WatchlistTab: React.FC<Props> = ({
         </div>
       )}
 
-      {/* List Switcher + Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => setSelectedListId('all')}
-            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-              selectedListId === 'all'
-                ? 'bg-primary-500 text-white'
-                : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-            }`}
-          >
-            All Lists
-          </button>
-          {lists.map((l) => (
-            <button
-              key={l.ID}
-              onClick={() => setSelectedListId(String(l.ID))}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                selectedListId === String(l.ID)
-                  ? 'bg-primary-500 text-white'
-                  : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-              }`}
-            >
-              {l.Name}
-              {l.MaxItemsPerUser > 0 ? ` (cap ${l.MaxItemsPerUser})` : ''}
-            </button>
-          ))}
-        </div>
+      {/* List Switcher + Actions (hidden in readOnly mode where list selector lives in the filter bar) */}
+      {!readOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {lists.length > 1 && (
+              <>
+                <button
+                  onClick={() => setSelectedListId('all')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                    selectedListId === 'all'
+                      ? 'bg-primary-500 text-white'
+                      : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  }`}
+                >
+                  All Lists
+                </button>
+                {lists.map((l) => (
+                  <button
+                    key={l.ID}
+                    onClick={() => setSelectedListId(String(l.ID))}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                      selectedListId === String(l.ID)
+                        ? 'bg-primary-500 text-white'
+                        : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                    }`}
+                  >
+                    {l.Name}
+                    {l.MaxItemsPerUser > 0 ? ` (cap ${l.MaxItemsPerUser})` : ''}
+                  </button>
+                ))}
+              </>
+            )}
+            {lists.length === 1 && (
+              <div className="text-sm font-semibold">
+                {lists[0].Name}
+                {lists[0].MaxItemsPerUser > 0 && (
+                  <span className="ml-2 text-xs font-normal text-[var(--pf-muted)]">
+                    Cap: {lists[0].MaxItemsPerUser}/user
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
 
-        {!readOnly && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {isAdmin && (
-              <button
-                disabled={spinning || lists.length === 0}
-                onClick={handleSpinWheel}
-                className="inline-flex items-center gap-1.5 rounded-md bg-secondary-500 hover:bg-secondary-600 disabled:opacity-50 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4" /> {spinning ? 'Spinning...' : 'Spin Wheel'}
-              </button>
+              <>
+                <button
+                  onClick={() => setShowImport(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" /> Import JSON
+                </button>
+                <button
+                  disabled={spinning || lists.length === 0}
+                  onClick={handleSpinWheel}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-secondary-500 hover:bg-secondary-600 disabled:opacity-50 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4" /> {spinning ? 'Spinning...' : 'Spin Wheel'}
+                </button>
+              </>
             )}
             <button
               onClick={() => setShowAdd(true)}
@@ -266,8 +395,8 @@ export const WatchlistTab: React.FC<Props> = ({
               <Plus className="w-4 h-4" /> Add Title
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Filters bar */}
       <div className="pf-card p-3 flex flex-wrap items-center gap-2.5">
@@ -281,6 +410,20 @@ export const WatchlistTab: React.FC<Props> = ({
             className="pf-input w-full pl-9 pr-3 py-1.5 text-sm"
           />
         </div>
+        {readOnly && lists.length > 1 && (
+          <select
+            value={selectedListId}
+            onChange={(e) => setSelectedListId(e.target.value)}
+            className="pf-input px-3 py-1.5 text-sm"
+          >
+            <option value="all">All Lists</option>
+            {lists.map((l) => (
+              <option key={l.ID} value={String(l.ID)}>
+                {l.Name}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
@@ -349,12 +492,21 @@ export const WatchlistTab: React.FC<Props> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--pf-muted)] mt-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--pf-muted)] mt-1">
                       <span>{item.MediaType === 'tv' ? 'TV' : 'Movie'}</span>
-                      {item.ExternalRating > 0 && <span>TMDB ★ {item.ExternalRating.toFixed(1)}</span>}
-                      {item.ratingCount > 0 && (
-                        <span className="text-primary-400 font-semibold">
+                      {item.ExternalRating > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] px-1.5 py-0.5 text-[11px]">
+                          {item.ExternalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB'} ★{' '}
+                          {item.ExternalRating.toFixed(1)}
+                        </span>
+                      )}
+                      {item.ratingCount > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-primary-500/15 border border-primary-500/30 text-primary-500 dark:text-primary-400 font-semibold px-1.5 py-0.5 text-[11px]">
                           Server ★ {item.serverRating.toFixed(1)} ({item.ratingCount})
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded border border-dashed border-[var(--pf-border)] px-1.5 py-0.5 text-[11px] text-[var(--pf-muted)]">
+                          Server: Unrated
                         </span>
                       )}
                     </div>
@@ -366,14 +518,30 @@ export const WatchlistTab: React.FC<Props> = ({
                     )}
 
                     {streamList.length > 0 && (
-                      <div className="text-[11px] text-tertiary-300 mt-1.5 truncate">
+                      <div className="text-[11px] text-tertiary-600 dark:text-tertiary-300 mt-1.5 truncate">
                         Stream: {streamList.slice(0, 3).join(', ')}
                       </div>
                     )}
 
-                    <div className="mt-auto pt-2 flex items-center justify-between text-[11px] text-[var(--pf-muted)]">
-                      <span>by {item.AddedByUsername || 'Member'}</span>
-                      <div className="flex items-center gap-2">
+                    <div className="mt-auto pt-2 flex items-center justify-between gap-2 text-[11px] text-[var(--pf-muted)]">
+                      {item.AddedByUsername?.startsWith('User not found') ? (
+                        isAdmin && !readOnly ? (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="inline-flex items-center gap-1 text-amber-600 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300 font-medium cursor-pointer truncate"
+                            title="Click to assign a server member"
+                          >
+                            <UserCheck className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{item.AddedByUsername}</span>
+                          </button>
+                        ) : (
+                          <span className="text-amber-600 dark:text-amber-400 truncate">{item.AddedByUsername}</span>
+                        )
+                      ) : (
+                        <span className="truncate">by {item.AddedByUsername || 'Member'}</span>
+                      )}
+                      <div className="flex items-center gap-2 shrink-0">
                         {item.TrailerURL && (
                           <a
                             href={item.TrailerURL}
@@ -415,15 +583,25 @@ export const WatchlistTab: React.FC<Props> = ({
 
                     <div className="flex items-center gap-2">
                       {isAdmin && (
-                        <select
-                          value={item.Status}
-                          onChange={(e) => handleStatusChange(item, e.target.value)}
-                          className="pf-input text-xs px-2 py-1"
-                        >
-                          <option value="unwatched">Unwatched</option>
-                          <option value="watching">Watching</option>
-                          <option value="watched">Watched</option>
-                        </select>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="p-1 text-[var(--pf-muted)] hover:text-primary-400 cursor-pointer"
+                            title="Edit entry (user, status, list, tags)"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <select
+                            value={item.Status}
+                            onChange={(e) => handleStatusChange(item, e.target.value)}
+                            className="pf-input text-xs px-2 py-1"
+                          >
+                            <option value="unwatched">Unwatched</option>
+                            <option value="watching">Watching</option>
+                            <option value="watched">Watched</option>
+                          </select>
+                        </>
                       )}
                       {canRemove && (
                         <button
@@ -449,10 +627,22 @@ export const WatchlistTab: React.FC<Props> = ({
           <div className="pf-card w-full max-w-lg p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="pf-display text-base font-bold">Add Title to Watchlist</h3>
-              <button onClick={() => setShowAdd(false)} className="cursor-pointer text-[var(--pf-muted)]">
+              <button
+                onClick={() => {
+                  setShowAdd(false);
+                  setAddError(null);
+                }}
+                className="cursor-pointer text-[var(--pf-muted)]"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {addError && (
+              <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-3.5 py-2 text-xs text-red-400">
+                {addError}
+              </div>
+            )}
 
             <div className="space-y-3">
               <div>
@@ -524,6 +714,144 @@ export const WatchlistTab: React.FC<Props> = ({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Import Watchlist Modal */}
+      {showImport && (
+        <ImportWatchlistModal
+          guildId={guildId}
+          lists={lists}
+          defaultListId={selectedListId !== 'all' ? Number(selectedListId) : undefined}
+          onClose={() => setShowImport(false)}
+          onImported={handleImported}
+        />
+      )}
+
+      {/* Edit Watchlist Entry Modal */}
+      {editingItem && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveEdit} className="pf-card w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="pf-micro text-primary-400">Edit Watchlist Entry</div>
+                <h3 className="pf-display text-base font-bold truncate mt-0.5">{editingItem.Title}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="cursor-pointer text-[var(--pf-muted)] hover:text-[var(--pf-text)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium">Added By (User)</label>
+                  <button
+                    type="button"
+                    onClick={() => setEditUserMode((m) => (m === 'member' ? 'custom' : 'member'))}
+                    className="text-[11px] text-primary-400 hover:underline cursor-pointer"
+                  >
+                    {editUserMode === 'member' ? 'Enter custom name instead' : 'Pick from server members'}
+                  </button>
+                </div>
+
+                {editUserMode === 'member' ? (
+                  <>
+                    <select
+                      value={editMemberId}
+                      onChange={(e) => setEditMemberId(e.target.value)}
+                      className="pf-input w-full px-3 py-2 text-sm"
+                    >
+                      <option value="">
+                        Keep current ({editingItem.AddedByUsername || 'User not found'})
+                      </option>
+                      {members.map((m) => (
+                        <option key={m.discordId} value={m.discordId}>
+                          {m.username}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                      Assign this entry to a Discord member in your server.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <input
+                      value={editCustomUser}
+                      onChange={(e) => setEditCustomUser(e.target.value)}
+                      placeholder="Display name (e.g., Byron)"
+                      className="pf-input w-full px-3 py-2 text-sm"
+                    />
+                    <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                      Sets a custom display name without linking a Discord user ID.
+                    </p>
+                  </>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium block mb-1">Status</label>
+                  <select
+                    value={editStatus}
+                    onChange={(e) => setEditStatus(e.target.value)}
+                    className="pf-input w-full px-3 py-2 text-sm"
+                  >
+                    <option value="unwatched">Unwatched</option>
+                    <option value="watching">Watching</option>
+                    <option value="watched">Watched</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium block mb-1">List</label>
+                  <select
+                    value={editListId}
+                    onChange={(e) => setEditListId(Number(e.target.value))}
+                    className="pf-input w-full px-3 py-2 text-sm"
+                  >
+                    {lists.map((l) => (
+                      <option key={l.ID} value={l.ID}>
+                        {l.Name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium block mb-1">Tags (comma-separated)</label>
+                <input
+                  value={editTags}
+                  onChange={(e) => setEditTags(e.target.value)}
+                  placeholder="sci-fi, classic"
+                  className="pf-input w-full px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="px-4 py-2 text-xs rounded-md border border-[var(--pf-border)] hover:border-primary-500 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="px-4 py-2 text-xs rounded-md bg-primary-500 hover:bg-primary-600 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {savingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

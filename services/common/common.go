@@ -231,7 +231,7 @@ func CFBDWrapper(requestUrl string) (*http.Response, error) {
 
 	if resp.StatusCode != 200 {
 		resp.Body.Close()
-		return nil, err
+		return nil, fmt.Errorf("CFBD request failed with HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -250,7 +250,7 @@ func ESPNWrapper(requestUrl string) (*http.Response, error) {
 
 	if resp.StatusCode != 200 {
 		resp.Body.Close()
-		return nil, err
+		return nil, fmt.Errorf("ESPN request failed with HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -287,9 +287,8 @@ func PFWrapper(requestUrl string) (*http.Response, error) {
 	}
 
 	if resp.StatusCode != 200 {
-		fmt.Println(resp.StatusCode)
 		resp.Body.Close()
-		return nil, err
+		return nil, fmt.Errorf("PerfectFall API request failed with HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -326,22 +325,50 @@ func PickLine(lines []external.CFBD_Line) (*external.CFBD_Line, error) {
 }
 
 func PickESPNLine(lines external.ESPN_Lines) (*external.ESPN_Line, error) {
-	preferredProviders := []string{"ESPN BET", "Draft Kings", "DraftKings", "Bovada"}
+	preferredProviders := []string{
+		"ESPN BET",
+		"Draft Kings",
+		"DraftKings",
+		"DraftKings Sportsbook",
+		"Bovada",
+		"FanDuel",
+		"BetMGM",
+		"Caesars",
+	}
 
 	for _, provider := range preferredProviders {
-		for _, line := range lines.Items {
-			if line.Provider.Name == provider && line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0 {
-				return &line, nil
+		for idx := range lines.Items {
+			line := &lines.Items[idx]
+			if strings.EqualFold(strings.TrimSpace(line.Provider.Name), provider) && line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0 {
+				return line, nil
 			}
 		}
 	}
 
 	for _, provider := range preferredProviders {
-		for _, line := range lines.Items {
-			if line.Provider.Name == provider {
-				return &line, nil
+		for idx := range lines.Items {
+			line := &lines.Items[idx]
+			if strings.EqualFold(strings.TrimSpace(line.Provider.Name), provider) {
+				return line, nil
 			}
 		}
+	}
+
+	// Fallback if ESPN renames or swaps sportsbook providers
+	for idx := range lines.Items {
+		line := &lines.Items[idx]
+		if line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0 {
+			return line, nil
+		}
+	}
+	for idx := range lines.Items {
+		line := &lines.Items[idx]
+		if line.Spread != 0 || strings.TrimSpace(line.Details) != "" {
+			return line, nil
+		}
+	}
+	if len(lines.Items) > 0 {
+		return &lines.Items[0], nil
 	}
 
 	return nil, errors.New("no line selected")

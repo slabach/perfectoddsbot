@@ -1,14 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   ChevronLeft,
   Coins,
   Film,
   LayoutDashboard,
+  Loader2,
   LogIn,
   LogOut,
   Moon,
+  RefreshCw,
   Settings,
   Sparkles,
   Sun,
@@ -40,33 +43,79 @@ type TabKey =
   | 'cards'
   | 'settings';
 
-export const App: React.FC = () => {
+type BackendStatus = 'loading' | 'ready' | 'unreachable';
+
+const LANDING_FEATURES = [
+  {
+    icon: Coins,
+    title: 'Betting & Parlays',
+    description: 'Create custom server wagers, track CFB & CBB odds, and resolve payouts automatically.',
+  },
+  {
+    icon: Film,
+    title: 'Watchlists & Wheel Spins',
+    description: 'Curate shared movie & show lists, rate picks, and run fair weighted Movie Club spins.',
+  },
+  {
+    icon: Sparkles,
+    title: 'Collectible Cards',
+    description: 'Draw, collect, and play strategic modifier cards that shake up every matchup.',
+  },
+  {
+    icon: Trophy,
+    title: 'Leaderboards & Polls',
+    description: 'Follow server standings, vote in live polls, inspect insights, and tune admin settings.',
+  },
+];
+
+const ConsoleApp: React.FC = () => {
   const { mode, toggle } = useTheme();
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>('loading');
+  const [retrying, setRetrying] = useState(false);
   const [guilds, setGuilds] = useState<MutualGuild[]>([]);
   const [selectedGuildId, setSelectedGuildId] = useState<string | null>(null);
   const [overview, setOverview] = useState<GuildOverview | null>(null);
   const [tab, setTab] = useState<TabKey>('overview');
   const [error, setError] = useState<string | null>(null);
 
-  // Detect public share route: /share/<token>
-  const shareMatch = window.location.pathname.match(/^\/share\/([^/]+)/);
-  if (shareMatch) {
-    return <PublicShareView token={shareMatch[1]} />;
-  }
+  const authErrorParam = new URLSearchParams(window.location.search).get('auth_error');
+
+  const checkSession = useCallback(async (manual = false) => {
+    if (manual) setRetrying(true);
+    try {
+      const res = await apiFetch<AuthState>('/api/me');
+      setAuth(res);
+      setBackendStatus('ready');
+      setError(null);
+      if (res.authenticated) {
+        try {
+          const gRes = await apiFetch<{ guilds: MutualGuild[] }>('/api/guilds');
+          setGuilds(gRes.guilds || []);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : 'Failed loading servers');
+        }
+      }
+    } catch {
+      setBackendStatus('unreachable');
+      setAuth((prev) => prev ?? { authenticated: false, oauthConfigured: true });
+    } finally {
+      if (manual) setRetrying(false);
+    }
+  }, []);
 
   useEffect(() => {
-    apiFetch<AuthState>('/api/me')
-      .then((res) => {
-        setAuth(res);
-        if (res.authenticated) {
-          return apiFetch<{ guilds: MutualGuild[] }>('/api/guilds').then((gRes) => {
-            setGuilds(gRes.guilds || []);
-          });
-        }
-      })
-      .catch((e) => setError(e.message));
-  }, []);
+    void checkSession();
+  }, [checkSession]);
+
+  // Auto-retry while the local Go server is booting up so the page recovers without a manual refresh.
+  useEffect(() => {
+    if (backendStatus !== 'unreachable') return;
+    const id = window.setInterval(() => {
+      void checkSession();
+    }, 2500);
+    return () => window.clearInterval(id);
+  }, [backendStatus, checkSession]);
 
   const loadOverview = (guildId: string) => {
     apiFetch<GuildOverview>(`/api/guilds/${guildId}/overview`)
@@ -103,24 +152,26 @@ export const App: React.FC = () => {
   ];
 
   const visibleNav = navItems.filter((item) => !item.adminOnly || overview?.guild.isAdmin);
+  const canLogin = backendStatus === 'ready' && auth?.oauthConfigured !== false;
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Top PerfectFall Bar */}
+      {/* Top Bar */}
       <header className="sticky top-0 z-30 h-16 border-b border-[var(--pf-border)] bg-[var(--pf-card)] px-4 sm:px-6 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <button
             onClick={() => setSelectedGuildId(null)}
             className="flex items-center gap-2.5 cursor-pointer"
           >
-            <div className="w-8 h-8 rounded bg-primary-500 flex items-center justify-center font-extrabold text-white pf-display text-sm">
-              PF
-            </div>
+            <img
+              src="/logo.jpg"
+              alt="PerfectOddsBot"
+              className="w-9 h-9 rounded-full object-cover ring-1 ring-primary-500/40"
+            />
             <div className="text-left">
               <div className="pf-display font-bold text-sm leading-none">
-                Perfect<span className="text-primary-500">Odds</span>Bot
+                PerfectOdds<span className="text-primary-500">Bot</span>
               </div>
-              <div className="text-[11px] text-[var(--pf-muted)]">Unified Server Console</div>
             </div>
           </button>
 
@@ -162,49 +213,136 @@ export const App: React.FC = () => {
                 <LogOut className="w-4 h-4" /> <span className="hidden sm:inline">Log out</span>
               </button>
             </div>
-          ) : (
+          ) : canLogin ? (
             <a
               href="/auth/discord/login"
               className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
             >
               <LogIn className="w-4 h-4" /> Login with Discord
             </a>
+          ) : (
+            <button
+              disabled
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary-500/40 text-white/75 text-xs font-semibold px-3.5 py-2 cursor-not-allowed"
+            >
+              {backendStatus === 'loading' || backendStatus === 'unreachable' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Connecting...
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-4 h-4" /> Login Unavailable
+                </>
+              )}
+            </button>
           )}
         </div>
       </header>
 
       {/* Main Content */}
       <div className="flex-1 flex max-w-[1280px] w-full mx-auto">
-        {!auth ? (
-          <div className="flex-1 flex items-center justify-center text-sm text-[var(--pf-muted)]">
-            Loading console...
+        {backendStatus === 'loading' && !auth ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-[var(--pf-muted)]">
+            <Loader2 className="w-6 h-6 animate-spin text-primary-500" />
+            <span>Loading console...</span>
           </div>
-        ) : !auth.authenticated ? (
-          <div className="flex-1 flex items-center justify-center p-6">
-            <div className="pf-card max-w-md w-full p-8 text-center space-y-5">
-              <div className="w-14 h-14 rounded-xl bg-primary-500/15 border border-primary-500/40 text-primary-500 mx-auto flex items-center justify-center pf-display text-xl font-bold">
-                PF
-              </div>
-              <div>
-                <h1 className="pf-display text-2xl font-bold">PerfectOddsBot Console</h1>
-                <p className="text-sm text-[var(--pf-muted)] mt-2 leading-relaxed">
-                  Sign in with Discord to manage server watchlists, run fair Movie Club wheel spins, track ratings &
-                  insights, vote in polls, and place bets.
-                </p>
-              </div>
-              {!auth.oauthConfigured && (
-                <div className="text-xs rounded bg-pf-heat/15 border border-pf-heat/40 p-3 text-yellow-400">
-                  Set <code>DISCORD_CLIENT_ID</code> and <code>DISCORD_CLIENT_SECRET</code> in your environment to enable Discord login.
+        ) : !auth?.authenticated ? (
+          <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-12 sm:py-16">
+            <div className="w-full max-w-4xl space-y-10">
+              {/* Hero */}
+              <div className="relative overflow-hidden pf-card p-8 sm:p-12 text-center">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[420px] h-[220px] rounded-full bg-primary-500/15 blur-3xl"
+                />
+
+                <div className="relative flex flex-col items-center max-w-xl mx-auto space-y-5">
+                  <img
+                    src="/logo.jpg"
+                    alt="PerfectOddsBot Logo"
+                    className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover shadow-xl ring-2 ring-primary-500/60"
+                  />
+
+                  <div className="space-y-2.5">
+                    <div className="pf-micro text-primary-400">Discord Server Console</div>
+                    <h1 className="pf-display text-3xl sm:text-4xl font-extrabold tracking-wider">
+                      PerfectOdds<span className="text-primary-500">Bot</span>
+                    </h1>
+                    <p className="text-sm sm:text-base text-[var(--pf-muted)] leading-relaxed">
+                      Sign in with Discord to manage your server&apos;s bets, parlays, collectible cards,
+                      Movie Club watchlists, wheel spins, and leaderboards from one dashboard.
+                    </p>
+                  </div>
+
+                  {backendStatus === 'unreachable' && (
+                    <div className="w-full rounded-lg bg-pf-heat/15 border border-pf-heat/40 px-4 py-3 text-left text-xs sm:text-sm text-amber-300 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                        <div>
+                          <div className="font-semibold">API server isn&apos;t reachable on :8080 yet</div>
+                          <div className="text-xs text-amber-200/80 mt-0.5">
+                            Waiting for the Go bot backend to start (check the Launch Bot terminal if it stays offline). Retrying automatically...
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => void checkSession(true)}
+                        disabled={retrying}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/40 hover:border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-200 transition cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} />
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {backendStatus === 'ready' && auth && !auth.oauthConfigured && (
+                    <div className="w-full text-xs rounded-lg bg-pf-heat/15 border border-pf-heat/40 p-3.5 text-amber-300">
+                      Set <code>DISCORD_CLIENT_ID</code> and <code>DISCORD_CLIENT_SECRET</code> in your <code>.env</code> to enable Discord login.
+                    </div>
+                  )}
+
+                  {authErrorParam === 'cancelled' && (
+                    <div className="w-full text-xs rounded-lg bg-pf-loss/15 border border-pf-loss/40 p-3 text-red-300">
+                      Discord sign-in was cancelled. Click below whenever you&apos;re ready to try again.
+                    </div>
+                  )}
+
+                  <div className="pt-1 w-full sm:w-auto">
+                    {canLogin ? (
+                      <a
+                        href="/auth/discord/login"
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white font-semibold py-3 px-7 shadow-lg shadow-primary-500/20 transition"
+                      >
+                        <LogIn className="w-4 h-4" /> Continue with Discord
+                      </a>
+                    ) : (
+                      <button
+                        disabled
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-primary-500/40 text-white/75 font-semibold py-3 px-7 cursor-not-allowed"
+                      >
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {backendStatus === 'unreachable' ? 'Waiting for API server...' : 'Discord Login Unavailable'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              )}
-              <a
-                href="/auth/discord/login"
-                className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white font-semibold py-2.5 px-5 transition"
-              >
-                <LogIn className="w-4 h-4" /> Continue with Discord
-              </a>
+              </div>
+
+              {/* Feature Highlights */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {LANDING_FEATURES.map(({ icon: Icon, title, description }) => (
+                  <div key={title} className="pf-card p-5 space-y-2.5">
+                    <div className="w-9 h-9 rounded-lg bg-primary-500/15 border border-primary-500/30 text-primary-400 flex items-center justify-center">
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <h2 className="font-semibold text-sm">{title}</h2>
+                    <p className="text-xs text-[var(--pf-muted)] leading-relaxed">{description}</p>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
+          </main>
         ) : !selectedGuildId ? (
           <main className="flex-1 p-5 sm:p-8 space-y-5">
             {error && <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-4 py-2.5 text-sm text-red-400">{error}</div>}
@@ -361,12 +499,21 @@ export const App: React.FC = () => {
             PERFECTFALL • PERFECTODDSBOT
           </div>
           <div className="text-white/80">
-            &copy; {new Date().getFullYear()} PerfectFall — Fair Watchlists, Movie Club Spins & Odds
+            &copy; {new Date().getFullYear()} PerfectFall — Watchlists, Movie Club, Card games & Discord Betting for your server. All rights reserved.
           </div>
         </div>
       </footer>
     </div>
   );
+};
+
+export const App: React.FC = () => {
+  // Detect public share route: /share/<token>
+  const shareMatch = window.location.pathname.match(/^\/share\/([^/]+)/);
+  if (shareMatch) {
+    return <PublicShareView token={shareMatch[1]} />;
+  }
+  return <ConsoleApp />;
 };
 
 export default App;

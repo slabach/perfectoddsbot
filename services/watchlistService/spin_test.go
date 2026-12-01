@@ -164,7 +164,34 @@ func TestApplySpinSelection_SQLMock(t *testing.T) {
 	if list.NextSpinAt == nil || !list.NextSpinAt.After(now) {
 		t.Errorf("expected list.NextSpinAt after %v, got %v", now, list.NextSpinAt)
 	}
+	if list.SpinCount != 1 {
+		t.Errorf("expected list.SpinCount=1, got %d", list.SpinCount)
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet sqlmock expectations: %v", err)
+	}
+}
+
+func TestFormatSpinThreadName(t *testing.T) {
+	list := &models.WatchlistList{
+		Name:               "Watchlist",
+		ThreadNameTemplate: "DPF Movie Club #{num} -- {title}",
+	}
+	winner := &models.WatchlistItem{
+		Title:       "Blade Runner 2049",
+		ReleaseYear: 2017,
+	}
+	got := FormatSpinThreadName(list, winner, 2)
+	want := "DPF Movie Club #2 -- Blade Runner 2049"
+	if got != want {
+		t.Errorf("FormatSpinThreadName = %q, want %q", got, want)
+	}
+
+	// Default template fallback & 100-char clamp
+	longList := &models.WatchlistList{Name: "Movie Club"}
+	longWinner := &models.WatchlistItem{Title: strings.Repeat("Very Long Title ", 10)}
+	clamped := FormatSpinThreadName(longList, longWinner, 1)
+	if len([]rune(clamped)) > 100 {
+		t.Errorf("expected thread name <= 100 chars, got %d", len([]rune(clamped)))
 	}
 }

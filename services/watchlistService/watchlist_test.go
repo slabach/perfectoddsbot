@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 func TestSlugify(t *testing.T) {
@@ -138,5 +140,42 @@ func TestBuildItemAddedEmbedFooter(t *testing.T) {
 	}
 	if !strings.Contains(embed.Footer.Text, "Slots used: 2/2") || !strings.Contains(embed.Footer.Text, "+5 pts") {
 		t.Errorf("unexpected embed footer: %q", embed.Footer.Text)
+	}
+}
+
+func TestBuildListViewComponentsUniqueCustomIDs(t *testing.T) {
+	for _, tc := range []struct {
+		page       int
+		totalPages int
+	}{
+		{1, 1},
+		{1, 3},
+		{2, 3},
+		{3, 3},
+	} {
+		rows := BuildListViewComponents(1, models.WatchlistStatusUnwatched, "all", "", tc.page, tc.totalPages)
+		seen := make(map[string]bool)
+		for _, rowComp := range rows {
+			row, ok := rowComp.(discordgo.ActionsRow)
+			if !ok {
+				continue
+			}
+			for _, comp := range row.Components {
+				var id string
+				switch c := comp.(type) {
+				case discordgo.Button:
+					id = c.CustomID
+				case discordgo.SelectMenu:
+					id = c.CustomID
+				}
+				if id == "" {
+					t.Fatalf("empty CustomID for page=%d/%d", tc.page, tc.totalPages)
+				}
+				if seen[id] {
+					t.Errorf("duplicate CustomID %q for page=%d/%d", id, tc.page, tc.totalPages)
+				}
+				seen[id] = true
+			}
+		}
 	}
 }

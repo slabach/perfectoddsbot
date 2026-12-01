@@ -18,35 +18,65 @@ type InsightsCountBar struct {
 }
 
 type InsightsItemCard struct {
-	ID             uint      `json:"id"`
-	Title          string    `json:"title"`
-	ReleaseYear    int       `json:"releaseYear"`
-	PosterURL      string    `json:"posterUrl"`
-	ExternalRating float64   `json:"externalRating"`
-	ServerRating   float64   `json:"serverRating"`
-	RatingCount    int       `json:"ratingCount"`
-	AddedAt        time.Time `json:"addedAt"`
-	AddedBy        string    `json:"addedBy"`
+	ID                   uint      `json:"id"`
+	Title                string    `json:"title"`
+	ReleaseYear          int       `json:"releaseYear"`
+	PosterURL            string    `json:"posterUrl"`
+	ExternalRating       float64   `json:"externalRating"`
+	ExternalRatingSource string    `json:"externalRatingSource"`
+	ServerRating         float64   `json:"serverRating"`
+	RatingCount          int       `json:"ratingCount"`
+	AddedAt              time.Time `json:"addedAt"`
+	AddedBy              string    `json:"addedBy"`
 }
 
 type GuildInsightsResponse struct {
-	WatchedPercent     int                             `json:"watchedPercent"`
-	TotalTitles        int                             `json:"totalTitles"`
-	WatchedTitles      int                             `json:"watchedTitles"`
-	MoviesCount        int                             `json:"moviesCount"`
-	TVCount            int                             `json:"tvCount"`
-	ContributorsCount  int                             `json:"contributorsCount"`
-	AverageRating      float64                         `json:"averageRating"`
-	RatedTitlesCount   int                             `json:"ratedTitlesCount"`
-	AddedThisMonth     int                             `json:"addedThisMonth"`
-	HighestRated       []InsightsItemCard              `json:"highestRated"`
-	RecentlyAdded      []InsightsItemCard              `json:"recentlyAdded"`
-	WaitingLongest     []InsightsItemCard              `json:"waitingLongest"`
-	TopGenres          []InsightsCountBar              `json:"topGenres"`
-	RatingDistribution []InsightsCountBar              `json:"ratingDistribution"`
-	TopContributors    []InsightsCountBar              `json:"topContributors"`
-	TopStreaming       []InsightsCountBar              `json:"topStreaming"`
-	CommunityStats     watchlistService.WatchlistStats `json:"communityStats"`
+	WatchedPercent             int                             `json:"watchedPercent"`
+	TotalTitles                int                             `json:"totalTitles"`
+	WatchedTitles              int                             `json:"watchedTitles"`
+	MoviesCount                int                             `json:"moviesCount"`
+	TVCount                    int                             `json:"tvCount"`
+	ContributorsCount          int                             `json:"contributorsCount"`
+	ServerAverageRating        float64                         `json:"serverAverageRating"`
+	ServerRatedTitlesCount     int                             `json:"serverRatedTitlesCount"`
+	ExternalAverageRating      float64                         `json:"externalAverageRating"`
+	ExternalRatedTitlesCount   int                             `json:"externalRatedTitlesCount"`
+	AddedThisMonth             int                             `json:"addedThisMonth"`
+	HighestServerRated         []InsightsItemCard              `json:"highestServerRated"`
+	HighestExternalRated       []InsightsItemCard              `json:"highestExternalRated"`
+	RecentlyAdded              []InsightsItemCard              `json:"recentlyAdded"`
+	WaitingLongest             []InsightsItemCard              `json:"waitingLongest"`
+	TopGenres                  []InsightsCountBar              `json:"topGenres"`
+	ServerRatingDistribution   []InsightsCountBar              `json:"serverRatingDistribution"`
+	ExternalRatingDistribution []InsightsCountBar              `json:"externalRatingDistribution"`
+	TopContributors            []InsightsCountBar              `json:"topContributors"`
+	TopStreaming               []InsightsCountBar              `json:"topStreaming"`
+	CommunityStats             watchlistService.WatchlistStats `json:"communityStats"`
+}
+
+func bucketRating(buckets map[string]int, score float64) {
+	switch {
+	case score >= 9.0:
+		buckets["9–10"]++
+	case score >= 8.0:
+		buckets["8–9"]++
+	case score >= 7.0:
+		buckets["7–8"]++
+	case score >= 6.0:
+		buckets["6–7"]++
+	default:
+		buckets["under 6"]++
+	}
+}
+
+func orderedRatingBars(buckets map[string]int) []InsightsCountBar {
+	return []InsightsCountBar{
+		{Label: "9–10", Count: buckets["9–10"]},
+		{Label: "8–9", Count: buckets["8–9"]},
+		{Label: "7–8", Count: buckets["7–8"]},
+		{Label: "6–7", Count: buckets["6–7"]},
+		{Label: "under 6", Count: buckets["under 6"]},
+	}
 }
 
 func ComputeGuildInsights(items []models.WatchlistItem, ratings []models.WatchlistRating, now time.Time) GuildInsightsResponse {
@@ -63,7 +93,14 @@ func ComputeGuildInsights(items []models.WatchlistItem, ratings []models.Watchli
 	contributors := make(map[string]int)
 	genreCounts := make(map[string]int)
 	providerCounts := make(map[string]int)
-	distBuckets := map[string]int{
+	serverDistBuckets := map[string]int{
+		"9–10":    0,
+		"8–9":     0,
+		"7–8":     0,
+		"6–7":     0,
+		"under 6": 0,
+	}
+	externalDistBuckets := map[string]int{
 		"9–10":    0,
 		"8–9":     0,
 		"7–8":     0,
@@ -71,11 +108,15 @@ func ComputeGuildInsights(items []models.WatchlistItem, ratings []models.Watchli
 		"under 6": 0,
 	}
 
-	ratingSum := 0.0
-	ratingCnt := 0
+	serverSum := 0.0
+	serverCnt := 0
+	externalSum := 0.0
+	externalCnt := 0
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 
 	cards := make([]InsightsItemCard, 0, len(items))
+	var serverRatedCards []InsightsItemCard
+	var externalRatedCards []InsightsItemCard
 	var unwatchedCards []InsightsItemCard
 
 	for _, it := range items {
@@ -121,41 +162,37 @@ func ComputeGuildInsights(items []models.WatchlistItem, ratings []models.Watchli
 				s += sc
 			}
 			srvAvg = math.Round((s/float64(srvCnt))*10) / 10
+			serverSum += srvAvg
+			serverCnt++
+			bucketRating(serverDistBuckets, srvAvg)
 		}
 
-		effectiveScore := it.ExternalRating
-		if srvAvg > 0 {
-			effectiveScore = srvAvg
-		}
-		if effectiveScore > 0 {
-			ratingSum += effectiveScore
-			ratingCnt++
-			switch {
-			case effectiveScore >= 9.0:
-				distBuckets["9–10"]++
-			case effectiveScore >= 8.0:
-				distBuckets["8–9"]++
-			case effectiveScore >= 7.0:
-				distBuckets["7–8"]++
-			case effectiveScore >= 6.0:
-				distBuckets["6–7"]++
-			default:
-				distBuckets["under 6"]++
-			}
+		extScore := math.Round(it.ExternalRating*10) / 10
+		if extScore > 0 {
+			externalSum += extScore
+			externalCnt++
+			bucketRating(externalDistBuckets, extScore)
 		}
 
 		card := InsightsItemCard{
-			ID:             it.ID,
-			Title:          it.Title,
-			ReleaseYear:    it.ReleaseYear,
-			PosterURL:      it.PosterURL,
-			ExternalRating: math.Round(it.ExternalRating*10) / 10,
-			ServerRating:   srvAvg,
-			RatingCount:    srvCnt,
-			AddedAt:        it.CreatedAt,
-			AddedBy:        contribName,
+			ID:                   it.ID,
+			Title:                it.Title,
+			ReleaseYear:          it.ReleaseYear,
+			PosterURL:            it.PosterURL,
+			ExternalRating:       extScore,
+			ExternalRatingSource: it.ExternalRatingLabel(),
+			ServerRating:         srvAvg,
+			RatingCount:          srvCnt,
+			AddedAt:              it.CreatedAt,
+			AddedBy:              contribName,
 		}
 		cards = append(cards, card)
+		if srvCnt > 0 {
+			serverRatedCards = append(serverRatedCards, card)
+		}
+		if extScore > 0 {
+			externalRatedCards = append(externalRatedCards, card)
+		}
 		if it.Status == models.WatchlistStatusUnwatched {
 			unwatchedCards = append(unwatchedCards, card)
 		}
@@ -165,28 +202,33 @@ func ComputeGuildInsights(items []models.WatchlistItem, ratings []models.Watchli
 		res.WatchedPercent = (res.WatchedTitles * 100) / res.TotalTitles
 	}
 	res.ContributorsCount = len(contributors)
-	res.RatedTitlesCount = ratingCnt
-	if ratingCnt > 0 {
-		res.AverageRating = math.Round((ratingSum/float64(ratingCnt))*10) / 10
+	res.ServerRatedTitlesCount = serverCnt
+	if serverCnt > 0 {
+		res.ServerAverageRating = math.Round((serverSum/float64(serverCnt))*10) / 10
+	}
+	res.ExternalRatedTitlesCount = externalCnt
+	if externalCnt > 0 {
+		res.ExternalAverageRating = math.Round((externalSum/float64(externalCnt))*10) / 10
 	}
 
-	highest := make([]InsightsItemCard, len(cards))
-	copy(highest, cards)
-	sort.Slice(highest, func(i, j int) bool {
-		si := highest[i].ExternalRating
-		if highest[i].ServerRating > 0 {
-			si = highest[i].ServerRating
+	sort.Slice(serverRatedCards, func(i, j int) bool {
+		if serverRatedCards[i].ServerRating != serverRatedCards[j].ServerRating {
+			return serverRatedCards[i].ServerRating > serverRatedCards[j].ServerRating
 		}
-		sj := highest[j].ExternalRating
-		if highest[j].ServerRating > 0 {
-			sj = highest[j].ServerRating
-		}
-		return si > sj
+		return serverRatedCards[i].RatingCount > serverRatedCards[j].RatingCount
 	})
-	if len(highest) > 5 {
-		highest = highest[:5]
+	if len(serverRatedCards) > 5 {
+		serverRatedCards = serverRatedCards[:5]
 	}
-	res.HighestRated = highest
+	res.HighestServerRated = serverRatedCards
+
+	sort.Slice(externalRatedCards, func(i, j int) bool {
+		return externalRatedCards[i].ExternalRating > externalRatedCards[j].ExternalRating
+	})
+	if len(externalRatedCards) > 5 {
+		externalRatedCards = externalRatedCards[:5]
+	}
+	res.HighestExternalRated = externalRatedCards
 
 	recent := make([]InsightsItemCard, len(cards))
 	copy(recent, cards)
@@ -209,13 +251,8 @@ func ComputeGuildInsights(items []models.WatchlistItem, ratings []models.Watchli
 	res.TopGenres = topCountBars(genreCounts, 6)
 	res.TopContributors = topCountBars(contributors, 8)
 	res.TopStreaming = topCountBars(providerCounts, 6)
-	res.RatingDistribution = []InsightsCountBar{
-		{Label: "9–10", Count: distBuckets["9–10"]},
-		{Label: "8–9", Count: distBuckets["8–9"]},
-		{Label: "7–8", Count: distBuckets["7–8"]},
-		{Label: "6–7", Count: distBuckets["6–7"]},
-		{Label: "under 6", Count: distBuckets["under 6"]},
-	}
+	res.ServerRatingDistribution = orderedRatingBars(serverDistBuckets)
+	res.ExternalRatingDistribution = orderedRatingBars(externalDistBuckets)
 
 	return res
 }

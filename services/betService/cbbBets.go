@@ -694,6 +694,9 @@ func AutoCreateCBBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 	if !guild.PremiumEnabled {
 		return fmt.Errorf("Your server must have the premium subscription in order to enable this feature")
 	}
+	if strings.TrimSpace(guild.BetChannelID) == "" {
+		return fmt.Errorf("no betting channel configured for guild %s", guildId)
+	}
 
 	var dbBet models.Bet
 	result := db.
@@ -719,12 +722,25 @@ func AutoCreateCBBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 		if err != nil {
 			return err
 		}
+		if len(cbbEvent.Competitions) == 0 {
+			return fmt.Errorf("no competition data for game %s", gameId)
+		}
+
+		utcTime, err := parseCBBGameStartTime(cbbEvent.Date)
+		if err != nil {
+			return fmt.Errorf("err parsing time: %v", err)
+		}
+		if !isFutureCBBGame(utcTime) {
+			return nil
+		}
+
 		homeTeam := ""
 		awayTeam := ""
 		for _, competitor := range cbbEvent.Competitions[0].Competitors {
 			isHome := false
 			if line.HomeTeamOdds.Team.Ref != "" {
-				if strings.Contains(line.HomeTeamOdds.Team.Ref, fmt.Sprintf("/teams/%s?", competitor.ID)) {
+				teamToken := fmt.Sprintf("/teams/%s", competitor.ID)
+				if strings.Contains(line.HomeTeamOdds.Team.Ref, teamToken+"?") || strings.HasSuffix(line.HomeTeamOdds.Team.Ref, teamToken) {
 					isHome = true
 				}
 			} else if competitor.HomeAway == "home" {
@@ -737,13 +753,17 @@ func AutoCreateCBBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 				awayTeam = competitor.Team.ShortDisplayName
 			}
 		}
+		if homeTeam == "" || awayTeam == "" {
+			for _, competitor := range cbbEvent.Competitions[0].Competitors {
+				if competitor.HomeAway == "home" {
+					homeTeam = competitor.Team.ShortDisplayName
+				} else if competitor.HomeAway == "away" {
+					awayTeam = competitor.Team.ShortDisplayName
+				}
+			}
+		}
 
 		fmt.Println(cbbEvent.Date)
-		espnDateLayout := "2006-01-02T15:04Z"
-		utcTime, err := time.Parse(espnDateLayout, cbbEvent.Date)
-		if err != nil {
-			return fmt.Errorf("err parsing time: %v", err)
-		}
 
 		loc, err := time.LoadLocation("America/New_York")
 		if err != nil {

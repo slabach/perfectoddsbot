@@ -51,6 +51,10 @@ export interface WatchlistList {
   ScheduleDay: number;
   ScheduleHour: number;
   ScheduleTimezone: string;
+  AutoCreateThread: boolean;
+  ThreadSpoiler: boolean;
+  ThreadNameTemplate: string;
+  SpinCount: number;
   LastSpunAt?: string | null;
   NextSpinAt?: string | null;
 }
@@ -83,6 +87,7 @@ export interface WatchlistItem {
   TrailerURL: string;
   RuntimeMinutes: number;
   ExternalRating: number;
+  ExternalRatingSource?: string;
   Status: 'unwatched' | 'watching' | 'watched';
   AddedByDiscordID: string;
   AddedByUsername: string;
@@ -139,6 +144,7 @@ export interface InsightsCardItem {
   releaseYear: number;
   posterUrl: string;
   externalRating: number;
+  externalRatingSource: string;
   serverRating: number;
   ratingCount: number;
   addedAt: string;
@@ -152,14 +158,18 @@ export interface GuildInsights {
   moviesCount: number;
   tvCount: number;
   contributorsCount: number;
-  averageRating: number;
-  ratedTitlesCount: number;
+  serverAverageRating: number;
+  serverRatedTitlesCount: number;
+  externalAverageRating: number;
+  externalRatedTitlesCount: number;
   addedThisMonth: number;
-  highestRated: InsightsCardItem[];
+  highestServerRated: InsightsCardItem[];
+  highestExternalRated: InsightsCardItem[];
   recentlyAdded: InsightsCardItem[];
   waitingLongest: InsightsCardItem[];
   topGenres: InsightsBar[];
-  ratingDistribution: InsightsBar[];
+  serverRatingDistribution: InsightsBar[];
+  externalRatingDistribution: InsightsBar[];
   topContributors: InsightsBar[];
   topStreaming: InsightsBar[];
   communityStats: {
@@ -186,6 +196,19 @@ export interface ActivityEvent {
   CreatedAt: string;
 }
 
+export interface GuildMemberOption {
+  discordId: string;
+  username: string;
+}
+
+export interface TeamOption {
+  name: string;
+  mascot: string;
+  conference: string;
+  abbreviation: string;
+  logoUrl: string;
+}
+
 export interface GuildSettingsPayload {
   settings: {
     watchlistExpansion: boolean;
@@ -199,6 +222,8 @@ export interface GuildSettingsPayload {
     pointsPerMessage: number;
     startingPoints: number;
     cardDrawingEnabled: boolean;
+    premiumEnabled: boolean;
+    subscribedTeam: string;
     tarotExpansion: boolean;
     collegiateExpansion: boolean;
     syndicateExpansion: boolean;

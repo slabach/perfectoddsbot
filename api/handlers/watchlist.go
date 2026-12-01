@@ -121,16 +121,20 @@ func (h *Handler) HandleGetLists(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandleCreateList(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
 	var body struct {
-		Name              string `json:"name"`
-		AllowedMediaTypes string `json:"allowedMediaTypes"`
-		MaxItemsPerUser   int    `json:"maxItemsPerUser"`
-		BettingEnabled    *bool  `json:"bettingEnabled"`
-		IsDefault         bool   `json:"isDefault"`
-		ChannelID         string `json:"channelId"`
-		ScheduleType      string `json:"scheduleType"`
-		ScheduleDay       int    `json:"scheduleDay"`
-		ScheduleHour      int    `json:"scheduleHour"`
-		ScheduleTimezone  string `json:"scheduleTimezone"`
+		Name               string `json:"name"`
+		AllowedMediaTypes  string `json:"allowedMediaTypes"`
+		MaxItemsPerUser    int    `json:"maxItemsPerUser"`
+		BettingEnabled     *bool  `json:"bettingEnabled"`
+		IsDefault          bool   `json:"isDefault"`
+		ChannelID          string `json:"channelId"`
+		ScheduleType       string `json:"scheduleType"`
+		ScheduleDay        int    `json:"scheduleDay"`
+		ScheduleHour       int    `json:"scheduleHour"`
+		ScheduleTimezone   string `json:"scheduleTimezone"`
+		AutoCreateThread   *bool  `json:"autoCreateThread"`
+		ThreadSpoiler      *bool  `json:"threadSpoiler"`
+		ThreadNameTemplate string `json:"threadNameTemplate"`
+		SpinCount          int    `json:"spinCount"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -184,21 +188,41 @@ func (h *Handler) HandleCreateList(w http.ResponseWriter, r *http.Request) {
 		h.DB.Model(&models.WatchlistList{}).Where("guild_id = ? AND is_personal = ?", gCtx.Guild.GuildID, false).Update("is_default", false)
 	}
 
+	autoThread := false
+	if body.AutoCreateThread != nil {
+		autoThread = *body.AutoCreateThread
+	}
+	threadSpoiler := true
+	if body.ThreadSpoiler != nil {
+		threadSpoiler = *body.ThreadSpoiler
+	}
+	threadTemplate := strings.TrimSpace(body.ThreadNameTemplate)
+	if threadTemplate == "" {
+		threadTemplate = "{list} #{num} -- {title}"
+	}
+	if body.SpinCount < 0 {
+		body.SpinCount = 0
+	}
+
 	list := models.WatchlistList{
-		GuildID:           gCtx.Guild.GuildID,
-		IsPersonal:        false,
-		IsDefault:         body.IsDefault,
-		Name:              body.Name,
-		Slug:              slug,
-		AllowedMediaTypes: typesNorm,
-		MaxItemsPerUser:   body.MaxItemsPerUser,
-		BettingEnabled:    betting,
-		ChannelID:         body.ChannelID,
-		ScheduleType:      schedType,
-		ScheduleDay:       body.ScheduleDay,
-		ScheduleHour:      body.ScheduleHour,
-		ScheduleTimezone:  tz,
-		NextSpinAt:        nextSpin,
+		GuildID:            gCtx.Guild.GuildID,
+		IsPersonal:         false,
+		IsDefault:          body.IsDefault,
+		Name:               body.Name,
+		Slug:               slug,
+		AllowedMediaTypes:  typesNorm,
+		MaxItemsPerUser:    body.MaxItemsPerUser,
+		BettingEnabled:     betting,
+		ChannelID:          body.ChannelID,
+		ScheduleType:       schedType,
+		ScheduleDay:        body.ScheduleDay,
+		ScheduleHour:       body.ScheduleHour,
+		ScheduleTimezone:   tz,
+		AutoCreateThread:   autoThread,
+		ThreadSpoiler:      threadSpoiler,
+		ThreadNameTemplate: threadTemplate,
+		SpinCount:          body.SpinCount,
+		NextSpinAt:         nextSpin,
 	}
 	if err := h.DB.Create(&list).Error; err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -226,16 +250,20 @@ func (h *Handler) HandleUpdateList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Name              *string `json:"name"`
-		AllowedMediaTypes *string `json:"allowedMediaTypes"`
-		MaxItemsPerUser   *int    `json:"maxItemsPerUser"`
-		BettingEnabled    *bool   `json:"bettingEnabled"`
-		IsDefault         *bool   `json:"isDefault"`
-		ChannelID         *string `json:"channelId"`
-		ScheduleType      *string `json:"scheduleType"`
-		ScheduleDay       *int    `json:"scheduleDay"`
-		ScheduleHour      *int    `json:"scheduleHour"`
-		ScheduleTimezone  *string `json:"scheduleTimezone"`
+		Name               *string `json:"name"`
+		AllowedMediaTypes  *string `json:"allowedMediaTypes"`
+		MaxItemsPerUser    *int    `json:"maxItemsPerUser"`
+		BettingEnabled     *bool   `json:"bettingEnabled"`
+		IsDefault          *bool   `json:"isDefault"`
+		ChannelID          *string `json:"channelId"`
+		ScheduleType       *string `json:"scheduleType"`
+		ScheduleDay        *int    `json:"scheduleDay"`
+		ScheduleHour       *int    `json:"scheduleHour"`
+		ScheduleTimezone   *string `json:"scheduleTimezone"`
+		AutoCreateThread   *bool   `json:"autoCreateThread"`
+		ThreadSpoiler      *bool   `json:"threadSpoiler"`
+		ThreadNameTemplate *string `json:"threadNameTemplate"`
+		SpinCount          *int    `json:"spinCount"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -267,6 +295,22 @@ func (h *Handler) HandleUpdateList(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.ChannelID != nil {
 		list.ChannelID = strings.TrimSpace(*body.ChannelID)
+	}
+	if body.AutoCreateThread != nil {
+		list.AutoCreateThread = *body.AutoCreateThread
+	}
+	if body.ThreadSpoiler != nil {
+		list.ThreadSpoiler = *body.ThreadSpoiler
+	}
+	if body.ThreadNameTemplate != nil {
+		trimmed := strings.TrimSpace(*body.ThreadNameTemplate)
+		if trimmed == "" {
+			trimmed = "{list} #{num} -- {title}"
+		}
+		list.ThreadNameTemplate = trimmed
+	}
+	if body.SpinCount != nil && *body.SpinCount >= 0 {
+		list.SpinCount = *body.SpinCount
 	}
 	if body.IsDefault != nil && *body.IsDefault {
 		h.DB.Model(&models.WatchlistList{}).Where("guild_id = ? AND is_personal = ?", gCtx.Guild.GuildID, false).Update("is_default", false)
@@ -399,6 +443,9 @@ func (h *Handler) buildItemDTOs(items []models.WatchlistItem, currentUserID stri
 		avg := 0.0
 		if len(rs) > 0 {
 			avg = float64(int((sum/float64(len(rs)))*10+0.5)) / 10
+		}
+		if strings.EqualFold(it.ExternalRatingLabel(), "IMDb") {
+			it.ExternalRatingSource = "imdb"
 		}
 		out = append(out, itemResponseDTO{
 			WatchlistItem: it,
@@ -548,20 +595,70 @@ func (h *Handler) HandleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Status *string `json:"status"`
-		Tags   *string `json:"tags"`
+		Status           *string `json:"status"`
+		Tags             *string `json:"tags"`
+		ListID           *uint   `json:"listId"`
+		AddedByDiscordID *string `json:"addedByDiscordId"`
+		AddedByUsername  *string `json:"addedByUsername"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
 
-	if body.Status != nil {
+	if body.Status != nil && *body.Status != item.Status {
 		if err := watchlistService.UpdateItemStatus(h.DB, gCtx.Guild.GuildID, &item.List, &item, *body.Status, gCtx.Session.UserID, gCtx.Session.DisplayName, true); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
+
+	itemChanged := false
+	if body.ListID != nil && *body.ListID > 0 && *body.ListID != item.ListID {
+		var targetList models.WatchlistList
+		if err := h.DB.Where("id = ? AND guild_id = ? AND is_personal = ?", *body.ListID, gCtx.Guild.GuildID, false).First(&targetList).Error; err != nil {
+			writeError(w, http.StatusNotFound, "Target list not found")
+			return
+		}
+		dup, dupErr := watchlistService.FindDuplicateOnList(h.DB, targetList.ID, item.MediaType, item.ExternalSource, item.ExternalID, item.IMDbID, item.Title, item.ReleaseYear, item.ID)
+		if dupErr != nil {
+			writeError(w, http.StatusInternalServerError, dupErr.Error())
+			return
+		}
+		if dup != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("%s is already on %s (status: %s).", dup.Title, targetList.Name, dup.Status))
+			return
+		}
+		item.ListID = targetList.ID
+		item.List = targetList
+		itemChanged = true
+	}
+
+	if body.AddedByDiscordID != nil {
+		item.AddedByDiscordID = strings.TrimSpace(*body.AddedByDiscordID)
+		itemChanged = true
+	}
+	if body.AddedByUsername != nil {
+		uname := strings.TrimSpace(*body.AddedByUsername)
+		if uname == "" {
+			uname = "User not found"
+		}
+		item.AddedByUsername = uname
+		itemChanged = true
+	} else if body.AddedByDiscordID != nil && item.AddedByDiscordID != "" {
+		var u models.User
+		if err := h.DB.Where("guild_id = ? AND discord_id = ?", gCtx.Guild.GuildID, item.AddedByDiscordID).First(&u).Error; err == nil && u.Username != nil && strings.TrimSpace(*u.Username) != "" {
+			item.AddedByUsername = strings.TrimSpace(*u.Username)
+		}
+	}
+
+	if itemChanged {
+		if err := h.DB.Save(&item).Error; err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
 	if body.Tags != nil {
 		if err := watchlistService.SetItemTags(h.DB, gCtx.Guild.GuildID, &item, watchlistService.ParseTags(*body.Tags)); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -653,16 +750,19 @@ func (h *Handler) HandleTriggerSpin(w http.ResponseWriter, r *http.Request) {
 		channelID = gCtx.Guild.BetChannelID
 	}
 
-	winner, err := watchlistService.ExecuteWheelSpin(h.Session, h.DB, &list, channelID, gCtx.Session.UserID, gCtx.Session.DisplayName, false)
+	spinRes, err := watchlistService.ExecuteWheelSpinDetailed(h.Session, h.DB, &list, channelID, gCtx.Session.UserID, gCtx.Session.DisplayName, false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	dtos := h.buildItemDTOs([]models.WatchlistItem{*winner}, gCtx.Session.UserID)
+	dtos := h.buildItemDTOs([]models.WatchlistItem{*spinRes.Winner}, gCtx.Session.UserID)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"winner": dtos[0],
-		"list":   list,
+		"winner":        dtos[0],
+		"list":          list,
+		"threadId":      spinRes.ThreadID,
+		"threadName":    spinRes.ThreadName,
+		"threadWarning": spinRes.ThreadWarning,
 	})
 }
 

@@ -111,7 +111,7 @@ func autocompleteLists(db *gorm.DB, guildID string, typed string, includePersona
 		}
 		label := l.Name
 		if l.IsDefault {
-			label += " ★ (default)"
+			label += " (default)"
 		}
 		choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
 			Name:  truncate(label, 100),

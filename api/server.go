@@ -19,22 +19,26 @@ type Server struct {
 	Handlers *handlers.Handler
 }
 
+func cleanEnv(key string) string {
+	return strings.Trim(strings.TrimSpace(os.Getenv(key)), `"'`)
+}
+
 func NewServer(s *discordgo.Session, db *gorm.DB) *Server {
-	secret := strings.TrimSpace(os.Getenv("SESSION_SECRET"))
+	secret := cleanEnv("SESSION_SECRET")
 	if secret == "" {
 		secret = auth.RandomHex(32)
 		log.Println("Warning: SESSION_SECRET not set; using ephemeral in-memory secret for web sessions")
 	}
 
-	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("WEB_BASE_URL")), "/")
+	baseURL := strings.TrimRight(cleanEnv("WEB_BASE_URL"), "/")
 
 	authMgr := &auth.Manager{
 		Session:       s,
 		DB:            db,
 		HTTPClient:    &http.Client{Timeout: 10 * time.Second},
 		BaseURL:       baseURL,
-		ClientID:      strings.TrimSpace(os.Getenv("DISCORD_CLIENT_ID")),
-		ClientSecret:  strings.TrimSpace(os.Getenv("DISCORD_CLIENT_SECRET")),
+		ClientID:      cleanEnv("DISCORD_CLIENT_ID"),
+		ClientSecret:  cleanEnv("DISCORD_CLIENT_SECRET"),
 		SessionSecret: []byte(secret),
 	}
 
@@ -68,6 +72,7 @@ func (srv *Server) Handler() http.Handler {
 	// Authenticated user routes
 	mux.HandleFunc("GET /api/guilds", a.RequireAuth(h.HandleListGuilds))
 	mux.HandleFunc("GET /api/search", a.RequireAuth(h.HandleMediaSearch))
+	mux.HandleFunc("GET /api/teams", a.RequireAuth(h.HandleListTeams))
 
 	// Watchlist Console API
 	mux.HandleFunc("GET /api/guilds/{id}/overview", a.RequireGuildMember(h.HandleGuildOverview))
@@ -92,8 +97,10 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/guilds/{id}/insights", a.RequireGuildMember(h.HandleGuildInsights))
 	mux.HandleFunc("GET /api/guilds/{id}/activity", a.RequireGuildMember(h.HandleGuildActivity))
 
-	// Admin Utilities: Export, Share Link, Danger Zone, Unified Settings
+	// Admin Utilities: Export, Import, Members, Share Link, Danger Zone, Unified Settings
+	mux.HandleFunc("GET /api/guilds/{id}/members", a.RequireGuildAdmin(h.HandleListGuildMembers))
 	mux.HandleFunc("GET /api/guilds/{id}/export", a.RequireGuildAdmin(h.HandleExportWatchlist))
+	mux.HandleFunc("POST /api/guilds/{id}/import", a.RequireGuildAdmin(h.HandleImportWatchlist))
 	mux.HandleFunc("POST /api/guilds/{id}/share-link", a.RequireGuildAdmin(h.HandleGenerateShareLink))
 	mux.HandleFunc("DELETE /api/guilds/{id}/share-link", a.RequireGuildAdmin(h.HandleRevokeShareLink))
 	mux.HandleFunc("DELETE /api/guilds/{id}/danger/watchlist", a.RequireGuildAdmin(h.HandleDangerWipeWatchlist))

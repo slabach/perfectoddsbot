@@ -109,7 +109,7 @@ func BuildItemAddedEmbed(list *models.WatchlistList, item *models.WatchlistItem,
 			Inline: true,
 		},
 		{
-			Name:   "TMDB Rating",
+			Name:   fmt.Sprintf("%s Rating", item.ExternalRatingLabel()),
 			Value:  formatExternalRating(item.ExternalRating),
 			Inline: true,
 		},
@@ -198,21 +198,25 @@ func BuildItemDetailsEmbed(list *models.WatchlistList, item *models.WatchlistIte
 			Inline: true,
 		},
 		{
-			Name:   "TMDB Score",
+			Name:   fmt.Sprintf("%s Rating", item.ExternalRatingLabel()),
 			Value:  formatExternalRating(item.ExternalRating),
 			Inline: true,
 		},
 	}
 
-	if len(ratings) > 0 {
-		sum := 0.0
-		for _, r := range ratings {
-			sum += r.Score
+	if !list.IsPersonal {
+		serverVal := "Not rated yet"
+		if len(ratings) > 0 {
+			sum := 0.0
+			for _, r := range ratings {
+				sum += r.Score
+			}
+			avg := sum / float64(len(ratings))
+			serverVal = fmt.Sprintf("⭐ **%.1f / 10** (%d ratings)", avg, len(ratings))
 		}
-		avg := sum / float64(len(ratings))
 		fields = append(fields, &discordgo.MessageEmbedField{
 			Name:   "Server Rating",
-			Value:  fmt.Sprintf("⭐ **%.1f / 10** (%d ratings)", avg, len(ratings)),
+			Value:  serverVal,
 			Inline: true,
 		})
 	}
@@ -341,44 +345,59 @@ func BuildItemActionComponents(list *models.WatchlistList, item *models.Watchlis
 	}
 }
 
-func BuildListViewEmbed(list *models.WatchlistList, items []models.WatchlistItem, totalCount int64, page int, totalPages int, filterDesc string) *discordgo.MessageEmbed {
-	title := fmt.Sprintf("🎬 %s", list.Name)
-	if list.IsDefault && !list.IsPersonal {
-		title += " ★"
+type ServerRatingSummary struct {
+	Avg   float64
+	Count int
+}
+
+func itemLinkURL(it models.WatchlistItem) string {
+	if strings.TrimSpace(it.IMDbID) != "" {
+		return fmt.Sprintf("https://www.imdb.com/title/%s/", strings.TrimSpace(it.IMDbID))
 	}
-
-	var descLines []string
-	if filterDesc != "" {
-		descLines = append(descLines, fmt.Sprintf("*Filters: %s*\n", filterDesc))
-	}
-
-	if len(items) == 0 {
-		descLines = append(descLines, "No titles found matching these filters. Add one with `/watchlist add`!")
-	} else {
-		startIdx := (page - 1) * ItemsPerPage
-		for idx, it := range items {
-			yearStr := ""
-			if it.ReleaseYear > 0 {
-				yearStr = fmt.Sprintf(" (%d)", it.ReleaseYear)
-			}
-			statusIcon := "🎞️"
-			if it.Status == models.WatchlistStatusWatching {
-				statusIcon = "🍿"
-			} else if it.Status == models.WatchlistStatusWatched {
-				statusIcon = "✅"
-			}
-
-			meta := fmt.Sprintf("%s • %s", extService.FormatMediaTypeLabel(it.MediaType), formatExternalRating(it.ExternalRating))
-			if it.AddedByUsername != "" && !list.IsPersonal {
-				meta += fmt.Sprintf(" • by %s", it.AddedByUsername)
-			}
-			if tags := formatTagsLine(it.Tags); tags != "" {
-				meta += " • " + tags
-			}
-
-			descLines = append(descLines, fmt.Sprintf("%s **%d. %s%s**\n> %s",
-				statusIcon, startIdx+idx+1, it.Title, yearStr, meta))
+	if strings.EqualFold(it.ExternalSource, "tmdb") && strings.TrimSpace(it.ExternalID) != "" {
+		mt := "movie"
+		if strings.EqualFold(it.MediaType, models.MediaTypeTV) {
+			mt = "tv"
 		}
+		return fmt.Sprintf("https://www.themoviedb.org/%s/%s", mt, strings.TrimSpace(it.ExternalID))
+	}
+	return ""
+}
+
+func compactStreamSummary(providers map[string][]string) string {
+	if len(providers) == 0 {
+		return ""
+	}
+	list := providers["flatrate"]
+	if len(list) == 0 {
+		list = providers["free"]
+	}
+	if len(list) == 0 {
+		return ""
+	}
+	if len(list) <= 2 {
+		return strings.Join(list, ", ")
+	}
+	return fmt.Sprintf("%s, %s +%d", list[0], list[1], len(list)-2)
+}
+
+func filterCycleLabelAndNext(statusFilter string) (string, string) {
+	switch strings.ToLower(strings.TrimSpace(statusFilter)) {
+	case models.WatchlistStatusUnwatched:
+		return "Unwatched", models.WatchlistStatusWatching
+	case models.WatchlistStatusWatching:
+		return "Watching", models.WatchlistStatusWatched
+	case models.WatchlistStatusWatched:
+		return "Watched", "all"
+	default:
+		return "All", models.WatchlistStatusUnwatched
+	}
+}
+
+func BuildListViewEmbeds(list *models.WatchlistList, items []models.WatchlistItem, totalCount int64, page int, totalPages int, filterDesc string, serverRatings map[uint]ServerRatingSummary) []*discordgo.MessageEmbed {
+	headerTitle := fmt.Sprintf("🎬 %s", list.Name)
+	if list.IsDefault && !list.IsPersonal {
+		headerTitle += " ★"
 	}
 
 	footerParts := []string{fmt.Sprintf("Page %d/%d • %d total", page, totalPages, totalCount)}
@@ -388,15 +407,106 @@ func BuildListViewEmbed(list *models.WatchlistList, items []models.WatchlistItem
 	if !list.IsPersonal && list.NextSpinAt != nil {
 		footerParts = append(footerParts, fmt.Sprintf("Next spin: %s", list.NextSpinAt.Format("Jan 2 15:04 UTC")))
 	}
+	footerText := strings.Join(footerParts, " • ")
 
-	return &discordgo.MessageEmbed{
-		Title:       title,
-		Description: strings.Join(descLines, "\n"),
-		Color:       ColorPerfectFallOrange,
-		Footer: &discordgo.MessageEmbedFooter{
-			Text: strings.Join(footerParts, " • "),
-		},
+	if len(items) == 0 {
+		desc := "No titles found matching these filters. Add one with `/watchlist add`!"
+		if filterDesc != "" {
+			desc = fmt.Sprintf("*%s*\n\n%s", filterDesc, desc)
+		}
+		return []*discordgo.MessageEmbed{
+			{
+				Title:       headerTitle,
+				Description: desc,
+				Color:       ColorPerfectFallOrange,
+				Footer:      &discordgo.MessageEmbedFooter{Text: footerText},
+			},
+		}
 	}
+
+	startIdx := (page - 1) * ItemsPerPage
+	embeds := make([]*discordgo.MessageEmbed, 0, len(items))
+
+	for idx, it := range items {
+		statusIcon := "🎞️"
+		color := ColorPerfectFallOrange
+		if it.Status == models.WatchlistStatusWatching {
+			statusIcon = "🍿"
+		} else if it.Status == models.WatchlistStatusWatched {
+			statusIcon = "✅"
+			color = ColorPerfectFallWin
+		}
+
+		title := fmt.Sprintf("%s %d. %s", statusIcon, startIdx+idx+1, it.Title)
+		if it.ReleaseYear > 0 {
+			title += fmt.Sprintf(" (%d)", it.ReleaseYear)
+		}
+
+		var line1 []string
+		if it.RuntimeMinutes > 0 {
+			line1 = append(line1, fmt.Sprintf("`%s`", formatRuntime(it.RuntimeMinutes, it.MediaType)))
+		}
+		if it.ExternalRating > 0 {
+			line1 = append(line1, fmt.Sprintf("⭐ **%.1f** *(%s)*", it.ExternalRating, it.ExternalRatingLabel()))
+		}
+		if srv, ok := serverRatings[it.ID]; ok && srv.Count > 0 {
+			line1 = append(line1, fmt.Sprintf("🏆 Server **%.1f** (%d)", srv.Avg, srv.Count))
+		}
+		if strings.TrimSpace(it.TrailerURL) != "" {
+			line1 = append(line1, fmt.Sprintf("[▶️ Trailer](%s)", strings.TrimSpace(it.TrailerURL)))
+		}
+
+		var line2 []string
+		if !list.IsPersonal {
+			if strings.TrimSpace(it.AddedByDiscordID) != "" {
+				line2 = append(line2, fmt.Sprintf("<@%s>", strings.TrimSpace(it.AddedByDiscordID)))
+			} else if strings.TrimSpace(it.AddedByUsername) != "" {
+				line2 = append(line2, it.AddedByUsername)
+			}
+		}
+		if !it.CreatedAt.IsZero() {
+			line2 = append(line2, it.CreatedAt.Format("2 Jan 2006"))
+		}
+		if tags := formatTagsLine(it.Tags); tags != "" {
+			line2 = append(line2, tags)
+		} else if genres := it.GenresSlice(); len(genres) > 0 {
+			line2 = append(line2, fmt.Sprintf("`%s`", genres[0]))
+		}
+		if stream := compactStreamSummary(it.ProvidersMap()); stream != "" {
+			line2 = append(line2, "📺 "+truncate(stream, 38))
+		}
+
+		var descLines []string
+		if len(line1) > 0 {
+			descLines = append(descLines, strings.Join(line1, " · "))
+		}
+		if len(line2) > 0 {
+			descLines = append(descLines, strings.Join(line2, " · "))
+		}
+
+		e := &discordgo.MessageEmbed{
+			Title:       truncate(title, 250),
+			URL:         itemLinkURL(it),
+			Description: strings.Join(descLines, "\n"),
+			Color:       color,
+		}
+		if it.PosterURL != "" {
+			e.Thumbnail = &discordgo.MessageEmbedThumbnail{URL: it.PosterURL}
+		}
+		if idx == 0 {
+			authorName := headerTitle
+			if filterDesc != "" {
+				authorName += " • " + filterDesc
+			}
+			e.Author = &discordgo.MessageEmbedAuthor{Name: authorName}
+		}
+		if idx == len(items)-1 {
+			e.Footer = &discordgo.MessageEmbedFooter{Text: footerText}
+		}
+		embeds = append(embeds, e)
+	}
+
+	return embeds
 }
 
 func BuildListViewComponents(listID uint, statusFilter string, mediaTypeFilter string, tagSlug string, page int, totalPages int) []discordgo.MessageComponent {
@@ -422,34 +532,35 @@ func BuildListViewComponents(listID uint, statusFilter string, mediaTypeFilter s
 		nextPage = totalPages
 	}
 
+	filterLabel, nextStatus := filterCycleLabelAndNext(sVal)
+
+	// Single compact row: pagination + inline status filter toggle
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
 				discordgo.Button{
-					Label:    "Previous",
+					Label:    "◀ Prev",
 					Style:    discordgo.SecondaryButton,
-					CustomID: fmt.Sprintf("wl_page_%d_%s_%s_%s_%d", listID, sVal, tVal, tagVal, prevPage),
+					CustomID: fmt.Sprintf("wl_page_prev_%d_%s_%s_%s_%d", listID, sVal, tVal, tagVal, prevPage),
 					Disabled: page <= 1,
 				},
 				discordgo.Button{
-					Label:    "Next",
+					Label:    fmt.Sprintf("Page %d / %d", page, totalPages),
 					Style:    discordgo.SecondaryButton,
-					CustomID: fmt.Sprintf("wl_page_%d_%s_%s_%s_%d", listID, sVal, tVal, tagVal, nextPage),
+					CustomID: fmt.Sprintf("wl_page_ind_%d_%d", listID, page),
+					Disabled: true,
+				},
+				discordgo.Button{
+					Label:    "Next ▶",
+					Style:    discordgo.SecondaryButton,
+					CustomID: fmt.Sprintf("wl_page_next_%d_%s_%s_%s_%d", listID, sVal, tVal, tagVal, nextPage),
 					Disabled: page >= totalPages,
 				},
-			},
-		},
-		discordgo.ActionsRow{
-			Components: []discordgo.MessageComponent{
-				discordgo.SelectMenu{
-					CustomID:    fmt.Sprintf("wl_filter_%d_%s_%s", listID, tVal, tagVal),
-					Placeholder: "Filter by status...",
-					Options: []discordgo.SelectMenuOption{
-						{Label: "Unwatched (Queued)", Value: models.WatchlistStatusUnwatched, Default: statusFilter == models.WatchlistStatusUnwatched},
-						{Label: "Now Watching", Value: models.WatchlistStatusWatching, Default: statusFilter == models.WatchlistStatusWatching},
-						{Label: "Watched", Value: models.WatchlistStatusWatched, Default: statusFilter == models.WatchlistStatusWatched},
-						{Label: "All Statuses", Value: "all", Default: statusFilter == "" || statusFilter == "all"},
-					},
+				discordgo.Button{
+					Label:    fmt.Sprintf("Filter: %s", filterLabel),
+					Style:    discordgo.PrimaryButton,
+					CustomID: fmt.Sprintf("wl_fcycle_%d_%s_%s_%s", listID, nextStatus, tVal, tagVal),
+					Emoji:    &discordgo.ComponentEmoji{Name: "🔀"},
 				},
 			},
 		},

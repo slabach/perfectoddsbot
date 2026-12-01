@@ -44,10 +44,14 @@ type WatchlistList struct {
 	ChannelID         string     `gorm:"size:64"`
 	ScheduleType      string     `gorm:"size:16;default:'none'"`
 	ScheduleDay       int        `gorm:"default:1"`
-	ScheduleHour      int        `gorm:"default:12"`
-	ScheduleTimezone  string     `gorm:"size:64;default:'America/New_York'"`
-	LastSpunAt        *time.Time
-	NextSpinAt        *time.Time `gorm:"index"`
+	ScheduleHour       int        `gorm:"default:12"`
+	ScheduleTimezone   string     `gorm:"size:64;default:'America/New_York'"`
+	AutoCreateThread   bool       `gorm:"default:false"`
+	ThreadSpoiler      bool       `gorm:"default:true"`
+	ThreadNameTemplate string     `gorm:"size:128;default:'{list} #{num} -- {title}'"`
+	SpinCount          int        `gorm:"default:0"`
+	LastSpunAt         *time.Time
+	NextSpinAt         *time.Time `gorm:"index"`
 }
 
 func (l *WatchlistList) normalize() {
@@ -62,6 +66,9 @@ func (l *WatchlistList) normalize() {
 	}
 	if strings.TrimSpace(l.ScheduleTimezone) == "" {
 		l.ScheduleTimezone = "America/New_York"
+	}
+	if strings.TrimSpace(l.ThreadNameTemplate) == "" {
+		l.ThreadNameTemplate = "{list} #{num} -- {title}"
 	}
 }
 
@@ -118,9 +125,10 @@ type WatchlistItem struct {
 	Overview          string     `gorm:"type:text"`
 	PosterURL         string     `gorm:"size:512"`
 	TrailerURL        string     `gorm:"size:512"`
-	RuntimeMinutes    int
-	ExternalRating    float64
-	GenresJSON        string     `gorm:"type:json"`
+	RuntimeMinutes       int
+	ExternalRating       float64
+	ExternalRatingSource string     `gorm:"size:32;default:'tmdb'"`
+	GenresJSON           string     `gorm:"type:json"`
 	ProvidersJSON     string     `gorm:"type:json"`
 	Status            string     `gorm:"size:16;default:'unwatched';index"`
 	AddedByDiscordID  string     `gorm:"index;size:64"`
@@ -143,6 +151,34 @@ func (i *WatchlistItem) normalizeJSONFields() {
 	}
 	if strings.TrimSpace(i.Status) == "" {
 		i.Status = WatchlistStatusUnwatched
+	}
+	if strings.TrimSpace(i.ExternalRatingSource) == "" {
+		if strings.EqualFold(i.ExternalSource, "imdb") {
+			i.ExternalRatingSource = "imdb"
+		} else {
+			i.ExternalRatingSource = "tmdb"
+		}
+	}
+}
+
+func (i *WatchlistItem) ExternalRatingLabel() string {
+	if i == nil {
+		return "TMDB"
+	}
+	src := strings.ToLower(strings.TrimSpace(i.ExternalRatingSource))
+	if src == "imdb" || strings.Contains(strings.ToLower(i.PosterURL), "media-amazon.com") {
+		return "IMDb"
+	}
+	if src == "" {
+		src = strings.ToLower(strings.TrimSpace(i.ExternalSource))
+	}
+	switch src {
+	case "imdb":
+		return "IMDb"
+	case "tmdb", "":
+		return "TMDB"
+	default:
+		return strings.ToUpper(src)
 	}
 }
 

@@ -21,6 +21,8 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		return handleAddPickSelect(s, i, db, customID)
 	case strings.HasPrefix(customID, "wl_page_"):
 		return handleListPagination(s, i, db, customID)
+	case strings.HasPrefix(customID, "wl_fcycle_"):
+		return handleListFilterCycle(s, i, db, customID)
 	case strings.HasPrefix(customID, "wl_filter_"):
 		return handleListFilterSelect(s, i, db, customID)
 	case strings.HasPrefix(customID, "wl_rm_"):
@@ -131,8 +133,12 @@ func handleAddPickSelect(s *discordgo.Session, i *discordgo.InteractionCreate, d
 }
 
 func handleListPagination(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
-	// Format: wl_page_<listID>_<status>_<mediaType>_<tagSlug>_<page>
+	// Format: wl_page_<prev|next>_<listID>_<status>_<mediaType>_<tagSlug>_<page>
+	// (Also supports legacy 5-part format without direction prefix.)
 	parts := strings.Split(strings.TrimPrefix(customID, "wl_page_"), "_")
+	if len(parts) == 6 && (parts[0] == "prev" || parts[0] == "next") {
+		parts = parts[1:]
+	}
 	if len(parts) != 5 {
 		return nil
 	}
@@ -159,9 +165,49 @@ func handleListPagination(s *discordgo.Session, i *discordgo.InteractionCreate, 
 		return err
 	}
 
-	embed := BuildListViewEmbed(&list, items, total, resolvedPage, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug))
+	var serverRatings map[uint]ServerRatingSummary
+	if !list.IsPersonal {
+		serverRatings = fetchServerRatingSummaries(db, items)
+	}
+
+	embeds := BuildListViewEmbeds(&list, items, total, resolvedPage, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug), serverRatings)
 	components := BuildListViewComponents(list.ID, statusFilter, mediaTypeFilter, tagSlug, resolvedPage, totalPages)
-	return updateComponentWithEmbed(s, i, embed, components, "")
+	return updateComponentWithEmbeds(s, i, embeds, components, "")
+}
+
+func handleListFilterCycle(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	// Format: wl_fcycle_<listID>_<nextStatus>_<mediaType>_<tagSlug>
+	parts := strings.Split(strings.TrimPrefix(customID, "wl_fcycle_"), "_")
+	if len(parts) != 4 {
+		return nil
+	}
+	listID, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil {
+		return nil
+	}
+	statusFilter := parts[1]
+	mediaTypeFilter := parts[2]
+	tagSlug := parts[3]
+
+	var list models.WatchlistList
+	if err := db.First(&list, listID).Error; err != nil {
+		respondEphemeral(s, i, "Watchlist not found.")
+		return nil
+	}
+
+	items, total, page, totalPages, err := QueryListPage(db, list.ID, statusFilter, mediaTypeFilter, tagSlug, 1)
+	if err != nil {
+		return err
+	}
+
+	var serverRatings map[uint]ServerRatingSummary
+	if !list.IsPersonal {
+		serverRatings = fetchServerRatingSummaries(db, items)
+	}
+
+	embeds := BuildListViewEmbeds(&list, items, total, page, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug), serverRatings)
+	components := BuildListViewComponents(list.ID, statusFilter, mediaTypeFilter, tagSlug, page, totalPages)
+	return updateComponentWithEmbeds(s, i, embeds, components, "")
 }
 
 func handleListFilterSelect(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
@@ -194,9 +240,14 @@ func handleListFilterSelect(s *discordgo.Session, i *discordgo.InteractionCreate
 		return err
 	}
 
-	embed := BuildListViewEmbed(&list, items, total, page, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug))
+	var serverRatings map[uint]ServerRatingSummary
+	if !list.IsPersonal {
+		serverRatings = fetchServerRatingSummaries(db, items)
+	}
+
+	embeds := BuildListViewEmbeds(&list, items, total, page, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug), serverRatings)
 	components := BuildListViewComponents(list.ID, statusFilter, mediaTypeFilter, tagSlug, page, totalPages)
-	return updateComponentWithEmbed(s, i, embed, components, "")
+	return updateComponentWithEmbeds(s, i, embeds, components, "")
 }
 
 func handleRemoveButton(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {

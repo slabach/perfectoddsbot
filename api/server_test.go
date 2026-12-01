@@ -142,4 +142,82 @@ func TestComputeGuildInsights(t *testing.T) {
 	if len(ins.WaitingLongest) != 2 || ins.WaitingLongest[0].Title != "Dune" {
 		t.Errorf("expected Dune as oldest unwatched, got %+v", ins.WaitingLongest)
 	}
+	if ins.ServerRatedTitlesCount != 1 || ins.ServerAverageRating != 9.5 || len(ins.HighestServerRated) != 1 || ins.HighestServerRated[0].Title != "Fight Club" {
+		t.Errorf("unexpected server rating insights: count=%d avg=%v top=%+v", ins.ServerRatedTitlesCount, ins.ServerAverageRating, ins.HighestServerRated)
+	}
+	if ins.ExternalRatedTitlesCount != 3 || len(ins.HighestExternalRated) != 3 || ins.HighestExternalRated[0].Title != "Breaking Bad" {
+		t.Errorf("unexpected external rating insights: count=%d top=%+v", ins.ExternalRatedTitlesCount, ins.HighestExternalRated)
+	}
+}
+
+func TestParseWatchlistImportJSON(t *testing.T) {
+	raw := []byte(`{
+		"type": "watchlist_full_export",
+		"version": 1,
+		"watchlist": [
+			{
+				"Name": "Blade Runner 2049",
+				"URL": "https://www.imdb.com/title/tt1856101/",
+				"Requester": "<@177889504701448192>",
+				"RequestTime": "16 Nov 2026",
+				"Tags": ["Movie", "Action"],
+				"PosterURL": "https://example.com/poster.jpg",
+				"Release Date": "06 Oct 2017",
+				"Runtime": "164 min",
+				"Rating": "8.0",
+				"Rating Source": "imdb",
+				"Description": "Young Blade Runner K...",
+				"Watched": "No",
+				"Available On": "Amazon Prime Video, Plex",
+				"TMDB ID": 335984,
+				"TMDB Media Type": "movie",
+				"Trailer URL": "https://www.youtube.com/watch?v=gCcx85zbxz4"
+			},
+			{
+				"Name": "The Usual Suspects",
+				"URL": "https://www.imdb.com/title/tt0114814/",
+				"Requester": "<@999999999999999999>",
+				"Tags": ["Movie", "Crime"],
+				"Release Date": "16 Aug 1995",
+				"Runtime": "106 min",
+				"Rating": "8.5",
+				"Watched": "Yes",
+				"TMDB ID": 629,
+				"TMDB Media Type": "movie"
+			}
+		],
+		"member_names": {
+			"177889504701448192": "Byron"
+		}
+	}`)
+
+	entries, err := handlers.ParseWatchlistImportJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseWatchlistImportJSON failed: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(entries))
+	}
+
+	e0 := entries[0]
+	if e0.Title != "Blade Runner 2049" || e0.IMDbID != "tt1856101" || e0.ExternalSource != "tmdb" || e0.ExternalID != "335984" {
+		t.Errorf("unexpected identifiers: %+v", e0)
+	}
+	if e0.ReleaseYear != 2017 || e0.RuntimeMinutes != 164 || e0.ExternalRating != 8.0 || e0.ExternalRatingSource != "imdb" || e0.Status != models.WatchlistStatusUnwatched {
+		t.Errorf("unexpected metadata: year=%d runtime=%d rating=%v source=%q status=%s", e0.ReleaseYear, e0.RuntimeMinutes, e0.ExternalRating, e0.ExternalRatingSource, e0.Status)
+	}
+	if e0.RequesterID != "177889504701448192" || e0.RequesterHint != "Byron" {
+		t.Errorf("unexpected requester: id=%q hint=%q", e0.RequesterID, e0.RequesterHint)
+	}
+	if len(e0.Genres) != 1 || e0.Genres[0] != "Action" {
+		t.Errorf("expected [Action] genre (without Movie tag), got %v", e0.Genres)
+	}
+	if len(e0.Providers["flatrate"]) != 2 {
+		t.Errorf("expected 2 streaming providers, got %v", e0.Providers)
+	}
+
+	e1 := entries[1]
+	if e1.Status != models.WatchlistStatusWatched || e1.RequesterID != "999999999999999999" || e1.RequesterHint != "" {
+		t.Errorf("unexpected second entry: %+v", e1)
+	}
 }

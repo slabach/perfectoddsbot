@@ -2,6 +2,7 @@ package watchlistService
 
 import (
 	"fmt"
+	"log"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
@@ -15,7 +16,7 @@ import (
 const (
 	PersonalListSlug      = "personal"
 	ActivityRetentionDays = 90
-	ItemsPerPage          = 8
+	ItemsPerPage          = 5
 )
 
 // mediaProvider lets tests swap out the TMDB client cleanly.
@@ -193,37 +194,55 @@ func getBoolOpt(m map[string]*discordgo.ApplicationCommandInteractionDataOption,
 }
 
 func respondEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate, msg string) {
-	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Content: msg,
 			Flags:   discordgo.MessageFlagsEphemeral,
 		},
-	})
+	}); err != nil {
+		log.Printf("watchlist respondEphemeral error: %v", err)
+	}
 }
 
 func respondWithEmbed(s *discordgo.Session, i *discordgo.InteractionCreate, embed *discordgo.MessageEmbed, components []discordgo.MessageComponent, ephemeral bool) error {
+	return respondWithEmbeds(s, i, []*discordgo.MessageEmbed{embed}, components, ephemeral)
+}
+
+func respondWithEmbeds(s *discordgo.Session, i *discordgo.InteractionCreate, embeds []*discordgo.MessageEmbed, components []discordgo.MessageComponent, ephemeral bool) error {
 	var flags discordgo.MessageFlags
 	if ephemeral {
 		flags = discordgo.MessageFlagsEphemeral
 	}
-	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Embeds:     []*discordgo.MessageEmbed{embed},
+			Embeds:     embeds,
 			Components: components,
 			Flags:      flags,
 		},
 	})
+	if err != nil {
+		log.Printf("watchlist respondWithEmbeds error: %v", err)
+	}
+	return err
 }
 
 func updateComponentWithEmbed(s *discordgo.Session, i *discordgo.InteractionCreate, embed *discordgo.MessageEmbed, components []discordgo.MessageComponent, content string) error {
-	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+	return updateComponentWithEmbeds(s, i, []*discordgo.MessageEmbed{embed}, components, content)
+}
+
+func updateComponentWithEmbeds(s *discordgo.Session, i *discordgo.InteractionCreate, embeds []*discordgo.MessageEmbed, components []discordgo.MessageComponent, content string) error {
+	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseUpdateMessage,
 		Data: &discordgo.InteractionResponseData{
 			Content:    content,
-			Embeds:     []*discordgo.MessageEmbed{embed},
+			Embeds:     embeds,
 			Components: components,
 		},
 	})
+	if err != nil {
+		log.Printf("watchlist updateComponentWithEmbeds error: %v", err)
+	}
+	return err
 }

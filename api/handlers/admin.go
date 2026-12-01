@@ -1,16 +1,85 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
+	"perfectOddsBot/models/external"
+	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/watchlistService"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
 )
+
+type teamOptionDTO struct {
+	Name         string `json:"name"`
+	Mascot       string `json:"mascot"`
+	Conference   string `json:"conference"`
+	Abbreviation string `json:"abbreviation"`
+	LogoURL      string `json:"logoUrl"`
+}
+
+var (
+	teamCacheMu        sync.RWMutex
+	teamCacheItems     []teamOptionDTO
+	teamCacheExpiresAt time.Time
+)
+
+func (h *Handler) HandleListTeams(w http.ResponseWriter, r *http.Request) {
+	teamCacheMu.RLock()
+	if len(teamCacheItems) > 0 && time.Now().Before(teamCacheExpiresAt) {
+		cached := make([]teamOptionDTO, len(teamCacheItems))
+		copy(cached, teamCacheItems)
+		teamCacheMu.RUnlock()
+		writeJSON(w, http.StatusOK, map[string]interface{}{"teams": cached})
+		return
+	}
+	teamCacheMu.RUnlock()
+
+	resp, err := common.PFWrapper("https://api.perfectfall.com/school-list")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load team list: %v", err))
+		return
+	}
+	defer resp.Body.Close()
+
+	var raw external.TeamList
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to parse team list: %v", err))
+		return
+	}
+
+	teams := make([]teamOptionDTO, 0, len(raw))
+	for _, t := range raw {
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			continue
+		}
+		teams = append(teams, teamOptionDTO{
+			Name:         name,
+			Mascot:       strings.TrimSpace(t.Mascot),
+			Conference:   strings.TrimSpace(t.Conference),
+			Abbreviation: strings.TrimSpace(t.Abbreviation),
+			LogoURL:      strings.TrimSpace(t.LogoURL),
+		})
+	}
+	sort.Slice(teams, func(i, j int) bool {
+		return strings.ToLower(teams[i].Name) < strings.ToLower(teams[j].Name)
+	})
+
+	teamCacheMu.Lock()
+	teamCacheItems = teams
+	teamCacheExpiresAt = time.Now().Add(time.Hour)
+	teamCacheMu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"teams": teams})
+}
 
 type channelDTO struct {
 	ID   string `json:"id"`
@@ -43,6 +112,11 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 		shareURL = auth.RequestBaseURL(r, h.BaseURL) + "/share/" + *g.WatchlistShareToken
 	}
 
+	subscribedTeam := ""
+	if g.SubscribedTeam != nil {
+		subscribedTeam = strings.TrimSpace(*g.SubscribedTeam)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"settings": map[string]interface{}{
 			"watchlistExpansion":  g.WatchlistExpansion,
@@ -56,6 +130,8 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"pointsPerMessage":    g.PointsPerMessage,
 			"startingPoints":      g.StartingPoints,
 			"cardDrawingEnabled":  g.CardDrawingEnabled,
+			"premiumEnabled":      g.PremiumEnabled,
+			"subscribedTeam":      subscribedTeam,
 			"tarotExpansion":      g.TarotExpansion,
 			"collegiateExpansion": g.CollegiateExpansion,
 			"syndicateExpansion":  g.SyndicateExpansion,
@@ -79,9 +155,7 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		PointsPerMessage    *float64 `json:"pointsPerMessage"`
 		StartingPoints      *float64 `json:"startingPoints"`
 		CardDrawingEnabled  *bool    `json:"cardDrawingEnabled"`
-		TarotExpansion      *bool    `json:"tarotExpansion"`
-		CollegiateExpansion *bool    `json:"collegiateExpansion"`
-		SyndicateExpansion  *bool    `json:"syndicateExpansion"`
+		SubscribedTeam      *string  `json:"subscribedTeam"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -121,14 +195,17 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if body.CardDrawingEnabled != nil {
 		g.CardDrawingEnabled = *body.CardDrawingEnabled
 	}
-	if body.TarotExpansion != nil {
-		g.TarotExpansion = *body.TarotExpansion
-	}
-	if body.CollegiateExpansion != nil {
-		g.CollegiateExpansion = *body.CollegiateExpansion
-	}
-	if body.SyndicateExpansion != nil {
-		g.SyndicateExpansion = *body.SyndicateExpansion
+	if body.SubscribedTeam != nil {
+		trimmed := strings.TrimSpace(*body.SubscribedTeam)
+		if trimmed == "" {
+			g.SubscribedTeam = nil
+		} else {
+			if !g.PremiumEnabled {
+				writeError(w, http.StatusForbidden, "Premium subscription is required to set a subscribed team")
+				return
+			}
+			g.SubscribedTeam = &trimmed
+		}
 	}
 
 	if err := h.DB.Save(g).Error; err != nil {

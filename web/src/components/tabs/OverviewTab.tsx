@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Download, Link2, Trash2, Copy, Check, ShieldAlert, Settings } from 'lucide-react';
+import { Download, Upload, Link2, Trash2, Copy, Check, ShieldAlert, Settings } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { GuildOverview } from '../../types';
+import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
 
 interface Props {
   overview: GuildOverview;
@@ -14,6 +15,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onJumpSettin
   const [shareUrl, setShareUrl] = useState(guild.shareUrl || '');
   const [copied, setCopied] = useState(false);
   const [confirmName, setConfirmName] = useState('');
+  const [showImport, setShowImport] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -114,17 +116,26 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onJumpSettin
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="pf-card p-5 flex flex-col justify-between gap-4">
             <div>
-              <h3 className="font-semibold text-base mb-1">Export Watchlist Backup</h3>
+              <h3 className="font-semibold text-base mb-1">Import / Export Watchlist</h3>
               <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
-                Download your server's lists, titles, tags, ratings, and polls as a portable JSON file.
+                Import your existing Watchlist bot JSON export, or download your server&apos;s lists, titles, tags, ratings, and polls as JSON.
               </p>
             </div>
-            <a
-              href={`/api/guilds/${guild.id}/export`}
-              className="inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white font-medium text-sm px-4 py-2 transition"
-            >
-              <Download className="w-4 h-4" /> Export JSON
-            </a>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setShowImport(true)}
+                className="flex-1 inline-flex items-center justify-center gap-2 rounded-md border border-[var(--pf-border)] hover:border-primary-500 font-medium text-sm px-3.5 py-2 transition cursor-pointer"
+              >
+                <Upload className="w-4 h-4" /> Import JSON
+              </button>
+              <a
+                href={`/api/guilds/${guild.id}/export`}
+                className="flex-1 inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white font-medium text-sm px-3.5 py-2 transition"
+              >
+                <Download className="w-4 h-4" /> Export JSON
+              </a>
+            </div>
           </div>
 
           <div className="pf-card p-5 flex flex-col justify-between gap-4">
@@ -209,6 +220,22 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onJumpSettin
             </button>
           </div>
         </div>
+      )}
+      {showImport && (
+        <ImportWatchlistModal
+          guildId={guild.id}
+          onClose={() => setShowImport(false)}
+          onImported={(res: ImportResult) => {
+            setShowImport(false);
+            const extras: string[] = [];
+            if (res.skipped > 0) extras.push(`${res.skipped} duplicate(s) skipped`);
+            if (res.unresolvedUsers > 0) extras.push(`${res.unresolvedUsers} unresolved user(s)`);
+            setMessage(
+              `Imported ${res.imported} title(s) into "${res.listName}"${extras.length ? ` (${extras.join(', ')})` : ''}.`
+            );
+            onRefresh();
+          }}
+        />
       )}
     </div>
   );

@@ -21,6 +21,66 @@ type AddItemResult struct {
 	PointsAwarded   float64
 }
 
+// FindDuplicateOnList checks whether a non-deleted item matching the same external ID, IMDb ID,
+// or (title + media type + release year) already exists on the given list.
+func FindDuplicateOnList(db *gorm.DB, listID uint, mediaType, externalSource, externalID, imdbID, title string, releaseYear int, excludeItemID uint) (*models.WatchlistItem, error) {
+	base := func() *gorm.DB {
+		q := db.Where("list_id = ?", listID)
+		if excludeItemID > 0 {
+			q = q.Where("id <> ?", excludeItemID)
+		}
+		return q
+	}
+
+	var dup models.WatchlistItem
+
+	// 1. Match by external_source + external_id (+ media_type when present)
+	if strings.TrimSpace(externalSource) != "" && strings.TrimSpace(externalID) != "" {
+		q := base().Where("external_source = ? AND external_id = ?", strings.TrimSpace(externalSource), strings.TrimSpace(externalID))
+		if strings.TrimSpace(mediaType) != "" {
+			q = q.Where("media_type = ?", strings.ToLower(strings.TrimSpace(mediaType)))
+		}
+		err := q.First(&dup).Error
+		if err == nil {
+			return &dup, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+
+	// 2. Match by IMDb ID (catches dupes across TMDB vs imported IMDb sources)
+	if cleanIMDb := strings.TrimSpace(imdbID); cleanIMDb != "" {
+		err := base().Where("LOWER(imdb_id) = LOWER(?)", cleanIMDb).First(&dup).Error
+		if err == nil {
+			return &dup, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+
+	// 3. Match by title + media_type (and matching year when both sides have a year, so remakes aren't falsely flagged)
+	if cleanTitle := strings.TrimSpace(title); cleanTitle != "" {
+		q := base().Where("LOWER(title) = LOWER(?)", cleanTitle)
+		if strings.TrimSpace(mediaType) != "" {
+			q = q.Where("media_type = ?", strings.ToLower(strings.TrimSpace(mediaType)))
+		}
+		if releaseYear > 0 {
+			q = q.Where("release_year = ? OR release_year = 0", releaseYear)
+		}
+		err := q.First(&dup).Error
+		if err == nil {
+			return &dup, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+
+	return nil, nil
+}
+
 // AddItemToList runs full validation (media type, duplicate check, per-user cap), persists the item & tags,
 // logs activity, and grants fair participation points on server lists.
 func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList, userID string, username string, details *extService.MediaDetails, rawTags string) (*AddItemResult, error) {
@@ -32,15 +92,13 @@ func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList,
 			list.Name, list.AllowedMediaTypes, details.Title, extService.FormatMediaTypeLabel(details.MediaType))
 	}
 
-	// Duplicate check (active non-deleted items on this list)
-	var dup models.WatchlistItem
-	err := db.Where("list_id = ? AND external_source = ? AND external_id = ?",
-		list.ID, details.Source, details.ExternalID).First(&dup).Error
-	if err == nil {
-		return nil, fmt.Errorf("**%s** is already on **%s** (status: `%s`).", dup.Title, list.Name, dup.Status)
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	// Duplicate check (active non-deleted items on this list by TMDB/external ID, IMDb ID, or title+year)
+	dup, err := FindDuplicateOnList(db, list.ID, details.MediaType, details.Source, details.ExternalID, details.IMDbID, details.Title, details.ReleaseYear, 0)
+	if err != nil {
 		return nil, err
+	}
+	if dup != nil {
+		return nil, fmt.Errorf("**%s** is already on **%s** (status: `%s`).", dup.Title, list.Name, dup.Status)
 	}
 
 	// Per-user active entry cap (only unwatched queued items count toward the cap!)
@@ -87,9 +145,10 @@ func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList,
 		Overview:          details.Overview,
 		PosterURL:         details.PosterURL,
 		TrailerURL:        details.TrailerURL,
-		RuntimeMinutes:    details.RuntimeMinutes,
-		ExternalRating:    details.ExternalRating,
-		GenresJSON:        string(genresBytes),
+		RuntimeMinutes:       details.RuntimeMinutes,
+		ExternalRating:       details.ExternalRating,
+		ExternalRatingSource: details.Source,
+		GenresJSON:           string(genresBytes),
 		ProvidersJSON:     string(providersBytes),
 		Status:            models.WatchlistStatusUnwatched,
 		AddedByDiscordID:  userID,

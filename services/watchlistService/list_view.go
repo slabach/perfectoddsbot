@@ -62,18 +62,50 @@ func QueryListPage(db *gorm.DB, listID uint, statusFilter string, mediaTypeFilte
 	return items, totalCount, page, totalPages, nil
 }
 
+func fetchServerRatingSummaries(db *gorm.DB, items []models.WatchlistItem) map[uint]ServerRatingSummary {
+	out := make(map[uint]ServerRatingSummary)
+	if db == nil || len(items) == 0 {
+		return out
+	}
+	ids := make([]uint, 0, len(items))
+	for _, it := range items {
+		ids = append(ids, it.ID)
+	}
+	var ratings []models.WatchlistRating
+	db.Where("watchlist_item_id IN ?", ids).Find(&ratings)
+
+	sums := make(map[uint]float64)
+	counts := make(map[uint]int)
+	for _, r := range ratings {
+		sums[r.WatchlistItemID] += r.Score
+		counts[r.WatchlistItemID]++
+	}
+	for id, cnt := range counts {
+		out[id] = ServerRatingSummary{
+			Avg:   sums[id] / float64(cnt),
+			Count: cnt,
+		}
+	}
+	return out
+}
+
 func buildFilterDescription(statusFilter string, mediaTypeFilter string, tagSlug string) string {
 	var parts []string
-	if statusFilter != "" && statusFilter != "all" {
-		parts = append(parts, fmt.Sprintf("status=%s", statusFilter))
-	} else {
-		parts = append(parts, "status=all")
+	switch statusFilter {
+	case models.WatchlistStatusUnwatched:
+		parts = append(parts, "Unwatched Queue")
+	case models.WatchlistStatusWatching:
+		parts = append(parts, "Now Watching")
+	case models.WatchlistStatusWatched:
+		parts = append(parts, "Watched")
+	default:
+		parts = append(parts, "All Statuses")
 	}
 	if mediaTypeFilter != "" && mediaTypeFilter != "all" {
-		parts = append(parts, fmt.Sprintf("type=%s", extService.FormatMediaTypeLabel(mediaTypeFilter)))
+		parts = append(parts, extService.FormatMediaTypeLabel(mediaTypeFilter))
 	}
 	if tagSlug != "" && tagSlug != "-" {
-		parts = append(parts, fmt.Sprintf("tag=%s", tagSlug))
+		parts = append(parts, fmt.Sprintf("Tag: #%s", tagSlug))
 	}
 	return strings.Join(parts, " • ")
 }
@@ -105,9 +137,14 @@ func handleView(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 		return
 	}
 
-	embed := BuildListViewEmbed(list, items, total, page, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug))
+	var serverRatings map[uint]ServerRatingSummary
+	if !list.IsPersonal {
+		serverRatings = fetchServerRatingSummaries(db, items)
+	}
+
+	embeds := BuildListViewEmbeds(list, items, total, page, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug), serverRatings)
 	components := BuildListViewComponents(list.ID, statusFilter, mediaTypeFilter, tagSlug, page, totalPages)
-	_ = respondWithEmbed(s, i, embed, components, list.IsPersonal)
+	_ = respondWithEmbeds(s, i, embeds, components, list.IsPersonal)
 }
 
 func handleDetails(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
