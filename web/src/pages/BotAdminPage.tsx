@@ -1397,7 +1397,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Composer + Live Preview */}
-            <div className="lg:col-span-7 pf-card p-4 sm:p-5 space-y-4">
+            <div className="lg:col-span-7 min-w-0 pf-card p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="pf-display text-sm font-bold">Compose Broadcast</h2>
@@ -1523,24 +1523,28 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
               </div>
 
               {/* Send Test to 1 Server */}
-              <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-2.5">
+              <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-2.5 overflow-hidden">
                 <div className="text-xs font-semibold">Send Test to 1 Server First</div>
-                <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex flex-col sm:flex-row gap-2 min-w-0">
                   <select
                     value={testGuildId}
                     onChange={(e) => setTestGuildId(e.target.value)}
-                    className="pf-input flex-1 px-2.5 py-1.5 text-xs"
+                    className="pf-input flex-1 min-w-0 w-full max-w-full truncate px-2.5 py-1.5 text-xs"
                     disabled={readyTargets.length === 0}
                   >
                     {readyTargets.length === 0 ? (
                       <option value="">No ready servers available</option>
                     ) : (
-                      readyTargets.map((t) => (
-                        <option key={t.guildId} value={t.guildId}>
-                          {t.ownerInServer ? '★ ' : ''}
-                          {t.guildName} (#{t.channelName} • {channelSourceLabel(t.channelSource).label})
-                        </option>
-                      ))
+                      readyTargets.map((t) => {
+                        const shortGuild = t.guildName.length > 42 ? `${t.guildName.slice(0, 42)}…` : t.guildName;
+                        const shortChan = t.channelName.length > 24 ? `${t.channelName.slice(0, 24)}…` : t.channelName;
+                        return (
+                          <option key={t.guildId} value={t.guildId}>
+                            {t.ownerInServer ? '★ ' : ''}
+                            {shortGuild} (#{shortChan} • {channelSourceLabel(t.channelSource).label})
+                          </option>
+                        );
+                      })
                     )}
                   </select>
                   <button
@@ -1588,7 +1592,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
             </div>
 
             {/* Target Servers Checklist */}
-            <div className="lg:col-span-5 pf-card p-4 sm:p-5 space-y-3.5 flex flex-col">
+            <div className="lg:col-span-5 min-w-0 pf-card p-4 sm:p-5 space-y-3.5 flex flex-col">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="pf-display text-sm font-bold">Target Servers</h2>
