@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Film, BarChart3, Sun, Moon } from 'lucide-react';
-import { apiFetch } from '../api';
+import { apiFetch, trackPortalEvent } from '../api';
 import { useTheme } from '../theme';
 import { GuildInsights, WatchlistItem, WatchlistList } from '../types';
 import { WatchlistTab } from '../components/tabs/WatchlistTab';
@@ -34,6 +34,14 @@ export const PublicShareView: React.FC<{ token: string }> = ({ token }) => {
       active = false;
     };
   }, [token]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      trackPortalEvent({ kind: 'heartbeat', tab: 'public-share' });
+    }, 180_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   return (
     <div className="min-h-screen flex flex-col">

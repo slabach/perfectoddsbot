@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,6 +16,7 @@ import {
   Mail,
   Megaphone,
   MessageSquare,
+  Monitor,
   Pause,
   Play,
   RefreshCw,
@@ -22,9 +24,11 @@ import {
   Send,
   Server,
   Shield,
+  Smartphone,
   Sparkles,
   StickyNote,
   Trash2,
+  TrendingUp,
   User,
   Users,
   X,
@@ -38,6 +42,7 @@ import {
   BotAdminErrorLog,
   BotAdminFeedsResponse,
   BotAdminOverview,
+  BotAdminPortalUsage,
   BotAdminRecentBet,
   BotAdminRecentCardDraw,
   BotAdminServerRow,
@@ -55,9 +60,10 @@ interface Props {
   onUnreadCountChange?: (count: number) => void;
 }
 
-type AdminSection = 'feeds' | 'servers' | 'broadcast' | 'inbox' | 'errors';
+type AdminSection = 'feeds' | 'portal' | 'servers' | 'broadcast' | 'inbox' | 'errors';
 type ServerFilter = 'all' | 'mine' | 'active' | 'premium' | 'non-premium';
 type InboxFilter = 'all' | 'unread' | 'open' | 'resolved';
+type PortalChartMetric = 'activeUsers' | 'pageViews' | 'actions';
 
 const FEED_POLL_SECONDS = 60;
 
@@ -283,6 +289,12 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const [notesOpenId, setNotesOpenId] = useState<number | null>(null);
   const [notesDraft, setNotesDraft] = useState('');
 
+  // Portal Usage analytics state
+  const [portalOnlineNow, setPortalOnlineNow] = useState(0);
+  const [portalUsage, setPortalUsage] = useState<BotAdminPortalUsage | null>(null);
+  const [loadingPortalUsage, setLoadingPortalUsage] = useState(false);
+  const [portalChartMetric, setPortalChartMetric] = useState<PortalChartMetric>('activeUsers');
+
   const overviewReqId = useRef(0);
 
   const loadOverview = useCallback(async (win: AdminActivityWindow, forceRefresh = false) => {
@@ -299,6 +311,9 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       setRecentErrors(res.recentErrors || []);
       if (typeof res.unreadContactCount === 'number') {
         syncUnreadCount(res.unreadContactCount);
+      }
+      if (typeof res.portalOnlineNow === 'number') {
+        setPortalOnlineNow(res.portalOnlineNow);
       }
       setFeedsUpdatedAt(res.generatedAt);
       setSecondsUntilPoll(FEED_POLL_SECONDS);
@@ -322,12 +337,30 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       if (typeof res.unreadContactCount === 'number') {
         syncUnreadCount(res.unreadContactCount);
       }
+      if (typeof res.portalOnlineNow === 'number') {
+        setPortalOnlineNow(res.portalOnlineNow);
+      }
       setFeedsUpdatedAt(res.fetchedAt);
       setSecondsUntilPoll(FEED_POLL_SECONDS);
     } catch {
       // Keep previous feed items on transient poll error
     } finally {
       setRefreshingFeeds(false);
+    }
+  }, []);
+
+  const loadPortalUsage = useCallback(async (win: AdminActivityWindow) => {
+    setLoadingPortalUsage(true);
+    try {
+      const res = await apiFetch<BotAdminPortalUsage>(
+        `/api/bot-admin/portal-usage?window=${encodeURIComponent(win)}`
+      );
+      setPortalUsage(res);
+      setPortalOnlineNow(res.onlineNow.total);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed loading portal usage metrics');
+    } finally {
+      setLoadingPortalUsage(false);
     }
   }, []);
 
@@ -397,12 +430,17 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
     if (section === 'servers' || serversData !== null) {
       void loadServers(windowRange);
     }
+    if (section === 'portal' || portalUsage !== null) {
+      void loadPortalUsage(windowRange);
+    }
   }, [windowRange, loadOverview]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Lazy-load section-specific data when switching tabs
   useEffect(() => {
     if (section === 'servers' && !serversData && !loadingServers) {
       void loadServers(windowRange);
+    } else if (section === 'portal' && !portalUsage && !loadingPortalUsage) {
+      void loadPortalUsage(windowRange);
     } else if (section === 'broadcast') {
       if (!targetsResp && !loadingTargets) {
         void loadBroadcastTargets();
@@ -413,7 +451,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
     } else if (section === 'inbox' && !inboxData && !loadingInbox) {
       void loadInbox(inboxFilter);
     }
-  }, [section, windowRange, serversData, loadingServers, targetsResp, loadingTargets, broadcastHistory.length, loadingHistory, inboxData, loadingInbox, inboxFilter, loadServers, loadBroadcastTargets, loadBroadcastHistory, loadInbox]);
+  }, [section, windowRange, serversData, loadingServers, portalUsage, loadingPortalUsage, targetsResp, loadingTargets, broadcastHistory.length, loadingHistory, inboxData, loadingInbox, inboxFilter, loadServers, loadPortalUsage, loadBroadcastTargets, loadBroadcastHistory, loadInbox]);
 
   // Track browser tab visibility so polling pauses automatically in background tabs
   useEffect(() => {
@@ -666,6 +704,9 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
     if (section === 'inbox' || inboxData) {
       void loadInbox(inboxFilter);
     }
+    if (section === 'portal' || portalUsage) {
+      void loadPortalUsage(windowRange);
+    }
   };
 
   const handleUpdateContact = async (id: number, patch: { status?: ContactStatus; adminNotes?: string }) => {
@@ -910,6 +951,12 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
           [
             { key: 'feeds', label: 'Live Feeds', icon: <Activity className="w-3.5 h-3.5" /> },
             {
+              key: 'portal',
+              label: 'Portal Usage',
+              icon: <BarChart3 className="w-3.5 h-3.5" />,
+              onlineBadge: portalOnlineNow,
+            },
+            {
               key: 'servers',
               label: `Servers${serversData ? ` (${serversData.liveCount})` : overview ? ` (${overview.servers.total})` : ''}`,
               icon: <Server className="w-3.5 h-3.5" />,
@@ -927,7 +974,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
               icon: <AlertTriangle className="w-3.5 h-3.5" />,
               badge: overview?.errors.inWindow ?? 0,
             },
-          ] as Array<{ key: AdminSection; label: string; icon: React.ReactNode; badge?: number }>
+          ] as Array<{ key: AdminSection; label: string; icon: React.ReactNode; badge?: number; onlineBadge?: number }>
         ).map((item) => (
           <button
             key={item.key}
@@ -941,6 +988,18 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
           >
             {item.icon}
             {item.label}
+            {typeof item.onlineBadge === 'number' && item.onlineBadge > 0 && (
+              <span
+                className={`ml-0.5 inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                  section === item.key
+                    ? 'bg-white/20 text-white'
+                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                {item.onlineBadge}
+              </span>
+            )}
             {typeof item.badge === 'number' && item.badge > 0 && (
               <span
                 className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
@@ -1114,6 +1173,371 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 1B: PORTAL USAGE ==================== */}
+      {section === 'portal' && (
+        <div className="space-y-4">
+          {loadingPortalUsage && !portalUsage ? (
+            <div className="pf-card py-12 text-center text-xs text-[var(--pf-muted)] flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-primary-500" /> Loading portal usage metrics...
+            </div>
+          ) : portalUsage ? (
+            <>
+              {/* 5-Card Portal KPI Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="pf-card p-4 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-[var(--pf-muted)]">
+                    <span className="pf-micro">Online Now</span>
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                  </div>
+                  <div className="text-2xl font-bold font-mono">{portalUsage.onlineNow.total.toLocaleString()}</div>
+                  <div className="text-[11px] text-[var(--pf-muted)]">
+                    {portalUsage.onlineNow.signedIn} signed-in • {portalUsage.onlineNow.publicVisitors} public ({portalUsage.onlineNow.windowMinutes}m)
+                  </div>
+                </div>
+
+                <div className="pf-card p-4 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-[var(--pf-muted)]">
+                    <span className="pf-micro">DAU / WAU / MAU</span>
+                    <TrendingUp className="w-4 h-4 text-primary-500" />
+                  </div>
+                  <div className="flex items-baseline gap-1.5 font-mono">
+                    <span className="text-2xl font-bold">{portalUsage.summary.dau.toLocaleString()}</span>
+                    <span className="text-xs text-[var(--pf-muted)]">
+                      / {portalUsage.summary.wau.toLocaleString()} / {portalUsage.summary.mau.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--pf-muted)]">
+                    Stickiness (DAU/MAU):{' '}
+                    <strong className="text-[var(--pf-text)] font-mono">{portalUsage.summary.stickinessPercent}%</strong>
+                  </div>
+                </div>
+
+                <div className="pf-card p-4 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-[var(--pf-muted)]">
+                    <span className="pf-micro">New vs Returning ({windowRange})</span>
+                    <Users className="w-4 h-4 text-primary-500" />
+                  </div>
+                  <div className="flex items-baseline gap-2 font-mono">
+                    <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                      +{portalUsage.summary.newUsersInWindow.toLocaleString()}
+                    </span>
+                    <span className="text-sm text-[var(--pf-muted)]">
+                      / {portalUsage.summary.returningUsersInWindow.toLocaleString()} ret
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--pf-muted)]">
+                    {portalUsage.summary.allTimeUsers.toLocaleString()} all-time portal users
+                  </div>
+                </div>
+
+                <div className="pf-card p-4 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-[var(--pf-muted)]">
+                    <span className="pf-micro">Page Views ({windowRange})</span>
+                    <Eye className="w-4 h-4 text-primary-500" />
+                  </div>
+                  <div className="text-2xl font-bold font-mono">
+                    {portalUsage.summary.pageViewsInWindow.toLocaleString()}
+                  </div>
+                  <div className="text-[11px] text-[var(--pf-muted)]">
+                    {portalUsage.summary.actionsInWindow.toLocaleString()} interactive actions
+                  </div>
+                </div>
+
+                <div className="pf-card p-4 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-[var(--pf-muted)]">
+                    <span className="pf-micro">Logins &amp; Shares ({windowRange})</span>
+                    <BarChart3 className="w-4 h-4 text-primary-500" />
+                  </div>
+                  <div className="text-2xl font-bold font-mono">
+                    {portalUsage.summary.loginsInWindow.toLocaleString()}
+                  </div>
+                  <div className="text-[11px] text-[var(--pf-muted)]">
+                    Discord logins • {portalUsage.summary.publicShareViewsInWindow.toLocaleString()} share views
+                  </div>
+                </div>
+              </div>
+
+              {/* Activity Over Time Chart */}
+              {(() => {
+                const points = portalUsage.series || [];
+                const getVal = (p: (typeof points)[number]) =>
+                  portalChartMetric === 'activeUsers'
+                    ? p.activeUsers
+                    : portalChartMetric === 'pageViews'
+                    ? p.pageViews
+                    : p.actions;
+                const maxVal = Math.max(1, ...points.map(getVal));
+                const peakVal = Math.max(0, ...points.map(getVal));
+                const tickStep = points.length > 16 ? 4 : points.length > 10 ? 2 : 1;
+                return (
+                  <div className="pf-card p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="pf-display text-sm font-bold">
+                          Portal Activity Over Time ({windowRange === '24h' ? 'Hourly • ET' : `${windowRange} Daily • ET`})
+                        </h2>
+                        <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                          Excludes bot admin traffic • Peak: <strong className="font-mono text-[var(--pf-text)]">{peakVal.toLocaleString()}</strong>
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <div className="inline-flex rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs font-semibold">
+                          {(
+                            [
+                              { key: 'activeUsers', label: 'Active Users' },
+                              { key: 'pageViews', label: 'Page Views' },
+                              { key: 'actions', label: 'Actions' },
+                            ] as Array<{ key: PortalChartMetric; label: string }>
+                          ).map((m) => (
+                            <button
+                              key={m.key}
+                              type="button"
+                              onClick={() => setPortalChartMetric(m.key)}
+                              className={`px-2.5 py-1 rounded transition cursor-pointer ${
+                                portalChartMetric === m.key
+                                  ? 'bg-primary-500 text-white'
+                                  : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void loadPortalUsage(windowRange)}
+                          disabled={loadingPortalUsage}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--pf-border)] px-2.5 py-1 text-xs font-semibold hover:border-primary-500 transition cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${loadingPortalUsage ? 'animate-spin' : ''}`} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {points.length === 0 ? (
+                      <div className="h-44 rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] flex items-center justify-center text-xs text-[var(--pf-muted)]">
+                        No portal activity recorded yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="h-44 flex items-end gap-1 sm:gap-1.5 pt-4 pb-1 px-2 rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)]/50">
+                          {points.map((pt) => {
+                            const val = getVal(pt);
+                            const pct = val === 0 ? 0 : Math.max(4, Math.round((val / maxVal) * 100));
+                            return (
+                              <div
+                                key={pt.bucket}
+                                className="group relative flex-1 h-full flex flex-col justify-end items-center min-w-0"
+                              >
+                                <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full z-20 whitespace-nowrap rounded-md bg-[#0b1224] text-white border border-white/15 px-2.5 py-1.5 text-[11px] shadow-lg">
+                                  <div className="font-semibold">{pt.label}</div>
+                                  <div className="font-mono text-primary-300">
+                                    {pt.activeUsers} users • {pt.pageViews} views • {pt.actions} actions
+                                  </div>
+                                  {pt.logins > 0 && (
+                                    <div className="font-mono text-white/75">{pt.logins} logins</div>
+                                  )}
+                                </div>
+                                <div
+                                  className={`w-full rounded-t transition-all ${
+                                    val > 0
+                                      ? 'bg-primary-500/85 group-hover:bg-primary-500'
+                                      : 'bg-[var(--pf-divider)]/40 h-[2px]'
+                                  }`}
+                                  style={val > 0 ? { height: `${pct}%` } : undefined}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center justify-between px-2 text-[10px] font-mono text-[var(--pf-muted)]">
+                          {points.map((pt, idx) => (
+                            <span
+                              key={pt.bucket}
+                              className={`flex-1 text-center truncate ${
+                                idx % tickStep === 0 || idx === points.length - 1 ? 'opacity-100' : 'opacity-0'
+                              }`}
+                            >
+                              {pt.label}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Breakdown Grid: Popular Tabs, Top Servers, Mobile vs Desktop */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                {/* Popular Tabs */}
+                <div className="pf-card p-4 space-y-3">
+                  <div>
+                    <h3 className="pf-display text-xs font-bold">Most Popular Tabs</h3>
+                    <p className="text-[11px] text-[var(--pf-muted)]">Page views in last {windowRange}</p>
+                  </div>
+                  {portalUsage.topTabs.length === 0 ? (
+                    <div className="text-xs text-[var(--pf-muted)] py-4 text-center">No tab views yet.</div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {portalUsage.topTabs.slice(0, 8).map((t) => {
+                        const maxViews = Math.max(1, portalUsage.topTabs[0]?.views || 1);
+                        return (
+                          <div key={t.key} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs gap-2">
+                              <span className="font-medium truncate">{t.label}</span>
+                              <span className="font-mono text-[11px] text-[var(--pf-muted)] shrink-0">
+                                {t.views.toLocaleString()} ({t.percent}%)
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-[var(--pf-divider)] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-primary-500"
+                                style={{ width: `${Math.round((t.views / maxViews) * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Top Servers on Portal */}
+                <div className="pf-card p-4 space-y-3">
+                  <div>
+                    <h3 className="pf-display text-xs font-bold">Top Servers on Portal</h3>
+                    <p className="text-[11px] text-[var(--pf-muted)]">By portal views in last {windowRange}</p>
+                  </div>
+                  {portalUsage.topServers.length === 0 ? (
+                    <div className="text-xs text-[var(--pf-muted)] py-4 text-center">No server views yet.</div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {portalUsage.topServers.slice(0, 8).map((s) => {
+                        const maxViews = Math.max(1, portalUsage.topServers[0]?.views || 1);
+                        return (
+                          <div key={s.guildId} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs gap-2">
+                              <span className="font-medium truncate">{s.guildName}</span>
+                              <span className="font-mono text-[11px] text-[var(--pf-muted)] shrink-0">
+                                {s.views.toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-[var(--pf-divider)] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-secondary-500"
+                                style={{ width: `${Math.round((s.views / maxViews) * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Mobile vs Desktop Split */}
+                <div className="pf-card p-4 space-y-4">
+                  <div>
+                    <h3 className="pf-display text-xs font-bold">Mobile vs Desktop</h3>
+                    <p className="text-[11px] text-[var(--pf-muted)]">Device split in last {windowRange}</p>
+                  </div>
+
+                  {portalUsage.devices.mobile + portalUsage.devices.desktop === 0 ? (
+                    <div className="text-xs text-[var(--pf-muted)] py-4 text-center">No device views yet.</div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="h-3 rounded-full bg-[var(--pf-divider)] overflow-hidden flex">
+                        <div
+                          className="h-full bg-primary-500 transition-all"
+                          style={{ width: `${portalUsage.devices.mobilePercent}%` }}
+                          title={`Mobile: ${portalUsage.devices.mobilePercent}%`}
+                        />
+                        <div
+                          className="h-full bg-tertiary-500 transition-all"
+                          style={{ width: `${portalUsage.devices.desktopPercent}%` }}
+                          title={`Desktop: ${portalUsage.devices.desktopPercent}%`}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 space-y-1">
+                          <div className="flex items-center gap-1.5 text-xs text-[var(--pf-muted)]">
+                            <Smartphone className="w-3.5 h-3.5 text-primary-500" />
+                            <span>Mobile</span>
+                          </div>
+                          <div className="text-lg font-bold font-mono">{portalUsage.devices.mobilePercent}%</div>
+                          <div className="text-[11px] font-mono text-[var(--pf-muted)]">
+                            {portalUsage.devices.mobile.toLocaleString()} views
+                          </div>
+                        </div>
+
+                        <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 space-y-1">
+                          <div className="flex items-center gap-1.5 text-xs text-[var(--pf-muted)]">
+                            <Monitor className="w-3.5 h-3.5 text-tertiary-400" />
+                            <span>Desktop</span>
+                          </div>
+                          <div className="text-lg font-bold font-mono">{portalUsage.devices.desktopPercent}%</div>
+                          <div className="text-[11px] font-mono text-[var(--pf-muted)]">
+                            {portalUsage.devices.desktop.toLocaleString()} views
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Recently Active Portal Users */}
+              <div className="pf-card p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="pf-display text-xs font-bold">Recently Active Portal Users</h3>
+                    <p className="text-[11px] text-[var(--pf-muted)]">Latest 10 signed-in non-admin users</p>
+                  </div>
+                </div>
+                {portalUsage.recentPortalUsers.length === 0 ? (
+                  <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-5 text-center text-xs text-[var(--pf-muted)]">
+                    No signed-in user sessions recorded yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--pf-border)] rounded-lg border border-[var(--pf-border)] overflow-hidden text-xs">
+                    {portalUsage.recentPortalUsers.map((u) => (
+                      <div
+                        key={u.userDiscordId}
+                        className="px-3 py-2.5 bg-[var(--pf-card-alt)]/40 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              u.isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-[var(--pf-divider)]'
+                            }`}
+                            title={u.isOnline ? 'Online now' : 'Offline'}
+                          />
+                          <span className="font-semibold truncate">{u.username}</span>
+                          {u.lastGuildName && (
+                            <span className="px-2 py-0.5 rounded bg-[var(--pf-card)] border border-[var(--pf-border)] text-[11px] text-[var(--pf-muted)] truncate max-w-[180px]">
+                              {u.lastGuildName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 text-[11px] font-mono text-[var(--pf-muted)] shrink-0">
+                          <span>
+                            {u.pageViewsToday} views • {u.actionsToday} actions today
+                          </span>
+                          <span>{formatRelativeTime(u.lastSeenAt)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          ) : null}
         </div>
       )}
 

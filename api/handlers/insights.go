@@ -3,6 +3,7 @@ package handlers
 import (
 	"math"
 	"net/http"
+	"perfectOddsBot/api/analytics"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/watchlistService"
@@ -374,6 +375,23 @@ func (h *Handler) HandlePublicShare(w http.ResponseWriter, r *http.Request) {
 	}
 	for idx := range insights.CommunityStats.MostActiveRaters {
 		insights.CommunityStats.MostActiveRaters[idx].DiscordID = ""
+	}
+
+	if h.Tracker != nil {
+		// Skip owner's own public share checks when signed in as bot admin
+		isAdmin := false
+		if h.Auth != nil {
+			if cookie, cErr := r.Cookie(auth.SessionCookieName); cErr == nil && cookie.Value != "" {
+				if sess, vErr := h.Auth.VerifySession(cookie.Value); vErr == nil && h.Auth.IsBotAdmin(sess.UserID) {
+					isAdmin = true
+				}
+			}
+		}
+		if !isAdmin {
+			vk := analytics.HashVisitor(extractClientIP(r), r.UserAgent())
+			dev := analytics.DetectDevice(r.UserAgent(), "")
+			h.Tracker.RecordPublicShareView(vk, guild.GuildID, guild.GuildName, dev)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"perfectOddsBot/api/analytics"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/api/handlers"
 	"strings"
@@ -44,9 +45,17 @@ func NewServer(s *discordgo.Session, db *gorm.DB) *Server {
 		BotAdminIDs:   auth.ParseBotAdminIDs(cleanEnv("BOT_ADMIN_DISCORD_ID")),
 	}
 
+	h := handlers.New(s, db, authMgr, baseURL)
+	if h.Tracker != nil && db != nil {
+		h.Tracker.StartBackgroundFlush(analytics.DefaultFlushEvery)
+		authMgr.OnLogin = func(userID, username string) {
+			h.Tracker.RecordLogin(userID, username)
+		}
+	}
+
 	return &Server{
 		Auth:     authMgr,
-		Handlers: handlers.New(s, db, authMgr, baseURL),
+		Handlers: h,
 	}
 }
 
@@ -67,9 +76,10 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /auth/logout", a.HandleLogout)
 	mux.HandleFunc("GET /api/me", a.HandleMe)
 
-	// Public read-only share endpoint (opt-in per server) & public Contact form
+	// Public read-only share endpoint (opt-in per server), public Contact form & portal telemetry beacon
 	mux.HandleFunc("GET /api/share/{token}", h.HandlePublicShare)
 	mux.HandleFunc("POST /api/contact", h.HandleSubmitContact)
+	mux.HandleFunc("POST /api/portal/track", h.HandlePortalTrack)
 
 	// Authenticated user routes
 	mux.HandleFunc("GET /api/guilds", a.RequireAuth(h.HandleListGuilds))
@@ -139,11 +149,34 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/bot-admin/contact/{id}", a.RequireBotAdmin(h.HandleBotAdminUpdateContact))
 	mux.HandleFunc("POST /api/bot-admin/contact/{id}/reply-dm", a.RequireBotAdmin(h.HandleBotAdminReplyContactDM))
 	mux.HandleFunc("DELETE /api/bot-admin/contact/{id}", a.RequireBotAdmin(h.HandleBotAdminDeleteContact))
+	mux.HandleFunc("GET /api/bot-admin/portal-usage", a.RequireBotAdmin(h.HandleBotAdminPortalUsage))
 
 	// Embedded React SPA fallback
 	mux.Handle("/", spaHandler())
 
-	return securityHeaders(csrfOriginCheck(a.BaseURL, mux))
+	return securityHeaders(csrfOriginCheck(a.BaseURL, portalActivityMiddleware(a, h.Tracker, mux)))
+}
+
+func portalActivityMiddleware(a *auth.Manager, tracker *analytics.Tracker, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tracker != nil && a != nil &&
+			(r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodDelete) &&
+			strings.HasPrefix(r.URL.Path, "/api/guilds/") {
+			if cookie, err := r.Cookie(auth.SessionCookieName); err == nil && cookie.Value != "" {
+				if sess, vErr := a.VerifySession(cookie.Value); vErr == nil && !a.IsBotAdmin(sess.UserID) {
+					// Path shape: /api/guilds/{guildId}/...
+					rest := strings.TrimPrefix(r.URL.Path, "/api/guilds/")
+					guildID := strings.SplitN(rest, "/", 2)[0]
+					name := sess.DisplayName
+					if name == "" {
+						name = sess.Username
+					}
+					tracker.RecordAction(sess.UserID, name, guildID)
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func requireWatchlistEnabled(next http.HandlerFunc) http.HandlerFunc {

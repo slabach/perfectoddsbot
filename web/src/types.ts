@@ -474,6 +474,7 @@ export interface BotAdminOverview {
   recentCardDraws: BotAdminRecentCardDraw[];
   recentErrors: BotAdminErrorLog[];
   unreadContactCount?: number;
+  portalOnlineNow?: number;
   generatedAt: string;
 }
 
@@ -482,6 +483,7 @@ export interface BotAdminFeedsResponse {
   recentCardDraws: BotAdminRecentCardDraw[];
   recentErrors: BotAdminErrorLog[];
   unreadContactCount?: number;
+  portalOnlineNow?: number;
   fetchedAt: string;
 }
 
@@ -613,4 +615,79 @@ export interface BotAdminContactResponse {
     open: number;
     resolved: number;
   };
+}
+
+export interface PortalOnlineNow {
+  total: number;
+  signedIn: number;
+  publicVisitors: number;
+  windowMinutes: number;
+}
+
+export interface PortalUsageSummary {
+  dau: number;
+  wau: number;
+  mau: number;
+  stickinessPercent: number;
+  allTimeUsers: number;
+  newUsersInWindow: number;
+  returningUsersInWindow: number;
+  loginsInWindow: number;
+  pageViewsInWindow: number;
+  actionsInWindow: number;
+  publicShareViewsInWindow: number;
+}
+
+export interface PortalSeriesPoint {
+  bucket: string;
+  label: string;
+  activeUsers: number;
+  pageViews: number;
+  actions: number;
+  logins: number;
+  publicShareViews: number;
+}
+
+export interface PortalTabStat {
+  key: string;
+  label: string;
+  views: number;
+  percent: number;
+}
+
+export interface PortalServerStat {
+  guildId: string;
+  guildName: string;
+  views: number;
+}
+
+export interface PortalDeviceBreakdown {
+  mobile: number;
+  desktop: number;
+  mobilePercent: number;
+  desktopPercent: number;
+}
+
+export interface PortalRecentUser {
+  userDiscordId: string;
+  username: string;
+  lastGuildId: string;
+  lastGuildName: string;
+  pageViewsToday: number;
+  actionsToday: number;
+  lastSeenAt: string;
+  isOnline: boolean;
+}
+
+export interface BotAdminPortalUsage {
+  window: AdminActivityWindow;
+  timezone: string;
+  onlineNow: PortalOnlineNow;
+  summary: PortalUsageSummary;
+  series: PortalSeriesPoint[];
+  topTabs: PortalTabStat[];
+  topServers: PortalServerStat[];
+  devices: PortalDeviceBreakdown;
+  recentPortalUsers: PortalRecentUser[];
+  generatedAt: string;
 }

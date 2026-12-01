@@ -94,6 +94,7 @@ type Manager struct {
 	ClientSecret  string
 	SessionSecret []byte
 	BotAdminIDs   []string
+	OnLogin       func(userID, username string)
 
 	guildCache    sync.Map
 	guildFetchMu  sync.Mutex
@@ -338,6 +339,9 @@ func (m *Manager) HandleDiscordCallback(w http.ResponseWriter, r *http.Request) 
 	})
 
 	m.guildCache.Delete(me.ID)
+	if m.OnLogin != nil && !m.IsBotAdmin(me.ID) {
+		m.OnLogin(me.ID, displayName)
+	}
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 

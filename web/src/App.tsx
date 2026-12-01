@@ -28,7 +28,7 @@ import {
   Trophy,
   Vote,
 } from 'lucide-react';
-import { apiFetch } from './api';
+import { apiFetch, trackPortalEvent } from './api';
 import { useTheme } from './theme';
 import { AuthState, GuildOverview, MutualGuild } from './types';
 import { PublicShareView } from './pages/PublicShareView';
@@ -127,6 +127,43 @@ const ConsoleApp: React.FC = () => {
     }, 60_000);
     return () => window.clearInterval(id);
   }, [isBotAdmin, showBotAdmin]);
+
+  // Lightweight portal usage telemetry (strictly skips bot admin traffic).
+  const lastTrackedViewRef = useRef<string>('');
+  useEffect(() => {
+    if (backendStatus !== 'ready' || !auth || isBotAdmin || showBotAdmin) return;
+    let activeTab = 'landing';
+    let gId: string | null = null;
+    let gName: string | null = null;
+    if (auth.authenticated) {
+      if (selectedGuildId) {
+        activeTab = tab;
+        gId = selectedGuildId;
+        gName =
+          overview?.guild.name ||
+          guilds.find((g) => g.id === selectedGuildId)?.name ||
+          null;
+      } else {
+        activeTab = 'servers';
+      }
+    }
+    const key = `${auth.authenticated ? 'u' : 'v'}:${gId || ''}:${activeTab}`;
+    if (lastTrackedViewRef.current === key) return;
+    lastTrackedViewRef.current = key;
+    trackPortalEvent({ kind: 'view', tab: activeTab, guildId: gId, guildName: gName });
+  }, [backendStatus, auth, isBotAdmin, showBotAdmin, selectedGuildId, tab, overview?.guild.name, guilds]);
+
+  useEffect(() => {
+    if (backendStatus !== 'ready' || !auth || isBotAdmin || showBotAdmin) return;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      trackPortalEvent({
+        kind: 'heartbeat',
+        guildId: selectedGuildId,
+      });
+    }, 180_000);
+    return () => window.clearInterval(id);
+  }, [backendStatus, auth, isBotAdmin, showBotAdmin, selectedGuildId]);
 
   const openBotAdmin = useCallback(() => {
     setSelectedGuildId(null);

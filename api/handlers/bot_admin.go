@@ -551,6 +551,11 @@ func (h *Handler) HandleBotAdminOverview(w http.ResponseWriter, r *http.Request)
 
 	recentBets, recentDraws, recentErrors := h.loadRecentAdminFeeds(liveMap)
 
+	portalOnlineNow := 0
+	if h.Tracker != nil {
+		portalOnlineNow = h.Tracker.OnlineCounts().Total
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"window": windowLabel,
 		"servers": map[string]interface{}{
@@ -581,6 +586,7 @@ func (h *Handler) HandleBotAdminOverview(w http.ResponseWriter, r *http.Request)
 		"recentCardDraws":    recentDraws,
 		"recentErrors":       recentErrors,
 		"unreadContactCount": unreadContactCount,
+		"portalOnlineNow":    portalOnlineNow,
 		"generatedAt":        now,
 	})
 }
@@ -597,12 +603,17 @@ func (h *Handler) HandleBotAdminFeeds(w http.ResponseWriter, r *http.Request) {
 	if h.DB != nil {
 		h.DB.Model(&models.ContactMessage{}).Where("status = ?", models.ContactStatusNew).Count(&unreadContactCount)
 	}
+	portalOnlineNow := 0
+	if h.Tracker != nil {
+		portalOnlineNow = h.Tracker.OnlineCounts().Total
+	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"recentBets":         recentBets,
 		"recentCardDraws":    recentDraws,
 		"recentErrors":       recentErrors,
 		"unreadContactCount": unreadContactCount,
+		"portalOnlineNow":    portalOnlineNow,
 		"fetchedAt":          time.Now().UTC(),
 	})
 }

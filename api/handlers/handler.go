@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"perfectOddsBot/api/analytics"
 	"perfectOddsBot/api/auth"
 	"strings"
 
@@ -15,6 +16,7 @@ type Handler struct {
 	Session  *discordgo.Session
 	DB       *gorm.DB
 	Auth     *auth.Manager
+	Tracker  *analytics.Tracker
 	BaseURL  string
 	botAdmin *botAdminState
 }
@@ -24,6 +26,7 @@ func New(s *discordgo.Session, db *gorm.DB, authMgr *auth.Manager, baseURL strin
 		Session:  s,
 		DB:       db,
 		Auth:     authMgr,
+		Tracker:  analytics.NewTracker(db),
 		BaseURL:  baseURL,
 		botAdmin: newBotAdminState(),
 	}

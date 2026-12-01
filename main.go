@@ -117,6 +117,7 @@ func runApp() {
 		&models.Bet{}, &models.BetEntry{}, &models.BetMessage{},
 		&models.Parlay{}, &models.ParlayEntry{}, &models.UserInventory{},
 		&models.ErrorLog{}, &models.CardPlayHistory{}, &models.CardDrawHistory{}, &models.BroadcastLog{}, &models.ContactMessage{},
+		&models.PortalUserDaily{}, &models.PortalHourlyStat{}, &models.PortalFeatureDaily{},
 		&models.WatchlistList{}, &models.WatchlistItem{},
 		&models.WatchlistTag{}, &models.WatchlistItemTag{},
 		&models.WatchlistRating{},
