@@ -718,7 +718,7 @@ export const WatchlistTab: React.FC<Props> = ({
       )}
 
       {/* Import Watchlist Modal */}
-      {showImport && (
+      {isAdmin && showImport && (
         <ImportWatchlistModal
           guildId={guildId}
           lists={lists}

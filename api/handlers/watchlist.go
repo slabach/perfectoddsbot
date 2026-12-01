@@ -550,7 +550,7 @@ func (h *Handler) HandleAddItem(w http.ResponseWriter, r *http.Request) {
 			mediaType = results[0].MediaType
 			externalID = results[0].ExternalID
 		default:
-			writeError(w, http.StatusBadRequest, "Select a search result or paste a valid IMDb/TMDB link")
+			writeError(w, http.StatusBadRequest, "Select a search result or paste a valid IMDb link")
 			return
 		}
 	}

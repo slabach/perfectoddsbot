@@ -286,7 +286,7 @@ func (h *Handler) HandleCreateRatingOUBet(w http.ResponseWriter, r *http.Request
 		line = math.Round((*body.Line)*10) / 10
 	}
 	if line < 1.0 || line > 10.0 {
-		writeError(w, http.StatusBadRequest, "Over/Under line must be between 1.0 and 10.0 (this title has no IMDb/TMDB score yet — enter a line manually)")
+		writeError(w, http.StatusBadRequest, "Over/Under line must be between 1.0 and 10.0 (this title has no IMDb score yet — enter a line manually)")
 		return
 	}
 

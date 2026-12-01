@@ -762,7 +762,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
             ) : (
               <form onSubmit={handleCreateRatingOU} className="space-y-3.5">
                 <p className="text-xs text-[var(--pf-muted)]">
-                  Auto-sets the Over/Under line to the title&apos;s IMDb/TMDB score. Betting locks automatically after your chosen window and resolves from current server ratings (or auto-resolves on the next wheel spin).
+                  Auto-sets the Over/Under line to the title&apos;s IMDb score. Betting locks automatically after your chosen window and resolves from current server ratings (or auto-resolves on the next wheel spin).
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3">

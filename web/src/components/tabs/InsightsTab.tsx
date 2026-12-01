@@ -226,7 +226,7 @@ export const InsightsTab: React.FC<Props> = ({ guildId, initialInsights }) => {
                     distMode === 'external' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)]'
                   }`}
                 >
-                  IMDb/TMDB
+                  IMDb
                 </button>
               </div>
             }

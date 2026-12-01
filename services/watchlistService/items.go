@@ -49,9 +49,10 @@ func FindDuplicateOnList(db *gorm.DB, listID uint, mediaType, externalSource, ex
 		}
 	}
 
-	// 2. Match by IMDb ID (catches dupes across TMDB vs imported IMDb sources)
+	// 2. Match by IMDb ID (catches dupes across TMDB vs imported IMDb sources).
+	// Note: GORM maps struct field IMDbID to column `im_db_id`.
 	if cleanIMDb := strings.TrimSpace(imdbID); cleanIMDb != "" {
-		err := base().Where("LOWER(imdb_id) = LOWER(?)", cleanIMDb).First(&dup).Error
+		err := base().Where("LOWER(im_db_id) = LOWER(?)", cleanIMDb).First(&dup).Error
 		if err == nil {
 			return &dup, nil
 		}
@@ -134,26 +135,26 @@ func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList,
 	}
 
 	item := models.WatchlistItem{
-		ListID:            list.ID,
-		GuildID:           guildID,
-		MediaType:         details.MediaType,
-		ExternalSource:    details.Source,
-		ExternalID:        details.ExternalID,
-		IMDbID:            details.IMDbID,
-		Title:             details.Title,
-		ReleaseYear:       details.ReleaseYear,
-		Overview:          details.Overview,
-		PosterURL:         details.PosterURL,
-		TrailerURL:        details.TrailerURL,
+		ListID:               list.ID,
+		GuildID:              guildID,
+		MediaType:            details.MediaType,
+		ExternalSource:       details.Source,
+		ExternalID:           details.ExternalID,
+		IMDbID:               details.IMDbID,
+		Title:                details.Title,
+		ReleaseYear:          details.ReleaseYear,
+		Overview:             details.Overview,
+		PosterURL:            details.PosterURL,
+		TrailerURL:           details.TrailerURL,
 		RuntimeMinutes:       details.RuntimeMinutes,
 		ExternalRating:       details.ExternalRating,
 		ExternalRatingSource: details.Source,
 		GenresJSON:           string(genresBytes),
-		ProvidersJSON:     string(providersBytes),
-		Status:            models.WatchlistStatusUnwatched,
-		AddedByDiscordID:  userID,
-		AddedByUsername:   username,
-		MetadataUpdatedAt: &now,
+		ProvidersJSON:        string(providersBytes),
+		Status:               models.WatchlistStatusUnwatched,
+		AddedByDiscordID:     userID,
+		AddedByUsername:      username,
+		MetadataUpdatedAt:    &now,
 	}
 
 	if err := db.Create(&item).Error; err != nil {
@@ -329,7 +330,7 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	userID, username := interactionUser(i)
 
 	if query == "" {
-		respondEphemeral(s, i, "Please provide a movie/TV title or an IMDb/TMDB link.")
+		respondEphemeral(s, i, "Please provide a movie/TV title or an IMDb link.")
 		return
 	}
 

@@ -14,6 +14,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
 )
 
 func openWatchlistMockDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock, func()) {
@@ -329,5 +330,36 @@ func TestBuildRatingOUBetEmbedAndComponents(t *testing.T) {
 	}
 	if btn := cRow.Components[0].(discordgo.Button); btn.CustomID != "wl_bet_autoresolve_55" {
 		t.Errorf("unexpected button CustomID: %q", btn.CustomID)
+	}
+}
+
+func TestFindDuplicateOnList_UsesGORMColumnIMDbID(t *testing.T) {
+	// Verify GORM's actual NamingStrategy column name for WatchlistItem.IMDbID
+	if col := (schema.NamingStrategy{}).ColumnName("", "IMDbID"); col != "im_db_id" {
+		t.Fatalf("unexpected GORM column name for IMDbID: got %q, want im_db_id", col)
+	}
+
+	db, mock, cleanup := openWatchlistMockDB(t)
+	defer cleanup()
+
+	// 1. External ID lookup misses
+	mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE .*external_source = \\? AND external_id = \\?").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title"}))
+
+	// 2. IMDb ID lookup MUST query `im_db_id` (not `imdb_id`) and finds duplicate
+	mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE .*LOWER\\(im_db_id\\) = LOWER\\(\\?\\)").
+		WithArgs(uint(3), "tt16311594", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "title", "im_db_id"}).
+			AddRow(44, 3, "F1", "tt16311594"))
+
+	dup, err := FindDuplicateOnList(db, 3, "movie", "tmdb", "911430", "tt16311594", "F1", 2025, 0)
+	if err != nil {
+		t.Fatalf("FindDuplicateOnList returned error: %v", err)
+	}
+	if dup == nil || dup.ID != 44 {
+		t.Fatalf("expected duplicate item #44, got %+v", dup)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
 	}
 }

@@ -229,7 +229,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onJumpSettin
           </div>
         </div>
       )}
-      {showImport && (
+      {guild.isAdmin && showImport && (
         <ImportWatchlistModal
           guildId={guild.id}
           onClose={() => setShowImport(false)}

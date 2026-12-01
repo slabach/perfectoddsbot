@@ -62,12 +62,12 @@ func buildWatchlistApplicationCommand() *discordgo.ApplicationCommand {
 			{
 				Type:        discordgo.ApplicationCommandOptionSubCommand,
 				Name:        "add",
-				Description: "Add a movie or TV show by title search, IMDb link, or TMDB link",
+				Description: "Add a movie or TV show by title search, IMDb link",
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Type:         discordgo.ApplicationCommandOptionString,
 						Name:         "query",
-						Description:  "Search by title or paste an IMDb/TMDB link",
+						Description:  "Search by title or paste an IMDb link",
 						Required:     true,
 						Autocomplete: true,
 					},
