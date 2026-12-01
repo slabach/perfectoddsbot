@@ -605,9 +605,10 @@ func (m *Manager) RequireGuildMember(next http.HandlerFunc) http.HandlerFunc {
 				CardDrawingEnabled:      true,
 				WatchlistExpansion:      true,
 				WatchlistRegion:         "US",
-				WatchlistRewardAdd:      5,
-				WatchlistRewardVote:     2,
-				WatchlistRewardRate:     10,
+				WatchlistRewardAdd:            5,
+				WatchlistRewardVote:           2,
+				WatchlistRewardRate:           10,
+				BroadcastAnnouncementsEnabled: true,
 			}
 			if createErr := m.DB.Create(&guild).Error; createErr != nil {
 				if isDuplicateKeyError(createErr) {

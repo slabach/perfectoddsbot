@@ -234,7 +234,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
   const [bcTitle, setBcTitle] = useState('');
   const [bcMessage, setBcMessage] = useState('');
   const [bcColor, setBcColor] = useState('#ff7346');
-  const [bcFooter, setBcFooter] = useState('PerfectOddsBot Announcement');
+  const [bcFooter, setBcFooter] = useState('PerfectOddsBot Announcement • Server admins can opt out via /config → Settings');
   const [targetsResp, setTargetsResp] = useState<BroadcastTargetsResponse | null>(null);
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [selectedGuildIds, setSelectedGuildIds] = useState<Set<string>>(new Set());
@@ -1122,6 +1122,14 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
                                       Disconnected
                                     </span>
                                   )}
+                                  {!s.broadcastAnnouncementsEnabled && (
+                                    <span
+                                      title="Server opted out of announcement broadcasts"
+                                      className="px-1.5 py-0.2 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)] text-[10px] font-semibold uppercase"
+                                    >
+                                      No Broadcasts
+                                    </span>
+                                  )}
                                   {s.isActive && s.isLive && (
                                     <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title={`Active in last ${windowRange}`} />
                                   )}
@@ -1590,7 +1598,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
                 <div>
                   <h2 className="pf-display text-sm font-bold">Target Servers</h2>
                   <p className="text-[11px] text-[var(--pf-muted)]">
-                    Priority: Bet Channel &rarr; Watchlist &rarr; System Channel
+                    Connected servers only • Bet &rarr; Watchlist &rarr; System Channel
                   </p>
                 </div>
                 <button

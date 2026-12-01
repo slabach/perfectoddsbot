@@ -80,9 +80,10 @@ func GetGuildInfo(s *discordgo.Session, db *gorm.DB, guildID string, channelId s
 			RestrictedDrawCardIDs:   "[]",
 			WatchlistExpansion:      true,
 			WatchlistRegion:         "US",
-			WatchlistRewardAdd:      5,
-			WatchlistRewardVote:     2,
-			WatchlistRewardRate:     10,
+			WatchlistRewardAdd:            5,
+			WatchlistRewardVote:           2,
+			WatchlistRewardRate:           10,
+			BroadcastAnnouncementsEnabled: true,
 		}
 		if createErr := db.Create(newGuild).Error; createErr != nil {
 			if isDuplicateKeyError(createErr) {

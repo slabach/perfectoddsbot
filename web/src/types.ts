@@ -311,6 +311,7 @@ export interface GuildSettingsPayload {
     tarotExpansion: boolean;
     collegiateExpansion: boolean;
     syndicateExpansion: boolean;
+    broadcastAnnouncementsEnabled: boolean;
   };
   channels: Array<{ id: string; name: string }>;
 }
@@ -497,6 +498,7 @@ export interface BotAdminServerRow {
   collegiateExpansion: boolean;
   syndicateExpansion: boolean;
   watchlistExpansion: boolean;
+  broadcastAnnouncementsEnabled: boolean;
 }
 
 export interface BotAdminServersResponse {

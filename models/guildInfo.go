@@ -47,6 +47,9 @@ type Guild struct {
 	WatchlistRewardVote float64 `gorm:"default:2"`
 	WatchlistRewardRate float64 `gorm:"default:10"`
 	WatchlistShareToken *string `gorm:"uniqueIndex;size:64"`
+
+	// Cross-server bot announcement opt-in/opt-out
+	BroadcastAnnouncementsEnabled bool `gorm:"default:true"`
 }
 
 func (g *Guild) normalizeRestrictedDrawJSONFields() {

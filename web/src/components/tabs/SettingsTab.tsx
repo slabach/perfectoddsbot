@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, Pencil, Plus, Save, Search, ShieldAlert, Trash2, Trophy, X } from 'lucide-react';
+import { Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { GuildSettingsPayload, TeamOption, WatchlistList } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
@@ -200,6 +200,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         cardDrawingEnabled,
         premiumEnabled,
         subscribedTeam,
+        broadcastAnnouncementsEnabled,
       } = data.settings;
 
       const payload: Record<string, unknown> = {
@@ -213,6 +214,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         pointsPerMessage,
         startingPoints,
         cardDrawingEnabled,
+        broadcastAnnouncementsEnabled,
       };
       if (premiumEnabled || subscribedTeam === '') {
         payload.subscribedTeam = subscribedTeam;
@@ -979,6 +981,42 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
               </div>
             </div>
           )}
+        </div>
+
+        {/* Bot Announcements & Broadcast Opt-In / Opt-Out Card */}
+        <div className="pf-card p-5 lg:col-span-2 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="pf-micro text-primary-400 inline-flex items-center gap-1.5">
+                <Megaphone className="w-3 h-3" /> Bot Announcements
+              </div>
+              <h3 className="pf-display text-base font-bold mt-0.5">Cross-Server Broadcasts</h3>
+            </div>
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase px-2.5 py-1 rounded ${
+                s.broadcastAnnouncementsEnabled
+                  ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
+                  : 'bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)]'
+              }`}
+            >
+              {s.broadcastAnnouncementsEnabled ? 'Opted In' : 'Opted Out'}
+            </span>
+          </div>
+
+          <label className="flex items-start justify-between gap-4 text-sm cursor-pointer">
+            <div className="space-y-1">
+              <div className="font-medium leading-tight">Receive PerfectOddsBot Announcement Broadcasts</div>
+              <div className="text-xs text-[var(--pf-muted)] leading-relaxed">
+                Occasional bot-wide announcements sent by the PerfectOddsBot developer (major feature releases, portal updates, or important service notices). Uncheck and click <strong>Save Server Settings</strong> to opt this server out of all announcement broadcasts.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              className="mt-1 shrink-0"
+              checked={s.broadcastAnnouncementsEnabled}
+              onChange={(e) => updateField('broadcastAnnouncementsEnabled', e.target.checked)}
+            />
+          </label>
         </div>
       </form>
 

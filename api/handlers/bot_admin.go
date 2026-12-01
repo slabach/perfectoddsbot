@@ -105,29 +105,33 @@ func (h *Handler) fetchLiveBotGuilds(forceRefresh bool) ([]botLiveGuild, bool) {
 		return nil, false
 	}
 
-	// Prefer live gateway state when populated (maintained automatically by IntentsGuilds).
+	// Build a snapshot of connected (non-unavailable) gateway state guilds when populated.
+	stateGuildMap := make(map[string]botLiveGuild)
+	var stateGuilds []botLiveGuild
 	if h.Session.State != nil {
 		h.Session.State.RLock()
-		if len(h.Session.State.Guilds) > 0 {
-			out := make([]botLiveGuild, 0, len(h.Session.State.Guilds))
-			for _, g := range h.Session.State.Guilds {
-				if g == nil || g.ID == "" {
-					continue
-				}
-				chs := make([]*discordgo.Channel, len(g.Channels))
-				copy(chs, g.Channels)
-				out = append(out, botLiveGuild{
-					ID:              g.ID,
-					Name:            g.Name,
-					IconURL:         guildIconURL(g.ID, g.Icon),
-					SystemChannelID: g.SystemChannelID,
-					Channels:        chs,
-				})
+		for _, g := range h.Session.State.Guilds {
+			if g == nil || g.ID == "" || g.Unavailable {
+				continue
 			}
-			h.Session.State.RUnlock()
-			return out, true
+			chs := make([]*discordgo.Channel, len(g.Channels))
+			copy(chs, g.Channels)
+			lg := botLiveGuild{
+				ID:              g.ID,
+				Name:            g.Name,
+				IconURL:         guildIconURL(g.ID, g.Icon),
+				SystemChannelID: g.SystemChannelID,
+				Channels:        chs,
+			}
+			stateGuilds = append(stateGuilds, lg)
+			stateGuildMap[g.ID] = lg
 		}
 		h.Session.State.RUnlock()
+	}
+
+	// Prefer live gateway state for fast reads when not forcing a REST reconciliation.
+	if !forceRefresh && len(stateGuilds) > 0 {
+		return stateGuilds, true
 	}
 
 	state := h.ensureBotAdminState()
@@ -147,7 +151,10 @@ func (h *Handler) fetchLiveBotGuilds(forceRefresh bool) ([]botLiveGuild, bool) {
 	for page := 0; page < 20; page++ {
 		batch, err := h.Session.UserGuilds(200, "", afterID, false)
 		if err != nil {
-			// Fall back to stale cache if available
+			// Fall back to live state guilds or stale cache if REST fails
+			if len(stateGuilds) > 0 {
+				return stateGuilds, true
+			}
 			state.guildCacheMu.RLock()
 			if len(state.cachedLiveGuilds) > 0 {
 				copied := make([]botLiveGuild, len(state.cachedLiveGuilds))
@@ -165,11 +172,23 @@ func (h *Handler) fetchLiveBotGuilds(forceRefresh bool) ([]botLiveGuild, bool) {
 			if g == nil || g.ID == "" {
 				continue
 			}
-			all = append(all, botLiveGuild{
+			lg := botLiveGuild{
 				ID:      g.ID,
 				Name:    g.Name,
 				IconURL: guildIconURL(g.ID, g.Icon),
-			})
+			}
+			// Enrich with gateway state channels/SystemChannelID when available.
+			if sg, ok := stateGuildMap[g.ID]; ok {
+				lg.SystemChannelID = sg.SystemChannelID
+				lg.Channels = sg.Channels
+				if lg.Name == "" {
+					lg.Name = sg.Name
+				}
+				if lg.IconURL == "" {
+					lg.IconURL = sg.IconURL
+				}
+			}
+			all = append(all, lg)
 			afterID = g.ID
 		}
 		if len(batch) < 200 {
@@ -587,10 +606,11 @@ type botAdminServerRowDTO struct {
 	TotalCardDraws      int    `json:"totalCardDraws"`
 	SubscribedTeam      string `json:"subscribedTeam"`
 	PremiumEnabled      bool   `json:"premiumEnabled"`
-	TarotExpansion      bool   `json:"tarotExpansion"`
-	CollegiateExpansion bool   `json:"collegiateExpansion"`
-	SyndicateExpansion  bool   `json:"syndicateExpansion"`
-	WatchlistExpansion  bool   `json:"watchlistExpansion"`
+	TarotExpansion                bool   `json:"tarotExpansion"`
+	CollegiateExpansion           bool   `json:"collegiateExpansion"`
+	SyndicateExpansion            bool   `json:"syndicateExpansion"`
+	WatchlistExpansion            bool   `json:"watchlistExpansion"`
+	BroadcastAnnouncementsEnabled bool   `json:"broadcastAnnouncementsEnabled"`
 }
 
 func (h *Handler) fetchOwnerGuildSet(r *http.Request) map[string]bool {
@@ -684,10 +704,11 @@ func (h *Handler) HandleBotAdminServers(w http.ResponseWriter, r *http.Request) 
 			UserCount:           userCounts[guildID],
 			TotalBets:           betCounts[guildID],
 			PremiumEnabled:      false,
-			TarotExpansion:      true,
-			CollegiateExpansion: true,
-			SyndicateExpansion:  true,
-			WatchlistExpansion:  true,
+			TarotExpansion:                true,
+			CollegiateExpansion:           true,
+			SyndicateExpansion:            true,
+			WatchlistExpansion:            true,
+			BroadcastAnnouncementsEnabled: true,
 		}
 		if _, ok := activeGuilds[guildID]; ok {
 			row.IsActive = true
@@ -699,6 +720,7 @@ func (h *Handler) HandleBotAdminServers(w http.ResponseWriter, r *http.Request) 
 			row.CollegiateExpansion = dbg.CollegiateExpansion
 			row.SyndicateExpansion = dbg.SyndicateExpansion
 			row.WatchlistExpansion = dbg.WatchlistExpansion
+			row.BroadcastAnnouncementsEnabled = dbg.BroadcastAnnouncementsEnabled
 			if dbg.SubscribedTeam != nil {
 				row.SubscribedTeam = strings.TrimSpace(*dbg.SubscribedTeam)
 			}
@@ -815,9 +837,10 @@ func (h *Handler) HandleBotAdminUpdateEntitlements(w http.ResponseWriter, r *htt
 			SyndicateExpansion:      true,
 			WatchlistExpansion:      true,
 			WatchlistRegion:         "US",
-			WatchlistRewardAdd:      5,
-			WatchlistRewardVote:     2,
-			WatchlistRewardRate:     10,
+			WatchlistRewardAdd:            5,
+			WatchlistRewardVote:           2,
+			WatchlistRewardRate:           10,
+			BroadcastAnnouncementsEnabled: true,
 		}
 		if createErr := h.DB.Create(&guild).Error; createErr != nil {
 			writeError(w, http.StatusInternalServerError, "Failed creating server record")
@@ -933,6 +956,11 @@ func (h *Handler) resolveBroadcastTarget(lg botLiveGuild, dbg *models.Guild, own
 		ChannelSource: "none",
 	}
 
+	if dbg != nil && !dbg.BroadcastAnnouncementsEnabled {
+		dto.SkipReason = "Server opted out of bot announcements"
+		return dto
+	}
+
 	if h.Session == nil {
 		dto.SkipReason = "Discord session unavailable"
 		return dto
@@ -983,7 +1011,19 @@ func (h *Handler) resolveBroadcastTarget(lg botLiveGuild, dbg *models.Guild, own
 
 func (h *Handler) HandleBotAdminBroadcastTargets(w http.ResponseWriter, r *http.Request) {
 	forceRefresh := r.URL.Query().Get("refresh") == "1"
-	liveGuilds, _ := h.fetchLiveBotGuilds(forceRefresh)
+	liveGuilds, hasLiveDiscord := h.fetchLiveBotGuilds(forceRefresh)
+	if !hasLiveDiscord {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"targets": []broadcastTargetDTO{},
+			"summary": map[string]interface{}{
+				"total":    0,
+				"ready":    0,
+				"skipped":  0,
+				"bySource": map[string]int{"bet": 0, "watchlist": 0, "system": 0},
+			},
+		})
+		return
+	}
 	ownerGuilds := h.fetchOwnerGuildSet(r)
 
 	dbGuildMap := make(map[string]models.Guild)

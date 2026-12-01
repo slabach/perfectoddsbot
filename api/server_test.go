@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/bwmarrin/discordgo"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -1315,5 +1316,93 @@ func TestHandleBotAdminBroadcastValidation(t *testing.T) {
 				t.Fatalf("%s: got %d want %d body=%s", tc.name, rec.Code, tc.wantCode, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestBroadcastOptOutEnforcement(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	dg := &discordgo.Session{
+		State: discordgo.NewState(),
+	}
+	dg.State.Guilds = []*discordgo.Guild{
+		{
+			ID:   "g-opted-out",
+			Name: "Quiet Server",
+			Channels: []*discordgo.Channel{
+				{ID: "ch-1", GuildID: "g-opted-out", Name: "betting", Type: discordgo.ChannelTypeGuildText},
+			},
+		},
+		{
+			ID:   "g-opted-in",
+			Name: "Active Server",
+			Channels: []*discordgo.Channel{
+				{ID: "ch-2", GuildID: "g-opted-in", Name: "betting", Type: discordgo.ChannelTypeGuildText},
+			},
+		},
+		{
+			ID:          "g-unavailable",
+			Name:        "Unavailable Server",
+			Unavailable: true,
+			Channels: []*discordgo.Channel{
+				{ID: "ch-3", GuildID: "g-unavailable", Name: "betting", Type: discordgo.ChannelTypeGuildText},
+			},
+		},
+	}
+
+	h := handlers.New(dg, gdb, nil, "https://bot.perfectfall.com")
+
+	mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE guild_id IN").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "guild_id", "guild_name", "bet_channel_id", "broadcast_announcements_enabled",
+		}).
+			AddRow(1, "g-opted-out", "Quiet Server", "ch-1", false).
+			AddRow(2, "g-opted-in", "Active Server", "ch-2", true))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/bot-admin/broadcast/targets", nil)
+	req = auth.WithSession(req, &auth.SessionData{UserID: "owner-1", DisplayName: "Byron"})
+	rec := httptest.NewRecorder()
+	h.HandleBotAdminBroadcastTargets(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var payload struct {
+		Targets []struct {
+			GuildID    string `json:"guildId"`
+			Status     string `json:"status"`
+			SkipReason string `json:"skipReason"`
+		} `json:"targets"`
+		Summary struct {
+			Ready   int `json:"ready"`
+			Skipped int `json:"skipped"`
+		} `json:"summary"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode targets: %v", err)
+	}
+	if payload.Summary.Ready != 1 || payload.Summary.Skipped != 1 {
+		t.Fatalf("expected 1 ready and 1 skipped, got %+v", payload.Summary)
+	}
+
+	var foundOptedOut bool
+	for _, tgt := range payload.Targets {
+		if tgt.GuildID == "g-opted-out" {
+			foundOptedOut = true
+			if tgt.Status != "skipped" || !strings.Contains(strings.ToLower(tgt.SkipReason), "opted out") {
+				t.Fatalf("expected opted-out server to be skipped with opt-out reason, got %+v", tgt)
+			}
+		}
+		if tgt.GuildID == "g-opted-in" && tgt.Status != "ready" {
+			t.Fatalf("expected opted-in server to be ready, got %+v", tgt)
+		}
+	}
+	if !foundOptedOut {
+		t.Fatalf("expected g-opted-out in targets response")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
 	}
 }

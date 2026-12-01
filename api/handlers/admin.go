@@ -133,9 +133,10 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"cardDrawingEnabled":  g.CardDrawingEnabled,
 			"premiumEnabled":      g.PremiumEnabled,
 			"subscribedTeam":      subscribedTeam,
-			"tarotExpansion":      g.TarotExpansion,
-			"collegiateExpansion": g.CollegiateExpansion,
-			"syndicateExpansion":  g.SyndicateExpansion,
+			"tarotExpansion":                g.TarotExpansion,
+			"collegiateExpansion":           g.CollegiateExpansion,
+			"syndicateExpansion":            g.SyndicateExpansion,
+			"broadcastAnnouncementsEnabled": g.BroadcastAnnouncementsEnabled,
 		},
 		"channels": h.fetchGuildTextChannels(g.GuildID),
 	})
@@ -155,8 +156,9 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		BetChannelID        *string  `json:"betChannelId"`
 		PointsPerMessage    *float64 `json:"pointsPerMessage"`
 		StartingPoints      *float64 `json:"startingPoints"`
-		CardDrawingEnabled  *bool    `json:"cardDrawingEnabled"`
-		SubscribedTeam      *string  `json:"subscribedTeam"`
+		CardDrawingEnabled            *bool    `json:"cardDrawingEnabled"`
+		SubscribedTeam                *string  `json:"subscribedTeam"`
+		BroadcastAnnouncementsEnabled *bool    `json:"broadcastAnnouncementsEnabled"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -209,6 +211,9 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.CardDrawingEnabled != nil {
 		g.CardDrawingEnabled = *body.CardDrawingEnabled
+	}
+	if body.BroadcastAnnouncementsEnabled != nil {
+		g.BroadcastAnnouncementsEnabled = *body.BroadcastAnnouncementsEnabled
 	}
 	if body.SubscribedTeam != nil {
 		trimmed := strings.TrimSpace(*body.SubscribedTeam)
