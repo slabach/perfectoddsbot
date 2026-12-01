@@ -384,10 +384,15 @@ export interface CardInventoryItem {
 }
 
 export interface CardHistoryItem {
-  ID: number;
-  CardName: string;
-  PlayedByUserID: string;
-  TargetUserID: string;
-  PointsDelta: number;
-  CreatedAt: string;
+  id: number;
+  cardName: string;
+  playedByUserId: string;
+  playedByUsername: string;
+  pointsBefore: number;
+  pointsAfter: number;
+  pointsDelta: number;
+  handCardsGained?: string[];
+  handCardsLost?: string[];
+  betsResolved?: number[];
+  createdAt: string;
 }

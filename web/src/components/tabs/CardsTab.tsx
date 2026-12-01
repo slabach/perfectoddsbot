@@ -7,6 +7,24 @@ interface Props {
   guildId: string;
 }
 
+function renderInlineMarkdown(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-[var(--pf-text)]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function formatPts(val: number): string {
+  return Number.isInteger(val) ? val.toLocaleString() : val.toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
 export const CardsTab: React.FC<Props> = ({ guildId }) => {
   const [inventory, setInventory] = useState<CardInventoryItem[]>([]);
   const [history, setHistory] = useState<CardHistoryItem[]>([]);
@@ -79,8 +97,8 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
                     {c.rarity || 'Card'}
                   </span>
                 </div>
-                <p className="text-xs text-[var(--pf-muted)] leading-relaxed">{c.description}</p>
-                {c.expansion && <div className="text-[11px] text-primary-400">Expansion: {c.expansion}</div>}
+                <p className="text-xs text-[var(--pf-muted)] leading-relaxed">{renderInlineMarkdown(c.description || '')}</p>
+                {c.expansion && <div className="text-[11px] text-primary-500 dark:text-primary-400">Expansion: {c.expansion}</div>}
               </div>
             ))}
           </div>
@@ -90,20 +108,57 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
       <div>
         <div className="pf-micro text-[var(--pf-muted)] mb-2">Recent Affecting Card Activity</div>
         {history.length === 0 ? (
-          <div className="pf-card p-6 text-center text-xs text-[var(--pf-muted)]">No recent card plays recorded.</div>
+          <div className="pf-card p-6 text-center text-xs text-[var(--pf-muted)]">
+            No one else&apos;s cards have affected you recently.
+          </div>
         ) : (
           <div className="pf-card divide-y divide-[var(--pf-border)]">
             {history.map((h) => (
-              <div key={h.ID} className="px-3.5 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
-                <div>
-                  <span className="font-semibold text-primary-400">{h.CardName}</span>
-                  {h.PointsDelta !== 0 && (
-                    <span className={`ml-2 font-mono ${h.PointsDelta > 0 ? 'text-green-400' : 'text-red-400'}`}>
-                      {h.PointsDelta > 0 ? `+${h.PointsDelta}` : h.PointsDelta} pts
+              <div
+                key={h.id}
+                className="px-3.5 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs"
+              >
+                <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>
+                    <strong className="font-semibold text-[var(--pf-text)]">{h.playedByUsername}</strong>{' '}
+                    <span className="text-[var(--pf-muted)]">played</span>{' '}
+                    <span className="font-semibold text-primary-600 dark:text-primary-400">{h.cardName}</span>
+                  </span>
+                  {h.pointsDelta !== 0 && (
+                    <span
+                      className={`font-mono font-semibold ${
+                        h.pointsDelta > 0
+                          ? 'text-green-700 dark:text-green-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {h.pointsDelta > 0 ? `+${formatPts(h.pointsDelta)}` : formatPts(h.pointsDelta)} pts
+                    </span>
+                  )}
+                  {h.pointsDelta !== 0 && (h.pointsBefore !== 0 || h.pointsAfter !== 0) && (
+                    <span className="font-mono text-[11px] text-[var(--pf-muted)]">
+                      ({formatPts(h.pointsBefore)} &rarr; {formatPts(h.pointsAfter)})
+                    </span>
+                  )}
+                  {h.handCardsGained && h.handCardsGained.length > 0 && (
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-medium">
+                      Gained: {h.handCardsGained.join(', ')}
+                    </span>
+                  )}
+                  {h.handCardsLost && h.handCardsLost.length > 0 && (
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-red-100/80 dark:bg-pf-loss/15 text-red-800 dark:text-red-400 font-medium">
+                      Lost: {h.handCardsLost.join(', ')}
+                    </span>
+                  )}
+                  {h.betsResolved && h.betsResolved.length > 0 && (
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-primary-500/15 text-primary-600 dark:text-primary-400 font-medium">
+                      Bets resolved
                     </span>
                   )}
                 </div>
-                <span className="text-[11px] sm:text-xs text-[var(--pf-muted)] font-mono">{new Date(h.CreatedAt).toLocaleString()}</span>
+                <span className="text-[11px] sm:text-xs text-[var(--pf-muted)] font-mono shrink-0">
+                  {new Date(h.createdAt).toLocaleString()}
+                </span>
               </div>
             ))}
           </div>

@@ -878,3 +878,75 @@ func TestHandleGetCommunityReviews_UnifiedPoolAndAnonymization(t *testing.T) {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 }
+
+func TestHandleGuildCards_FiltersToAffectingOthersAndResolvesPlayer(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+
+	// Current user lookup (no inventory)
+	mock.ExpectQuery("SELECT \\* FROM `users` WHERE .*guild_id = \\? AND discord_id = \\?").
+		WithArgs("g1", "u1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "discord_id", "username"}).
+			AddRow(1, "g1", "u1", "Byron"))
+	mock.ExpectQuery("SELECT \\* FROM `user_inventories` WHERE").
+		WithArgs(1, "g1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "guild_id", "card_id", "card_code"}))
+
+	// History query MUST filter by target_user_id = u1 AND played_by_user_id <> u1
+	playedAt := time.Date(2026, time.November, 29, 15, 36, 35, 0, time.UTC)
+	mock.ExpectQuery("SELECT \\* FROM `card_play_histories` WHERE .*guild_id = \\? AND target_user_id = \\? AND played_by_user_id <> \\?").
+		WithArgs("g1", "u1", "u1", 40).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "created_at", "guild_id", "target_user_id", "played_by_user_id",
+			"card_name", "points_before", "points_after", "points_delta",
+			"hand_cards_gained", "hand_cards_lost", "bets_resolved",
+		}).AddRow(10, playedAt, "g1", "u1", "u2", "Robin Hood", 1000.0, 800.0, -200.0, "null", `["The Fool"]`, "null"))
+
+	// Batch username lookup for played_by_user_id
+	mock.ExpectQuery("SELECT .*discord_id.*username.* FROM `users` WHERE").
+		WithArgs("g1", "u2").
+		WillReturnRows(sqlmock.NewRows([]string{"discord_id", "username"}).AddRow("u2", "Kaleb"))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/guilds/g1/cards", nil)
+	req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+		Session: &auth.SessionData{UserID: "u1", DisplayName: "Byron"},
+		Guild:   &models.Guild{GuildID: "g1", GuildName: "Test Server", CardDrawingEnabled: true, CardDrawCost: 10, Pool: 500},
+		Mutual:  auth.MutualGuild{ID: "g1", Name: "Test Server"},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleGuildCards(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var payload struct {
+		History []struct {
+			ID               uint     `json:"id"`
+			CardName         string   `json:"cardName"`
+			PlayedByUsername string   `json:"playedByUsername"`
+			PointsBefore     float64  `json:"pointsBefore"`
+			PointsAfter      float64  `json:"pointsAfter"`
+			PointsDelta      float64  `json:"pointsDelta"`
+			HandCardsLost    []string `json:"handCardsLost"`
+		} `json:"history"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode cards payload: %v", err)
+	}
+	if len(payload.History) != 1 {
+		t.Fatalf("expected 1 history item, got %d", len(payload.History))
+	}
+	got := payload.History[0]
+	if got.PlayedByUsername != "Kaleb" || got.CardName != "Robin Hood" || got.PointsDelta != -200 || got.PointsBefore != 1000 || got.PointsAfter != 800 {
+		t.Fatalf("unexpected history item: %+v", got)
+	}
+	if len(got.HandCardsLost) != 1 || got.HandCardsLost[0] != "The Fool" {
+		t.Fatalf("unexpected handCardsLost: %+v", got.HandCardsLost)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}

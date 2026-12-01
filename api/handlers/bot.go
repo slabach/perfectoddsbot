@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -780,11 +781,91 @@ func (h *Handler) HandleGuildCards(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var history []models.CardPlayHistory
-	h.DB.Where("guild_id = ?", guildID).Order("created_at DESC").Limit(40).Find(&history)
+	h.DB.Where("guild_id = ? AND target_user_id = ? AND played_by_user_id <> ?",
+		guildID, gCtx.Session.UserID, gCtx.Session.UserID).
+		Order("created_at DESC").Limit(40).Find(&history)
+
+	playerNameMap := make(map[string]string)
+	if len(history) > 0 {
+		playerIDSet := make(map[string]struct{}, len(history))
+		playerIDs := make([]string, 0, len(history))
+		for _, row := range history {
+			uid := strings.TrimSpace(row.PlayedByUserID)
+			if uid == "" {
+				continue
+			}
+			if _, seen := playerIDSet[uid]; !seen {
+				playerIDSet[uid] = struct{}{}
+				playerIDs = append(playerIDs, uid)
+			}
+		}
+		if len(playerIDs) > 0 {
+			var players []models.User
+			h.DB.Select("discord_id, username").
+				Where("guild_id = ? AND discord_id IN ?", guildID, playerIDs).
+				Find(&players)
+			for _, u := range players {
+				if u.Username != nil && strings.TrimSpace(*u.Username) != "" {
+					playerNameMap[u.DiscordID] = strings.TrimSpace(*u.Username)
+				}
+			}
+		}
+	}
+
+	type cardHistoryDTO struct {
+		ID               uint      `json:"id"`
+		CardName         string    `json:"cardName"`
+		PlayedByUserID   string    `json:"playedByUserId"`
+		PlayedByUsername string    `json:"playedByUsername"`
+		PointsBefore     float64   `json:"pointsBefore"`
+		PointsAfter      float64   `json:"pointsAfter"`
+		PointsDelta      float64   `json:"pointsDelta"`
+		HandCardsGained  []string  `json:"handCardsGained,omitempty"`
+		HandCardsLost    []string  `json:"handCardsLost,omitempty"`
+		BetsResolved     []uint    `json:"betsResolved,omitempty"`
+		CreatedAt        time.Time `json:"createdAt"`
+	}
+
+	historyOut := make([]cardHistoryDTO, 0, len(history))
+	for _, row := range history {
+		playedByName := playerNameMap[row.PlayedByUserID]
+		if playedByName == "" && strings.TrimSpace(row.PlayedByUserID) != "" && h.Session != nil {
+			playedByName = common.GetUsernameWithDB(h.DB, h.Session, guildID, row.PlayedByUserID)
+		}
+		if playedByName == "" {
+			playedByName = "Another member"
+		}
+
+		var gained, lost []string
+		var resolved []uint
+		if s := strings.TrimSpace(row.HandCardsGained); s != "" && s != "null" {
+			_ = json.Unmarshal([]byte(s), &gained)
+		}
+		if s := strings.TrimSpace(row.HandCardsLost); s != "" && s != "null" {
+			_ = json.Unmarshal([]byte(s), &lost)
+		}
+		if s := strings.TrimSpace(row.BetsResolved); s != "" && s != "null" {
+			_ = json.Unmarshal([]byte(s), &resolved)
+		}
+
+		historyOut = append(historyOut, cardHistoryDTO{
+			ID:               row.ID,
+			CardName:         row.CardName,
+			PlayedByUserID:   row.PlayedByUserID,
+			PlayedByUsername: playedByName,
+			PointsBefore:     math.Round(row.PointsBefore*10) / 10,
+			PointsAfter:      math.Round(row.PointsAfter*10) / 10,
+			PointsDelta:      math.Round(row.PointsDelta*10) / 10,
+			HandCardsGained:  gained,
+			HandCardsLost:    lost,
+			BetsResolved:     resolved,
+			CreatedAt:        row.CreatedAt,
+		})
+	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"inventory": inventoryOut,
-		"history":   history,
+		"history":   historyOut,
 		"config": map[string]interface{}{
 			"cardDrawingEnabled":  gCtx.Guild.CardDrawingEnabled,
 			"cardDrawCost":        gCtx.Guild.CardDrawCost,
