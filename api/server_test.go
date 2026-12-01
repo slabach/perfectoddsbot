@@ -433,6 +433,7 @@ func TestHandlePlaceWebBetWager_LocksSnapshotsAndCutoffs(t *testing.T) {
 	})
 }
 
+
 func TestHandleResolveWebBet_BlocksSportsAndRatingOU(t *testing.T) {
 	cases := []struct {
 		name            string
@@ -704,6 +705,7 @@ func TestHandleDangerWipeServer(t *testing.T) {
 		}
 	})
 }
+
 
 func TestHandleGuildOverview_EnrichedPayload(t *testing.T) {
 	db, mock, cleanup := openAPITestMockDB(t)
@@ -1265,6 +1267,7 @@ func TestHandleBotAdminUpdateEntitlements(t *testing.T) {
 	})
 }
 
+
 func TestHandleBotAdminBroadcastValidation(t *testing.T) {
 	h := handlers.New(nil, nil, nil, "https://bot.perfectfall.com")
 
@@ -1482,6 +1485,7 @@ func TestHandleSubmitContact_ValidationHoneypotAndRateLimit(t *testing.T) {
 		}
 	})
 }
+
 
 func TestBotAdminContactInbox_AuthUpdateReplyAndDelete(t *testing.T) {
 	t.Run("inbox endpoints reject unauthenticated and non-owner requests", func(t *testing.T) {
