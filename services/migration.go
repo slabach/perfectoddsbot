@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"perfectOddsBot/models"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -369,6 +371,101 @@ func FixParlayResolutionMigration(s *discordgo.Session, db *gorm.DB) error {
 }
 */
 // #endregion
+
+func isMigrationDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var mysqlErr *mysqldriver.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
+}
+
+// RunDuplicateGuildCleanupMigration removes duplicate rows from guilds (keeping the active
+// lowest-id row per guild_id) before AutoMigrate adds the UNIQUE index on guilds.guild_id.
+// It aborts loudly without deleting anything if any duplicate row slated for deletion has
+// non-zero pool/draws or active premium/subscription/share state.
+func RunDuplicateGuildCleanupMigration(db *gorm.DB) error {
+	const migrationName = "deduplicate_guilds"
+
+	var existing models.Migration
+	err := db.Where("name = ?", migrationName).First(&existing).Error
+	if err == nil && existing.ID != 0 {
+		log.Println("Duplicate guild cleanup migration already executed. Skipping.")
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("checking %s migration status: %w", migrationName, err)
+	}
+
+	if !db.Migrator().HasTable(&models.Guild{}) {
+		log.Println("Guilds table does not exist yet; skipping duplicate guild cleanup.")
+		if recErr := db.Create(&models.Migration{Name: migrationName, ExecutedAt: time.Now()}).Error; recErr != nil && !isMigrationDuplicateKeyError(recErr) {
+			return fmt.Errorf("error recording %s migration: %w", migrationName, recErr)
+		}
+		return nil
+	}
+
+	var deletedCount int64
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var nonZeroCount int64
+		if err := tx.Raw(`
+			SELECT COUNT(DISTINCT g1.id)
+			FROM guilds g1
+			INNER JOIN guilds g2
+			  ON g1.guild_id = g2.guild_id
+			 AND (
+				 (g1.deleted_at IS NOT NULL AND g2.deleted_at IS NULL)
+				 OR (
+					 ((g1.deleted_at IS NULL) = (g2.deleted_at IS NULL))
+					 AND g1.id > g2.id
+				 )
+			 )
+			WHERE COALESCE(g1.pool, 0) <> 0
+			   OR COALESCE(g1.total_card_draws, 0) <> 0
+			   OR COALESCE(g1.premium_enabled, 0) = 1
+			   OR (g1.subscribed_team IS NOT NULL AND g1.subscribed_team <> '')
+			   OR (g1.watchlist_share_token IS NOT NULL AND g1.watchlist_share_token <> '')
+		`).Scan(&nonZeroCount).Error; err != nil {
+			return fmt.Errorf("checking duplicate guilds for non-zero state: %w", err)
+		}
+
+		if nonZeroCount > 0 {
+			return fmt.Errorf("aborting %s: found %d duplicate guild row(s) with non-zero pool, card draws, premium, subscribed team, or share token", migrationName, nonZeroCount)
+		}
+
+		res := tx.Exec(`
+			DELETE g1
+			FROM guilds g1
+			INNER JOIN guilds g2
+			  ON g1.guild_id = g2.guild_id
+			 AND (
+				 (g1.deleted_at IS NOT NULL AND g2.deleted_at IS NULL)
+				 OR (
+					 ((g1.deleted_at IS NULL) = (g2.deleted_at IS NULL))
+					 AND g1.id > g2.id
+				 )
+			 )
+		`)
+		if res.Error != nil {
+			return fmt.Errorf("deleting duplicate guilds: %w", res.Error)
+		}
+		deletedCount = res.RowsAffected
+
+		if err := tx.Create(&models.Migration{Name: migrationName, ExecutedAt: time.Now()}).Error; err != nil && !isMigrationDuplicateKeyError(err) {
+			return fmt.Errorf("error recording %s migration: %w", migrationName, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	log.Printf("Duplicate guild cleanup migration completed. Duplicate rows removed: %d", deletedCount)
+	return nil
+}
 
 func RunUserInventoryTimesAppliedBackfill(db *gorm.DB) error {
 	const migrationName = "user_inventory_times_applied_backfill"

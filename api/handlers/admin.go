@@ -377,3 +377,124 @@ func (h *Handler) HandleDangerWipeWatchlist(w http.ResponseWriter, r *http.Reque
 
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
+
+// HandleDangerWipeServer permanently deletes all guild-scoped server data across Watchlist,
+// Betting/Parlays, Cards, Users, and Logs, and resets guild runtime state/channels while
+// preserving paid entitlement flags (premium_enabled & card expansion entitlements) and
+// users' cross-server personal watchlists.
+func (h *Handler) HandleDangerWipeServer(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	var body struct {
+		ConfirmName string `json:"confirmName"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(body.ConfirmName), strings.TrimSpace(gCtx.Mutual.Name)) {
+		writeError(w, http.StatusBadRequest, "Confirmation server name does not match")
+		return
+	}
+
+	guildID := gCtx.Guild.GuildID
+	if err := h.DB.Transaction(func(tx *gorm.DB) error {
+		// 1. Watchlist / Movie Club child tables -> parents (personal lists preserved)
+		pollIDsSub := tx.Unscoped().Model(&models.WatchlistPoll{}).Select("id").Where("guild_id = ?", guildID)
+		poolIDsSub := tx.Unscoped().Model(&models.WatchlistSpinPool{}).Select("id").Where("guild_id = ?", guildID)
+		itemIDsSub := tx.Unscoped().Model(&models.WatchlistItem{}).Select("id").Where("guild_id = ?", guildID)
+
+		if err := tx.Unscoped().Where("poll_id IN (?)", pollIDsSub).Delete(&models.WatchlistPollVote{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("poll_id IN (?)", pollIDsSub).Delete(&models.WatchlistPollOption{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("pool_id IN (?)", poolIDsSub).Delete(&models.WatchlistSpinWager{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistItemTag{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistRating{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistPoll{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistSpinPool{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistItem{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistTag{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ? AND is_personal = ?", guildID, false).Delete(&models.WatchlistList{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistActivity{}).Error; err != nil {
+			return err
+		}
+
+		// 2. Betting & Parlay child tables -> parents
+		parlayIDsSub := tx.Unscoped().Model(&models.Parlay{}).Select("id").Where("guild_id = ?", guildID)
+		betIDsSub := tx.Unscoped().Model(&models.Bet{}).Select("id").Where("guild_id = ?", guildID)
+		userIDsSub := tx.Unscoped().Model(&models.User{}).Select("id").Where("guild_id = ?", guildID)
+
+		if err := tx.Unscoped().Where("parlay_id IN (?) OR bet_id IN (?)", parlayIDsSub, betIDsSub).Delete(&models.ParlayEntry{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.Parlay{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("bet_id IN (?) OR user_id IN (?)", betIDsSub, userIDsSub).Delete(&models.BetEntry{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("bet_id IN (?)", betIDsSub).Delete(&models.BetMessage{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.Bet{}).Error; err != nil {
+			return err
+		}
+
+		// 3. Cards, Users & Error Logs (Unscoped delete on users avoids user_guild_idx unique collision)
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.UserInventory{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.CardPlayHistory{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.User{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.ErrorLog{}).Error; err != nil {
+			return err
+		}
+
+		// 4. Reset guild runtime state, pool, channels, and share token while preserving paid entitlements
+		return tx.Model(&models.Guild{}).Where("guild_id = ?", guildID).Updates(map[string]interface{}{
+			"bet_channel_id":            "",
+			"watchlist_channel_id":      "",
+			"subscribed_team":           nil,
+			"pool":                      0,
+			"total_card_draws":          0,
+			"last_epic_draw_at":         0,
+			"last_mythic_draw_at":       0,
+			"pool_drain_until":          nil,
+			"emperor_active_until":      nil,
+			"emperor_holder_discord_id": nil,
+			"bagman_active_until":       nil,
+			"bagman_holder_discord_id":  nil,
+			"restricted_draw_enabled":   false,
+			"restricted_draw_user_ids":  "[]",
+			"restricted_draw_card_ids":  "[]",
+			"watchlist_share_token":     nil,
+		}).Error
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to delete server data")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}

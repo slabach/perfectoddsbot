@@ -66,13 +66,13 @@ func runApp() {
 			return
 		}
 
-		u, err := dburl.Parse(mysqlURL + "?charset=utf8mb4&collation=utf8mb4_0900_ai_ci&parseTime=True&loc=Local")
+		u, err := dburl.Parse(mysqlURL + "?charset=utf8mb4&collation=utf8mb4_0900_ai_ci&parseTime=True&loc=Local&timeout=5s&readTimeout=15s&writeTimeout=15s")
 		if err != nil {
 			fmt.Println(err)
 			return
 		}
 
-		db, err = gorm.Open(mysql.Open(u.DSN), &gorm.Config{})
+		db, err = gorm.Open(mysql.Open(u.DSN), &gorm.Config{TranslateError: true})
 		if err != nil {
 			fmt.Println(err)
 			return
@@ -80,26 +80,36 @@ func runApp() {
 	} else {
 		connString := os.Getenv("MYSQL_URL")
 
-		db, err = gorm.Open(mysql.Open(connString + "?charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=True&loc=Local"))
+		db, err = gorm.Open(mysql.Open(connString+"?charset=utf8mb4&collation=utf8mb4_unicode_ci&parseTime=True&loc=Local&timeout=5s&readTimeout=15s&writeTimeout=15s"), &gorm.Config{TranslateError: true})
 		if err != nil {
 			log.Fatalln(err)
 			return
 		}
 	}
 
+	sqlDB, err := db.DB()
+	if err != nil {
+		log.Fatalln(err)
+	}
+	sqlDB.SetMaxIdleConns(10)
+	sqlDB.SetMaxOpenConns(25)
+	sqlDB.SetConnMaxLifetime(3 * time.Minute)
+	sqlDB.SetConnMaxIdleTime(1 * time.Minute)
+
 	// Close the database connection when the main function finishes
-	defer func(db *gorm.DB) {
-		sqlDB, err := db.DB()
-		if err != nil {
+	defer func(sqlDB *sql.DB) {
+		if err := sqlDB.Close(); err != nil {
 			log.Fatalln(err)
 		}
-		defer func(sqlDB *sql.DB) {
-			err := sqlDB.Close()
-			if err != nil {
-				log.Fatalln(err)
-			}
-		}(sqlDB)
-	}(db)
+	}(sqlDB)
+
+	if err = db.AutoMigrate(&models.Migration{}); err != nil {
+		log.Fatalf("Error migrating migrations table: %v", err)
+	}
+
+	if err = services.RunDuplicateGuildCleanupMigration(db); err != nil {
+		log.Fatalf("Error running duplicate guild cleanup migration: %v", err)
+	}
 
 	err = db.AutoMigrate(
 		&models.Migration{}, &models.Guild{}, &models.User{},
@@ -152,7 +162,7 @@ func runApp() {
 	dg.AddHandler(messageCreate)
 	dg.AddHandler(messageReactionAdd)
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.Ready) {
-		err := s.UpdateGameStatus(0, "Managing Bets!")
+		err := s.UpdateGameStatus(0, "bot.perfectfall.com")
 		if err != nil {
 			return
 		}
@@ -211,7 +221,7 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 		return
 	}
 
-	if m.Author.Bot {
+	if m.Author.Bot || m.GuildID == "" {
 		return
 	}
 
@@ -266,6 +276,10 @@ func interactionCreate(s *discordgo.Session, i *discordgo.InteractionCreate) {
 }
 
 func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
+	if r == nil || r.GuildID == "" {
+		return
+	}
+
 	m, err := s.ChannelMessage(r.ChannelID, r.MessageID)
 	if err != nil {
 		errStr := err.Error()

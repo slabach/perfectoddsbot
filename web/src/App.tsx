@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -38,6 +39,7 @@ import { BettingTab } from './components/tabs/BettingTab';
 import { LeaderboardTab } from './components/tabs/LeaderboardTab';
 import { CardsTab } from './components/tabs/CardsTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
+import { BotInfoTab } from './components/tabs/BotInfoTab';
 
 type TabKey =
   | 'overview'
@@ -48,11 +50,13 @@ type TabKey =
   | 'betting'
   | 'leaderboard'
   | 'cards'
-  | 'settings';
+  | 'settings'
+  | 'bot-info';
 
 type BackendStatus = 'loading' | 'ready' | 'unreachable';
 
 const BOT_INVITE_URL = 'https://discord.com/oauth2/authorize?client_id=1277792972418711632';
+const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
 
 const LANDING_FEATURES = [
   {
@@ -63,7 +67,7 @@ const LANDING_FEATURES = [
   {
     icon: Film,
     title: 'Watchlists & Wheel Spins',
-    description: 'Curate shared movie & show lists, rate picks, and run fair weighted Movie Club spins.',
+    description: 'Curate shared movie & show lists, rate picks, and run randomized Movie Club spins.',
   },
   {
     icon: Sparkles,
@@ -203,6 +207,8 @@ const ConsoleApp: React.FC = () => {
       (tab === 'watchlist' || tab === 'insights' || tab === 'polls')
     ) {
       setTab('overview');
+    } else if (!overview.guild.cardDrawingEnabled && tab === 'cards') {
+      setTab('overview');
     } else if (tab === 'settings' && !effectiveIsAdmin) {
       setTab('overview');
     }
@@ -226,25 +232,31 @@ const ConsoleApp: React.FC = () => {
   const navItems: Array<{
     key: TabKey;
     label: string;
-    group: 'watchlist' | 'bot' | 'admin';
+    group: 'general' | 'games' | 'watchlist' | 'admin' | 'resources';
     icon: React.ReactNode;
     adminOnly?: boolean;
     requiresWatchlist?: boolean;
+    requiresCards?: boolean;
   }> = [
-    { key: 'overview', label: 'Overview', group: 'watchlist', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { key: 'overview', label: 'Overview', group: 'general', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { key: 'activity', label: 'Activity', group: 'general', icon: <Activity className="w-4 h-4" /> },
+    { key: 'betting', label: 'Betting', group: 'games', icon: <Coins className="w-4 h-4" /> },
+    { key: 'leaderboard', label: 'Leaderboards', group: 'games', icon: <Trophy className="w-4 h-4" /> },
+    { key: 'cards', label: 'Cards', group: 'games', icon: <Sparkles className="w-4 h-4" />, requiresCards: true },
     { key: 'watchlist', label: 'Watchlist', group: 'watchlist', icon: <Film className="w-4 h-4" />, requiresWatchlist: true },
     { key: 'insights', label: 'Insights', group: 'watchlist', icon: <BarChart3 className="w-4 h-4" />, requiresWatchlist: true },
     { key: 'polls', label: 'Polls & Spins', group: 'watchlist', icon: <Vote className="w-4 h-4" />, requiresWatchlist: true },
-    { key: 'activity', label: 'Activity', group: 'watchlist', icon: <Activity className="w-4 h-4" /> },
-    { key: 'betting', label: 'Betting', group: 'bot', icon: <Coins className="w-4 h-4" /> },
-    { key: 'leaderboard', label: 'Leaderboards', group: 'bot', icon: <Trophy className="w-4 h-4" /> },
-    { key: 'cards', label: 'Cards', group: 'bot', icon: <Sparkles className="w-4 h-4" /> },
     { key: 'settings', label: 'Settings', group: 'admin', icon: <Settings className="w-4 h-4" />, adminOnly: true },
+    { key: 'bot-info', label: 'Bot Info', group: 'resources', icon: <BookOpen className="w-4 h-4" /> },
   ];
 
   const watchlistOn = overview ? overview.guild.watchlistExpansion : true;
+  const cardsOn = overview ? overview.guild.cardDrawingEnabled !== false : true;
   const visibleNav = navItems.filter(
-    (item) => (!item.adminOnly || effectiveIsAdmin) && (!item.requiresWatchlist || watchlistOn)
+    (item) =>
+      (!item.adminOnly || effectiveIsAdmin) &&
+      (!item.requiresWatchlist || watchlistOn) &&
+      (!item.requiresCards || cardsOn)
   );
   const canLogin = backendStatus === 'ready' && auth?.oauthConfigured !== false;
 
@@ -588,6 +600,70 @@ const ConsoleApp: React.FC = () => {
                   </div>
                 ))}
               </div>
+
+              {/* About PerfectOddsBot & How It Works */}
+              <div className="pf-card p-5 sm:p-8 space-y-6">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="pf-micro text-primary-500 dark:text-primary-400">About PerfectOddsBot</div>
+                  <h2 className="text-lg sm:text-xl font-bold leading-snug">
+                    Betting, card games, and Movie Club &mdash; all in one Discord bot.
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[var(--pf-muted)] leading-relaxed">
+                    PerfectOddsBot is a modular Discord bot paired with this web console designed to drive server engagement. Start with
+                    Twitch-style imaginary-points, betting, and leaderboards, then toggle on the chaotic Collectible Card
+                    Game, automated College Football &amp; Basketball lines, or a full Movie Club with shared watchlists,
+                    trailers, voting polls, and wheel spins whenever your server wants them.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5">
+                    <div className="text-[11px] font-mono font-bold text-primary-500 dark:text-primary-400">01 &bull; INVITE</div>
+                    <div className="text-sm font-semibold">Add to Your Server</div>
+                    <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
+                      Install PerfectOddsBot in seconds and run <code>/config</code> or sign in here with Discord.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5">
+                    <div className="text-[11px] font-mono font-bold text-primary-500 dark:text-primary-400">02 &bull; CUSTOMIZE</div>
+                    <div className="text-sm font-semibold">Pick Your Modules</div>
+                    <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
+                      Tune chat point rewards, enable Card Game decks, or turn on Movie Club watchlists &amp; schedules.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5">
+                    <div className="text-[11px] font-mono font-bold text-primary-500 dark:text-primary-400">03 &bull; PLAY</div>
+                    <div className="text-sm font-semibold">Discord + Web in Sync</div>
+                    <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
+                      Place wagers, draw cards, rate movies, and track leaderboards seamlessly from Discord or the browser.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-[var(--pf-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs text-[var(--pf-muted)]">
+                    100% imaginary points &bull; Free to add &bull; Optional Discord App Store expansions
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <a
+                      href={BOT_DISCOVERY_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 text-xs font-semibold px-3.5 py-2 transition"
+                    >
+                      Discord App Directory <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                    <a
+                      href={BOT_INVITE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add to Discord Server
+                    </a>
+                  </div>
+                </div>
+              </div>
             </div>
           </main>
         ) : !selectedGuildId ? (
@@ -688,13 +764,23 @@ const ConsoleApp: React.FC = () => {
                 </div>
               )}
 
-              {(['watchlist', 'bot', 'admin'] as const).map((grp) => {
+              {(['general', 'games', 'watchlist', 'admin', 'resources'] as const).map((grp) => {
                 const grpItems = visibleNav.filter((n) => n.group === grp);
                 if (grpItems.length === 0) return null;
+                const grpLabel =
+                  grp === 'general'
+                    ? 'General'
+                    : grp === 'games'
+                    ? 'Sports & Games'
+                    : grp === 'watchlist'
+                    ? 'Movie Club'
+                    : grp === 'admin'
+                    ? 'Admin'
+                    : 'Resources';
                 return (
                   <div key={grp} className="space-y-1">
                     <div className="pf-micro text-[var(--pf-muted)] px-2 mb-1.5">
-                      {grp === 'watchlist' ? 'Watchlist' : grp === 'bot' ? 'PerfectOddsBot' : 'Admin'}
+                      {grpLabel}
                     </div>
                     {grpItems.map((item) => (
                       <button
@@ -721,7 +807,8 @@ const ConsoleApp: React.FC = () => {
                   <span className="inline-flex items-center gap-2 min-w-0">
                     <Eye className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">
-                      <strong>Previewing as Member</strong> — admin controls are hidden
+                      <strong>Previewing as Member</strong>
+                      <span className="hidden sm:inline"> — admin controls are hidden</span>
                     </span>
                   </span>
                   <button
@@ -770,7 +857,7 @@ const ConsoleApp: React.FC = () => {
                     <OverviewTab
                       overview={effectiveOverview}
                       onRefresh={() => loadOverview(selectedGuildId)}
-                      onJumpSettings={() => setTab('settings')}
+                      onNavigate={(targetTab) => setTab(targetTab)}
                     />
                   )}
                   {tab === 'watchlist' && effectiveOverview.guild.watchlistExpansion && (
@@ -784,7 +871,12 @@ const ConsoleApp: React.FC = () => {
                   {tab === 'polls' && effectiveOverview.guild.watchlistExpansion && (
                     <PollsTab guildId={selectedGuildId} isAdmin={effectiveIsAdmin} />
                   )}
-                  {tab === 'activity' && <ActivityTab guildId={selectedGuildId} />}
+                  {tab === 'activity' && (
+                    <ActivityTab
+                      guildId={selectedGuildId}
+                      watchlistExpansion={effectiveOverview.guild.watchlistExpansion}
+                    />
+                  )}
                   {tab === 'betting' && (
                     <BettingTab
                       guildId={selectedGuildId}
@@ -794,13 +886,17 @@ const ConsoleApp: React.FC = () => {
                     />
                   )}
                   {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}
-                  {tab === 'cards' && <CardsTab guildId={selectedGuildId} />}
+                  {tab === 'cards' && effectiveOverview.guild.cardDrawingEnabled !== false && (
+                    <CardsTab guildId={selectedGuildId} />
+                  )}
                   {tab === 'settings' && effectiveIsAdmin && (
                     <SettingsTab
                       guildId={selectedGuildId}
+                      guildName={overview.guild.name}
                       onSettingsSaved={() => loadOverview(selectedGuildId)}
                     />
                   )}
+                  {tab === 'bot-info' && <BotInfoTab overview={effectiveOverview} />}
                 </div>
               ) : null}
             </main>

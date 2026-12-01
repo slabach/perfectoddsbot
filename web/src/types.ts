@@ -19,6 +19,55 @@ export interface MutualGuild {
   isAdmin: boolean;
 }
 
+export interface OverviewMe {
+  rank: number;
+  totalMembers: number;
+  points: number;
+  totalBetsWon: number;
+  totalBetsLost: number;
+  handCount: number;
+  openWagersCount: number;
+}
+
+export interface OverviewOpenBet {
+  id: number;
+  description: string;
+  option1: string;
+  option2: string;
+  odds1: number;
+  odds2: number;
+  betsOption1: number;
+  betsOption2: number;
+  closesAt?: string | null;
+  type: 'cfb' | 'cbb' | 'rating-ou' | 'custom';
+  myWagerTotal: number;
+}
+
+export interface OverviewLeader {
+  rank: number;
+  username: string;
+  points: number;
+  totalBetsWon: number;
+  totalBetsLost: number;
+  isCurrentUser: boolean;
+}
+
+export interface OverviewNowWatching {
+  id: number;
+  title: string;
+  releaseYear: number;
+  mediaType: string;
+  posterUrl: string;
+  externalRating: number;
+  externalRatingSource: string;
+  addedByUsername: string;
+}
+
+export interface OverviewActiveEffect {
+  name: string;
+  expiresAt: string;
+}
+
 export interface GuildOverview {
   guild: {
     id: string;
@@ -28,6 +77,17 @@ export interface GuildOverview {
     isOwner: boolean;
     premiumEnabled: boolean;
     watchlistExpansion: boolean;
+    cardDrawingEnabled: boolean;
+    tarotExpansion?: boolean;
+    collegiateExpansion?: boolean;
+    syndicateExpansion?: boolean;
+    subscribedTeam?: string | null;
+    betChannelConfigured?: boolean;
+    watchlistChannelConfigured?: boolean;
+    pointsPerMessage?: number;
+    startingPoints?: number;
+    cardDrawCost?: number;
+    cardDrawCooldownMinutes?: number;
     shareUrl: string;
   };
   counts: {
@@ -35,7 +95,16 @@ export interface GuildOverview {
     lists: number;
     polls: number;
     activeBets: number;
+    totalBets?: number;
+    members?: number;
+    pool?: number;
   };
+  me?: OverviewMe | null;
+  openBets?: OverviewOpenBet[];
+  topLeaders?: OverviewLeader[];
+  recentActivity?: ActivityEvent[];
+  nowWatching?: OverviewNowWatching[];
+  activeEffects?: OverviewActiveEffect[];
 }
 
 export interface WatchlistList {
@@ -71,6 +140,19 @@ export interface ReviewItem {
   username: string;
   score: number;
   review: string;
+}
+
+export interface CommunityReviewCard {
+  score: number;
+  review: string;
+  ratedMonth: string;
+}
+
+export interface CommunityReviewsResponse {
+  averageScore: number;
+  totalRatings: number;
+  serverCount: number;
+  reviews: CommunityReviewCard[];
 }
 
 export interface WatchlistItem {

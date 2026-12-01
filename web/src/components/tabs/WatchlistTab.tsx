@@ -3,6 +3,7 @@ import { Plus, Search, Star, Trash2, ExternalLink, Film, Tv, Sparkles, X, Pencil
 import { apiFetch } from '../../api';
 import { GuildMemberOption, MediaSearchHit, WatchlistItem, WatchlistList } from '../../types';
 import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
+import { WatchlistDetailModal } from '../WatchlistDetailModal';
 import { useConfirm } from '../ConfirmDialog';
 
 interface Props {
@@ -46,6 +47,10 @@ export const WatchlistTab: React.FC<Props> = ({
   const [ratingItem, setRatingItem] = useState<WatchlistItem | null>(null);
   const [rateScore, setRateScore] = useState('8.0');
   const [rateReview, setRateReview] = useState('');
+
+  // Title detail popout modal (keyed by ID so live rating/edit reloads stay in sync)
+  const [detailItemId, setDetailItemId] = useState<number | null>(null);
+  const detailItem = detailItemId !== null ? items.find((it) => it.ID === detailItemId) ?? null : null;
 
   // Import modal state
   const [showImport, setShowImport] = useState(false);
@@ -492,8 +497,22 @@ export const WatchlistTab: React.FC<Props> = ({
             const canRemove = !readOnly && (isAdmin || item.AddedByDiscordID === currentUserId);
             const streamList = item.providers?.flatrate || item.providers?.free || [];
             return (
-              <div key={item.ID} className="pf-card overflow-hidden flex flex-col">
-                <div className="flex gap-3.5 p-3.5 flex-1">
+              <div
+                key={item.ID}
+                className="pf-card overflow-hidden flex flex-col hover:border-primary-500/60 transition"
+              >
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setDetailItemId(item.ID)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setDetailItemId(item.ID);
+                    }
+                  }}
+                  className="flex gap-3.5 p-3.5 flex-1 cursor-pointer text-left"
+                >
                   {item.PosterURL ? (
                     <img
                       src={item.PosterURL}
@@ -562,7 +581,10 @@ export const WatchlistTab: React.FC<Props> = ({
                         isAdmin && !readOnly ? (
                           <button
                             type="button"
-                            onClick={() => openEditModal(item)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditModal(item);
+                            }}
                             className="inline-flex items-center gap-1 text-amber-600 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300 font-medium cursor-pointer truncate"
                             title="Click to assign a server member"
                           >
@@ -581,7 +603,8 @@ export const WatchlistTab: React.FC<Props> = ({
                             href={item.TrailerURL}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-0.5 text-primary-400 hover:underline"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-0.5 text-primary-500 dark:text-primary-400 hover:underline"
                           >
                             Trailer <ExternalLink className="w-3 h-3" />
                           </a>
@@ -591,7 +614,8 @@ export const WatchlistTab: React.FC<Props> = ({
                             href={`https://www.imdb.com/title/${item.IMDbID}/`}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-0.5 text-primary-400 hover:underline"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-0.5 text-primary-500 dark:text-primary-400 hover:underline"
                           >
                             IMDb <ExternalLink className="w-3 h-3" />
                           </a>
@@ -763,9 +787,28 @@ export const WatchlistTab: React.FC<Props> = ({
         />
       )}
 
+      {/* Title Detail Popout Modal */}
+      {detailItem && (
+        <WatchlistDetailModal
+          guildId={guildId}
+          item={detailItem}
+          listName={lists.find((l) => l.ID === detailItem.ListID)?.Name}
+          isAdmin={isAdmin}
+          readOnly={readOnly}
+          onClose={() => setDetailItemId(null)}
+          onRate={(it) => {
+            setRatingItem(it);
+            setRateScore(it.userRating ? String(it.userRating) : '8.0');
+            setRateReview(it.userReview || '');
+          }}
+          onEdit={(it) => openEditModal(it)}
+          onStatusChange={(it, nextStatus) => handleStatusChange(it, nextStatus)}
+        />
+      )}
+
       {/* Edit Watchlist Entry Modal */}
       {isAdmin && editingItem && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-[55] bg-black/70 flex items-center justify-center p-3 sm:p-4">
           <form onSubmit={handleSaveEdit} className="pf-card w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -893,7 +936,7 @@ export const WatchlistTab: React.FC<Props> = ({
 
       {/* Rating Modal */}
       {ratingItem && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-[55] bg-black/70 flex items-center justify-center p-3 sm:p-4">
           <form onSubmit={handleSubmitRating} className="pf-card w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="pf-display text-base font-bold truncate">Rate: {ratingItem.Title}</h3>

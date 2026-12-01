@@ -4,23 +4,32 @@ import { ActivityEvent } from '../../types';
 
 interface Props {
   guildId: string;
+  watchlistExpansion?: boolean;
 }
 
 const CATEGORIES = [
-  { key: 'all', label: 'All' },
-  { key: 'watchlist', label: 'Watchlist' },
-  { key: 'spin', label: 'Spins' },
-  { key: 'poll', label: 'Polls' },
-  { key: 'rating', label: 'Ratings' },
-  { key: 'bet', label: 'Bets' },
-  { key: 'console', label: 'Console' },
+  { key: 'all', label: 'All', requiresWatchlist: false },
+  { key: 'watchlist', label: 'Watchlist', requiresWatchlist: true },
+  { key: 'spin', label: 'Spins', requiresWatchlist: true },
+  { key: 'poll', label: 'Polls', requiresWatchlist: true },
+  { key: 'rating', label: 'Ratings', requiresWatchlist: true },
+  { key: 'bet', label: 'Bets', requiresWatchlist: false },
+  { key: 'console', label: 'Console', requiresWatchlist: false },
 ];
 
-export const ActivityTab: React.FC<Props> = ({ guildId }) => {
+export const ActivityTab: React.FC<Props> = ({ guildId, watchlistExpansion = true }) => {
   const [category, setCategory] = useState('all');
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const visibleCategories = CATEGORIES.filter((c) => !c.requiresWatchlist || watchlistExpansion);
+
+  useEffect(() => {
+    if (!watchlistExpansion && CATEGORIES.some((c) => c.key === category && c.requiresWatchlist)) {
+      setCategory('all');
+    }
+  }, [watchlistExpansion, category]);
 
   useEffect(() => {
     setLoading(true);
@@ -50,7 +59,7 @@ export const ActivityTab: React.FC<Props> = ({ guildId }) => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
-          {CATEGORIES.map((c) => (
+          {visibleCategories.map((c) => (
             <button
               key={c.key}
               onClick={() => setCategory(c.key)}

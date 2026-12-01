@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/watchlistService"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -72,35 +74,236 @@ func (h *Handler) HandleMediaSearch(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
 	guildID := gCtx.Guild.GuildID
+	g := gCtx.Guild
 
-	var titlesCount, listsCount, pollsCount, activeBetsCount int64
-	h.DB.Model(&models.WatchlistItem{}).Where("guild_id = ?", guildID).Count(&titlesCount)
-	h.DB.Model(&models.WatchlistList{}).Where("guild_id = ? AND is_personal = ?", guildID, false).Count(&listsCount)
-	h.DB.Model(&models.WatchlistPoll{}).Where("guild_id = ?", guildID).Count(&pollsCount)
-	h.DB.Model(&models.Bet{}).Where("guild_id = ? AND active = ?", guildID, true).Count(&activeBetsCount)
+	var titlesCount, listsCount, pollsCount, activeBetsCount, totalBetsCount, membersCount int64
+	h.DB.Model(&models.Bet{}).Where("guild_id = ? AND active = ? AND paid = ?", guildID, true, false).Count(&activeBetsCount)
+	h.DB.Model(&models.Bet{}).Where("guild_id = ?", guildID).Count(&totalBetsCount)
+	h.DB.Model(&models.User{}).Where("guild_id = ?", guildID).Count(&membersCount)
+	if g.WatchlistExpansion {
+		h.DB.Model(&models.WatchlistItem{}).Where("guild_id = ?", guildID).Count(&titlesCount)
+		h.DB.Model(&models.WatchlistList{}).Where("guild_id = ? AND is_personal = ?", guildID, false).Count(&listsCount)
+		h.DB.Model(&models.WatchlistPoll{}).Where("guild_id = ?", guildID).Count(&pollsCount)
+	}
+
+	// Top 5 leaderboard preview
+	type overviewLeaderDTO struct {
+		Rank          int     `json:"rank"`
+		Username      string  `json:"username"`
+		Points        float64 `json:"points"`
+		TotalBetsWon  int     `json:"totalBetsWon"`
+		TotalBetsLost int     `json:"totalBetsLost"`
+		IsCurrentUser bool    `json:"isCurrentUser"`
+	}
+	var topUsers []models.User
+	h.DB.Where("guild_id = ?", guildID).Order("points DESC").Limit(5).Find(&topUsers)
+	topLeaders := make([]overviewLeaderDTO, 0, len(topUsers))
+	for idx, u := range topUsers {
+		name := u.DiscordID
+		if u.Username != nil && *u.Username != "" {
+			name = *u.Username
+		}
+		topLeaders = append(topLeaders, overviewLeaderDTO{
+			Rank:          idx + 1,
+			Username:      name,
+			Points:        math.Round(u.Points*10) / 10,
+			TotalBetsWon:  u.TotalBetsWon,
+			TotalBetsLost: u.TotalBetsLost,
+			IsCurrentUser: u.DiscordID == gCtx.Session.UserID,
+		})
+	}
+
+	// Current user's standing
+	type overviewMeDTO struct {
+		Rank            int     `json:"rank"`
+		TotalMembers    int64   `json:"totalMembers"`
+		Points          float64 `json:"points"`
+		TotalBetsWon    int     `json:"totalBetsWon"`
+		TotalBetsLost   int     `json:"totalBetsLost"`
+		HandCount       int64   `json:"handCount"`
+		OpenWagersCount int64   `json:"openWagersCount"`
+	}
+	var curUser models.User
+	var meDTO *overviewMeDTO
+	if err := h.DB.Where("guild_id = ? AND discord_id = ?", guildID, gCtx.Session.UserID).First(&curUser).Error; err == nil && curUser.ID > 0 {
+		var ahead int64
+		h.DB.Model(&models.User{}).Where("guild_id = ? AND points > ?", guildID, curUser.Points).Count(&ahead)
+		var openWagersCount int64
+		h.DB.Model(&models.BetEntry{}).
+			Joins("JOIN bets ON bets.id = bet_entries.bet_id").
+			Where("bet_entries.user_id = ? AND bets.guild_id = ? AND bets.paid = ?", curUser.ID, guildID, false).
+			Count(&openWagersCount)
+		var handCount int64
+		if g.CardDrawingEnabled {
+			h.DB.Model(&models.UserInventory{}).Where("user_id = ? AND guild_id = ?", curUser.ID, guildID).Count(&handCount)
+		}
+		meDTO = &overviewMeDTO{
+			Rank:            int(ahead) + 1,
+			TotalMembers:    membersCount,
+			Points:          math.Round(curUser.Points*10) / 10,
+			TotalBetsWon:    curUser.TotalBetsWon,
+			TotalBetsLost:   curUser.TotalBetsLost,
+			HandCount:       handCount,
+			OpenWagersCount: openWagersCount,
+		}
+	}
+
+	// Open bets preview (up to 5)
+	type overviewOpenBetDTO struct {
+		ID           uint       `json:"id"`
+		Description  string     `json:"description"`
+		Option1      string     `json:"option1"`
+		Option2      string     `json:"option2"`
+		Odds1        int        `json:"odds1"`
+		Odds2        int        `json:"odds2"`
+		BetsOption1  int        `json:"betsOption1"`
+		BetsOption2  int        `json:"betsOption2"`
+		ClosesAt     *time.Time `json:"closesAt"`
+		Type         string     `json:"type"`
+		MyWagerTotal int        `json:"myWagerTotal"`
+	}
+	var rawOpenBets []models.Bet
+	h.DB.Where("guild_id = ? AND active = ? AND paid = ?", guildID, true, false).
+		Order("created_at DESC").Limit(5).Find(&rawOpenBets)
+	myWagerByBet := make(map[uint]int)
+	if curUser.ID > 0 && len(rawOpenBets) > 0 {
+		betIDs := make([]uint, 0, len(rawOpenBets))
+		for _, b := range rawOpenBets {
+			betIDs = append(betIDs, b.ID)
+		}
+		var myEntries []models.BetEntry
+		h.DB.Where("user_id = ? AND bet_id IN ?", curUser.ID, betIDs).Find(&myEntries)
+		for _, e := range myEntries {
+			myWagerByBet[e.BetID] += e.Amount
+		}
+	}
+	openBets := make([]overviewOpenBetDTO, 0, len(rawOpenBets))
+	for _, b := range rawOpenBets {
+		betType := "custom"
+		if b.CfbdID != nil && *b.CfbdID != "" {
+			betType = "cfb"
+		} else if b.EspnID != nil && *b.EspnID != "" {
+			betType = "cbb"
+		} else if b.WatchlistItemID != nil && b.RatingOverUnder != nil {
+			betType = "rating-ou"
+		}
+		openBets = append(openBets, overviewOpenBetDTO{
+			ID:           b.ID,
+			Description:  b.Description,
+			Option1:      b.Option1,
+			Option2:      b.Option2,
+			Odds1:        b.Odds1,
+			Odds2:        b.Odds2,
+			BetsOption1:  b.BetsOption1,
+			BetsOption2:  b.BetsOption2,
+			ClosesAt:     b.GameStartDate,
+			Type:         betType,
+			MyWagerTotal: myWagerByBet[b.ID],
+		})
+	}
+
+	// Recent activity preview (latest 5, filtered when Movie Club is disabled)
+	var recentActivity []models.WatchlistActivity
+	actQ := h.DB.Where("guild_id = ?", guildID)
+	if !g.WatchlistExpansion {
+		actQ = actQ.Where("category IN ?", []string{models.ActivityCategoryBet, models.ActivityCategoryConsole})
+	}
+	actQ.Order("created_at DESC").Limit(5).Find(&recentActivity)
+	if recentActivity == nil {
+		recentActivity = []models.WatchlistActivity{}
+	}
+
+	// Now Watching preview (only when Movie Club / Watchlist is enabled)
+	type overviewNowWatchingDTO struct {
+		ID                   uint    `json:"id"`
+		Title                string  `json:"title"`
+		ReleaseYear          int     `json:"releaseYear"`
+		MediaType            string  `json:"mediaType"`
+		PosterURL            string  `json:"posterUrl"`
+		ExternalRating       float64 `json:"externalRating"`
+		ExternalRatingSource string  `json:"externalRatingSource"`
+		AddedByUsername      string  `json:"addedByUsername"`
+	}
+	nowWatching := make([]overviewNowWatchingDTO, 0)
+	if g.WatchlistExpansion {
+		var watchingItems []models.WatchlistItem
+		h.DB.Where("guild_id = ? AND status = ?", guildID, models.WatchlistStatusWatching).
+			Order("selected_at DESC, updated_at DESC").Limit(2).Find(&watchingItems)
+		for _, it := range watchingItems {
+			nowWatching = append(nowWatching, overviewNowWatchingDTO{
+				ID:                   it.ID,
+				Title:                it.Title,
+				ReleaseYear:          it.ReleaseYear,
+				MediaType:            it.MediaType,
+				PosterURL:            it.PosterURL,
+				ExternalRating:       it.ExternalRating,
+				ExternalRatingSource: it.ExternalRatingSource,
+				AddedByUsername:      it.AddedByUsername,
+			})
+		}
+	}
+
+	// Active guild-wide card effects (only when Card Drawing is enabled)
+	type overviewActiveEffectDTO struct {
+		Name      string    `json:"name"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}
+	activeEffects := make([]overviewActiveEffectDTO, 0)
+	if g.CardDrawingEnabled {
+		now := time.Now()
+		if g.EmperorActiveUntil != nil && g.EmperorActiveUntil.After(now) {
+			activeEffects = append(activeEffects, overviewActiveEffectDTO{Name: "The Emperor", ExpiresAt: *g.EmperorActiveUntil})
+		}
+		if g.BagmanActiveUntil != nil && g.BagmanActiveUntil.After(now) {
+			activeEffects = append(activeEffects, overviewActiveEffectDTO{Name: "The Bagman", ExpiresAt: *g.BagmanActiveUntil})
+		}
+		if g.PoolDrainUntil != nil && g.PoolDrainUntil.After(now) {
+			activeEffects = append(activeEffects, overviewActiveEffectDTO{Name: "The Devil (Pool Drain)", ExpiresAt: *g.PoolDrainUntil})
+		}
+	}
 
 	shareURL := ""
-	if gCtx.Guild.WatchlistShareToken != nil && *gCtx.Guild.WatchlistShareToken != "" {
-		shareURL = auth.RequestBaseURL(r, h.BaseURL) + "/share/" + *gCtx.Guild.WatchlistShareToken
+	if g.WatchlistShareToken != nil && *g.WatchlistShareToken != "" {
+		shareURL = auth.RequestBaseURL(r, h.BaseURL) + "/share/" + *g.WatchlistShareToken
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"guild": map[string]interface{}{
-			"id":                 guildID,
-			"name":               gCtx.Mutual.Name,
-			"iconUrl":            gCtx.Mutual.IconURL,
-			"isAdmin":            gCtx.Mutual.IsAdmin,
-			"isOwner":            gCtx.Mutual.IsOwner,
-			"premiumEnabled":     gCtx.Guild.PremiumEnabled,
-			"watchlistExpansion": gCtx.Guild.WatchlistExpansion,
-			"shareUrl":           shareURL,
+			"id":                         guildID,
+			"name":                       gCtx.Mutual.Name,
+			"iconUrl":                    gCtx.Mutual.IconURL,
+			"isAdmin":                    gCtx.Mutual.IsAdmin,
+			"isOwner":                    gCtx.Mutual.IsOwner,
+			"premiumEnabled":             g.PremiumEnabled,
+			"watchlistExpansion":         g.WatchlistExpansion,
+			"cardDrawingEnabled":         g.CardDrawingEnabled,
+			"tarotExpansion":             g.TarotExpansion,
+			"collegiateExpansion":        g.CollegiateExpansion,
+			"syndicateExpansion":         g.SyndicateExpansion,
+			"subscribedTeam":             g.SubscribedTeam,
+			"betChannelConfigured":       strings.TrimSpace(g.BetChannelID) != "",
+			"watchlistChannelConfigured": strings.TrimSpace(g.WatchlistChannelID) != "",
+			"pointsPerMessage":           g.PointsPerMessage,
+			"startingPoints":             g.StartingPoints,
+			"cardDrawCost":               g.CardDrawCost,
+			"cardDrawCooldownMinutes":    g.CardDrawCooldownMinutes,
+			"shareUrl":                   shareURL,
 		},
-		"counts": map[string]int64{
+		"counts": map[string]interface{}{
 			"titles":     titlesCount,
 			"lists":      listsCount,
 			"polls":      pollsCount,
 			"activeBets": activeBetsCount,
+			"totalBets":  totalBetsCount,
+			"members":    membersCount,
+			"pool":       math.Round(g.Pool*10) / 10,
 		},
+		"me":             meDTO,
+		"openBets":       openBets,
+		"topLeaders":     topLeaders,
+		"recentActivity": recentActivity,
+		"nowWatching":    nowWatching,
+		"activeEffects":  activeEffects,
 	})
 }
 
@@ -1036,4 +1239,135 @@ func (h *Handler) HandleGuildActivity(w http.ResponseWriter, r *http.Request) {
 	var entries []models.WatchlistActivity
 	q.Order("created_at DESC").Limit(150).Find(&entries)
 	writeJSON(w, http.StatusOK, map[string]interface{}{"events": entries})
+}
+
+type communityReviewDTO struct {
+	Score      float64 `json:"score"`
+	Review     string  `json:"review"`
+	RatedMonth string  `json:"ratedMonth"`
+}
+
+func (h *Handler) HandleGetCommunityReviews(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	itemID, err := strconv.ParseUint(r.PathValue("itemId"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid item ID")
+		return
+	}
+
+	var item models.WatchlistItem
+	if err := h.DB.Where("id = ? AND guild_id = ?", itemID, gCtx.Guild.GuildID).First(&item).Error; err != nil {
+		writeError(w, http.StatusNotFound, "Item not found")
+		return
+	}
+
+	var clauses []string
+	var args []interface{}
+
+	if imdbID := strings.TrimSpace(item.IMDbID); imdbID != "" {
+		clauses = append(clauses, "(watchlist_items.im_db_id <> '' AND LOWER(watchlist_items.im_db_id) = LOWER(?))")
+		args = append(args, imdbID)
+	}
+	if extSrc, extID := strings.TrimSpace(item.ExternalSource), strings.TrimSpace(item.ExternalID); extSrc != "" && extID != "" {
+		clauses = append(clauses, "(LOWER(watchlist_items.external_source) = LOWER(?) AND watchlist_items.external_id = ? AND LOWER(watchlist_items.media_type) = LOWER(?))")
+		args = append(args, extSrc, extID, strings.TrimSpace(item.MediaType))
+	}
+	if len(clauses) == 0 {
+		if title := strings.TrimSpace(item.Title); title != "" && item.ReleaseYear > 0 {
+			clauses = append(clauses, "(LOWER(watchlist_items.title) = LOWER(?) AND watchlist_items.release_year = ? AND LOWER(watchlist_items.media_type) = LOWER(?))")
+			args = append(args, title, item.ReleaseYear, strings.TrimSpace(item.MediaType))
+		} else {
+			clauses = append(clauses, "watchlist_items.id = ?")
+			args = append(args, item.ID)
+		}
+	}
+
+	type communityRow struct {
+		UserDiscordID string
+		GuildID       string
+		Score         float64
+		Review        string
+		CreatedAt     time.Time
+	}
+
+	var rows []communityRow
+	if err := h.DB.Table("watchlist_ratings").
+		Select("watchlist_ratings.user_discord_id, watchlist_ratings.guild_id, watchlist_ratings.score, watchlist_ratings.review, watchlist_ratings.created_at").
+		Joins("JOIN watchlist_items ON watchlist_items.id = watchlist_ratings.watchlist_item_id").
+		Where("watchlist_ratings.deleted_at IS NULL AND watchlist_items.deleted_at IS NULL").
+		Where("("+strings.Join(clauses, " OR ")+")", args...).
+		Order("watchlist_ratings.created_at DESC").
+		Scan(&rows).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to load community reviews")
+		return
+	}
+
+	// Deduplicate by user across servers, preferring the newest entry with a written review.
+	byUser := make(map[string]communityRow, len(rows))
+	for _, row := range rows {
+		row.Review = strings.TrimSpace(row.Review)
+		key := strings.TrimSpace(row.UserDiscordID)
+		if key == "" {
+			key = fmt.Sprintf("anon-%s-%d", row.GuildID, row.CreatedAt.UnixNano())
+		}
+		existing, ok := byUser[key]
+		if !ok {
+			byUser[key] = row
+			continue
+		}
+		if existing.Review == "" && row.Review != "" {
+			byUser[key] = row
+		}
+	}
+
+	deduped := make([]communityRow, 0, len(byUser))
+	serverSet := make(map[string]struct{})
+	var scoreSum float64
+	for _, row := range byUser {
+		deduped = append(deduped, row)
+		scoreSum += row.Score
+		if gID := strings.TrimSpace(row.GuildID); gID != "" {
+			serverSet[gID] = struct{}{}
+		}
+	}
+
+	sort.Slice(deduped, func(i, j int) bool {
+		iHasRev := deduped[i].Review != ""
+		jHasRev := deduped[j].Review != ""
+		if iHasRev != jHasRev {
+			return iHasRev
+		}
+		return deduped[i].CreatedAt.After(deduped[j].CreatedAt)
+	})
+
+	totalRatings := len(deduped)
+	avgScore := 0.0
+	if totalRatings > 0 {
+		avgScore = math.Round((scoreSum/float64(totalRatings))*10) / 10
+	}
+
+	const maxCards = 20
+	limit := totalRatings
+	if limit > maxCards {
+		limit = maxCards
+	}
+	cards := make([]communityReviewDTO, 0, limit)
+	for i := 0; i < limit; i++ {
+		month := ""
+		if !deduped[i].CreatedAt.IsZero() {
+			month = deduped[i].CreatedAt.Format("Jan 2006")
+		}
+		cards = append(cards, communityReviewDTO{
+			Score:      deduped[i].Score,
+			Review:     deduped[i].Review,
+			RatedMonth: month,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"averageScore": avgScore,
+		"totalRatings": totalRatings,
+		"serverCount":  len(serverSet),
+		"reviews":      cards,
+	})
 }

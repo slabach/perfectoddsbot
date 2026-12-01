@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -554,6 +555,10 @@ func (m *Manager) RequireGuildMember(next http.HandlerFunc) http.HandlerFunc {
 
 		var guild models.Guild
 		if err := m.DB.Where("guild_id = ?", guildID).First(&guild).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				writeJSONError(w, http.StatusInternalServerError, "Failed loading server configuration")
+				return
+			}
 			guild = models.Guild{
 				GuildID:                 guildID,
 				GuildName:               matched.Name,
@@ -569,8 +574,16 @@ func (m *Manager) RequireGuildMember(next http.HandlerFunc) http.HandlerFunc {
 				WatchlistRewardRate:     10,
 			}
 			if createErr := m.DB.Create(&guild).Error; createErr != nil {
-				writeJSONError(w, http.StatusInternalServerError, "Failed loading server configuration")
-				return
+				if isDuplicateKeyError(createErr) {
+					guild = models.Guild{}
+					if reloadErr := m.DB.Where("guild_id = ?", guildID).First(&guild).Error; reloadErr != nil {
+						writeJSONError(w, http.StatusInternalServerError, "Failed loading server configuration")
+						return
+					}
+				} else {
+					writeJSONError(w, http.StatusInternalServerError, "Failed loading server configuration")
+					return
+				}
 			}
 		}
 
@@ -615,4 +628,15 @@ func writeJSON(w http.ResponseWriter, status int, payload interface{}) {
 
 func writeJSONError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func isDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	var mysqlErr *mysqldriver.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
 }

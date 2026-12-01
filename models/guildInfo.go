@@ -10,8 +10,8 @@ import (
 
 type Guild struct {
 	gorm.Model
-	ID                      uint `gorm:"primaryKey"`
-	GuildID                 string
+	ID                      uint   `gorm:"primaryKey"`
+	GuildID                 string `gorm:"uniqueIndex;size:64;not null"`
 	GuildName               string
 	BetChannelID            string
 	PointsPerMessage        float64

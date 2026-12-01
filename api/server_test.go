@@ -615,3 +615,266 @@ func TestParseWatchlistImportJSON_BareArrayAndXSSStripped(t *testing.T) {
 		t.Errorf("expected unsafe URLs to be stripped, got poster=%q trailer=%q", entries[0].PosterURL, entries[0].TrailerURL)
 	}
 }
+
+func TestHandleDangerWipeServer(t *testing.T) {
+	t.Run("rejects mismatched confirmation server name with 400", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+		req := httptest.NewRequest(http.MethodDelete, "/api/guilds/g1/danger/server", bytes.NewBufferString(`{"confirmName":"Wrong Name"}`))
+		req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+			Session: &auth.SessionData{UserID: "u1", DisplayName: "Owner"},
+			Guild:   &models.Guild{GuildID: "g1", GuildName: "My Server"},
+			Mutual:  auth.MutualGuild{ID: "g1", Name: "My Server", IsAdmin: true},
+		})
+		rec := httptest.NewRecorder()
+		h.HandleDangerWipeServer(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on mismatched confirmName, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expected zero DB queries on mismatch: %v", err)
+		}
+	})
+
+	t.Run("deletes all guild tables in FK-safe order and resets guild runtime state", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+
+		mock.ExpectBegin()
+		// 1. Watchlist children -> parents
+		for _, tbl := range []string{
+			"watchlist_poll_votes",
+			"watchlist_poll_options",
+			"watchlist_spin_wagers",
+			"watchlist_item_tags",
+			"watchlist_ratings",
+			"watchlist_polls",
+			"watchlist_spin_pools",
+			"watchlist_items",
+			"watchlist_tags",
+			"watchlist_lists",
+			"watchlist_activities",
+		} {
+			mock.ExpectExec("DELETE FROM `" + tbl + "`").WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		// 2. Betting & Parlays children -> parents
+		for _, tbl := range []string{
+			"parlay_entries",
+			"parlays",
+			"bet_entries",
+			"bet_messages",
+			"bets",
+		} {
+			mock.ExpectExec("DELETE FROM `" + tbl + "`").WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		// 3. Cards, Users & Error Logs
+		for _, tbl := range []string{
+			"user_inventories",
+			"card_play_histories",
+			"users",
+			"error_logs",
+		} {
+			mock.ExpectExec("DELETE FROM `" + tbl + "`").WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		// 4. Reset guild runtime state & config
+		mock.ExpectExec("UPDATE `guilds` SET").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/guilds/g1/danger/server", bytes.NewBufferString(`{"confirmName":"my server"}`))
+		req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+			Session: &auth.SessionData{UserID: "u1", DisplayName: "Owner"},
+			Guild:   &models.Guild{GuildID: "g1", GuildName: "My Server", PremiumEnabled: true},
+			Mutual:  auth.MutualGuild{ID: "g1", Name: "My Server", IsAdmin: true},
+		})
+		rec := httptest.NewRecorder()
+		h.HandleDangerWipeServer(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestHandleGuildOverview_EnrichedPayload(t *testing.T) {
+	db, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+	future := time.Now().Add(2 * time.Hour)
+	team := "Purdue"
+
+	// Counts (Watchlist disabled -> skips watchlist_items / lists / polls counts)
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `bets`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `bets`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(10))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(5))
+
+	// Top 5 leaders
+	mock.ExpectQuery("SELECT \\* FROM `users` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "username", "points", "total_bets_won", "total_bets_lost"}).
+			AddRow(1, "u1", "Byron", 2500.5, 8, 2).
+			AddRow(2, "u2", "Kaleb", 1200.0, 4, 5))
+
+	// Current user lookup + rank + open wagers + hand count
+	mock.ExpectQuery("SELECT \\* FROM `users` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "username", "points", "total_bets_won", "total_bets_lost"}).
+			AddRow(1, "u1", "Byron", 2500.5, 8, 2))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `bet_entries`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `user_inventories`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+
+	// Open bets + user's wager lookup
+	mock.ExpectQuery("SELECT \\* FROM `bets` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "description", "option1", "option2", "odds1", "odds2", "bets_option1", "bets_option2", "cfbd_id",
+		}).AddRow(77, "Purdue @ Indiana", "Purdue -3.5", "Indiana +3.5", -110, -110, 2, 1, "401628341"))
+	mock.ExpectQuery("SELECT \\* FROM `bet_entries` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "bet_id", "option", "amount"}).
+			AddRow(9, 1, 77, 1, 150))
+
+	// Recent activity (Watchlist disabled -> filters by category IN ('bet','console'))
+	mock.ExpectQuery("SELECT \\* FROM `watchlist_activities` WHERE .*category IN").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "category", "action", "actor_name", "target_title"}).
+			AddRow(1, "g1", "bet", "create_cfb_bet", "Byron", "Purdue @ Indiana"))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/guilds/g1/overview", nil)
+	req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+		Session: &auth.SessionData{UserID: "u1", DisplayName: "Byron"},
+		Guild: &models.Guild{
+			GuildID:                 "g1",
+			GuildName:               "Test Server",
+			PremiumEnabled:          true,
+			WatchlistExpansion:      false,
+			CardDrawingEnabled:      true,
+			BetChannelID:            "ch-1",
+			SubscribedTeam:          &team,
+			Pool:                    125.0,
+			PointsPerMessage:        0.5,
+			StartingPoints:          1000,
+			CardDrawCost:            10,
+			CardDrawCooldownMinutes: 60,
+			EmperorActiveUntil:      &future,
+		},
+		Mutual: auth.MutualGuild{ID: "g1", Name: "Test Server", IsAdmin: true},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleGuildOverview(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]interface{}
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode overview payload: %v", err)
+	}
+	guildObj := payload["guild"].(map[string]interface{})
+	if guildObj["pointsPerMessage"].(float64) != 0.5 ||
+		guildObj["startingPoints"].(float64) != 1000 ||
+		guildObj["cardDrawCost"].(float64) != 10 ||
+		guildObj["cardDrawCooldownMinutes"].(float64) != 60 {
+		t.Errorf("unexpected guild economy rules: %+v", guildObj)
+	}
+	me := payload["me"].(map[string]interface{})
+	if me["rank"].(float64) != 1 || me["handCount"].(float64) != 3 || me["openWagersCount"].(float64) != 1 {
+		t.Errorf("unexpected me payload: %+v", me)
+	}
+	openBets := payload["openBets"].([]interface{})
+	if len(openBets) != 1 || openBets[0].(map[string]interface{})["myWagerTotal"].(float64) != 150 {
+		t.Errorf("unexpected openBets payload: %+v", openBets)
+	}
+	effects := payload["activeEffects"].([]interface{})
+	if len(effects) != 1 || effects[0].(map[string]interface{})["name"] != "The Emperor" {
+		t.Errorf("unexpected activeEffects payload: %+v", effects)
+	}
+	nowWatching := payload["nowWatching"].([]interface{})
+	if len(nowWatching) != 0 {
+		t.Errorf("expected empty nowWatching when WatchlistExpansion=false, got %+v", nowWatching)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestHandleGetCommunityReviews_UnifiedPoolAndAnonymization(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+
+	mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE .*id = \\? AND guild_id = \\?").
+		WithArgs(42, "g1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "guild_id", "media_type", "external_source", "external_id", "im_db_id", "title", "release_year",
+		}).AddRow(42, "g1", "movie", "tmdb", "1417", "tt0457430", "Pan's Labyrinth", 2006))
+
+	tNov := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
+	tDec := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	tOct := time.Date(2026, time.October, 10, 12, 0, 0, 0, time.UTC)
+
+	mock.ExpectQuery("SELECT watchlist_ratings\\.user_discord_id, watchlist_ratings\\.guild_id, watchlist_ratings\\.score, watchlist_ratings\\.review, watchlist_ratings\\.created_at FROM `watchlist_ratings` JOIN watchlist_items").
+		WithArgs("tt0457430", "tmdb", "1417", "movie").
+		WillReturnRows(sqlmock.NewRows([]string{"user_discord_id", "guild_id", "score", "review", "created_at"}).
+			AddRow("user-2", "g2", 8.0, "", tDec).
+			AddRow("user-1", "g1", 9.0, "Masterpiece!", tNov).
+			AddRow("user-2", "g3", 8.5, "Loved it", tNov.Add(-time.Hour)).
+			AddRow("user-3", "g2", 7.5, "", tOct))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/guilds/g1/items/42/community-reviews", nil)
+	req.SetPathValue("itemId", "42")
+	req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+		Session: &auth.SessionData{UserID: "user-1", DisplayName: "Byron"},
+		Guild:   &models.Guild{GuildID: "g1", GuildName: "Test Server", WatchlistExpansion: true},
+		Mutual:  auth.MutualGuild{ID: "g1", Name: "Test Server", IsAdmin: false},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleGetCommunityReviews(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rawBody := rec.Body.String()
+	for _, forbidden := range []string{"user-1", "user-2", "user-3", "g1", "g2", "g3", "Byron", "username", "guildId", "userDiscordId"} {
+		if strings.Contains(rawBody, forbidden) {
+			t.Fatalf("community reviews leaked forbidden identifier %q in body: %s", forbidden, rawBody)
+		}
+	}
+
+	var payload struct {
+		AverageScore float64 `json:"averageScore"`
+		TotalRatings int     `json:"totalRatings"`
+		ServerCount  int     `json:"serverCount"`
+		Reviews      []struct {
+			Score      float64 `json:"score"`
+			Review     string  `json:"review"`
+			RatedMonth string  `json:"ratedMonth"`
+		} `json:"reviews"`
+	}
+	if err := json.Unmarshal([]byte(rawBody), &payload); err != nil {
+		t.Fatalf("decode community reviews: %v", err)
+	}
+	if payload.TotalRatings != 3 || payload.ServerCount != 3 || payload.AverageScore != 8.3 {
+		t.Fatalf("unexpected aggregate stats: %+v", payload)
+	}
+	if len(payload.Reviews) != 3 {
+		t.Fatalf("expected 3 deduplicated cards, got %d", len(payload.Reviews))
+	}
+	// Written reviews should sort ahead of score-only cards
+	if payload.Reviews[0].Review != "Masterpiece!" || payload.Reviews[1].Review != "Loved it" || payload.Reviews[2].Review != "" {
+		t.Fatalf("unexpected review ordering: %+v", payload.Reviews)
+	}
+	if payload.Reviews[0].RatedMonth != "Nov 2026" || payload.Reviews[2].RatedMonth != "Oct 2026" {
+		t.Fatalf("unexpected ratedMonth formatting: %+v", payload.Reviews)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}

@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, Pencil, Plus, Save, Search, Trash2, Trophy, X } from 'lucide-react';
+import { Lock, Pencil, Plus, Save, Search, ShieldAlert, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { GuildSettingsPayload, TeamOption, WatchlistList } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
 
 interface Props {
   guildId: string;
+  guildName: string;
   onSettingsSaved?: () => void;
 }
 
@@ -85,7 +86,7 @@ function listToForm(l: WatchlistList): ListFormState {
   };
 }
 
-export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
+export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSaved }) => {
   const confirmDialog = useConfirm();
   const [data, setData] = useState<GuildSettingsPayload | null>(null);
   const [lists, setLists] = useState<WatchlistList[]>([]);
@@ -96,6 +97,8 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
   const [dirty, setDirty] = useState(false);
   const [savingList, setSavingList] = useState(false);
   const [creatingList, setCreatingList] = useState(false);
+  const [wipeConfirmName, setWipeConfirmName] = useState('');
+  const [wipingServer, setWipingServer] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -339,6 +342,43 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
       load();
     } catch (err: any) {
       setError(err.message);
+    }
+  };
+
+  const handleDangerWipeServer = async () => {
+    if (!data) return;
+    const premiumNote = data.settings.premiumEnabled
+      ? '\n\nNote: This does not cancel your Premium subscription. If you are subscribed, please cancel in the Discord App Store.'
+      : '';
+    const ok = await confirmDialog({
+      eyebrow: 'Danger Zone',
+      title: `Delete All Data for "${guildName}"?`,
+      message: `This will permanently delete all server bets, parlays, member points & stats, card inventories & history, watchlists, ratings, polls, activity logs, channel settings, and public share link for "${guildName}". This cannot be undone.${premiumNote}`,
+      confirmLabel: 'Delete All Server Data',
+      tone: 'danger',
+    });
+    if (!ok) return;
+
+    setWipingServer(true);
+    setError(null);
+    setBanner(null);
+    try {
+      await apiFetch(`/api/guilds/${guildId}/danger/server`, {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmName: wipeConfirmName }),
+      });
+      setWipeConfirmName('');
+      setBanner(
+        data.settings.premiumEnabled
+          ? `All server data for "${guildName}" has been deleted. Reminder: this does not cancel your Premium subscription — cancel in the Discord App Store if needed.`
+          : `All server data for "${guildName}" has been permanently deleted.`
+      );
+      await load();
+      onSettingsSaved?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete server data');
+    } finally {
+      setWipingServer(false);
     }
   };
 
@@ -942,8 +982,9 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
         </div>
       </form>
 
-      {/* Named Lists Manager */}
-      <div className="pf-card p-5 space-y-4">
+      {/* Named Lists Manager (only when Movie Club / Watchlist is enabled) */}
+      {s.watchlistExpansion && (
+        <div className="pf-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="pf-micro text-primary-400">Named Server Lists &amp; Wheel Schedules</div>
@@ -1081,6 +1122,47 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
             </div>
           </form>
         )}
+        </div>
+      )}
+
+      {/* Danger Zone — Full Server Data Wipe */}
+      <div className="pf-card p-5 border-red-500/40 space-y-3">
+        <div className="flex items-center gap-2 text-red-700 dark:text-red-400 pf-micro">
+          <ShieldAlert className="w-4 h-4" /> Danger Zone
+        </div>
+        <div>
+          <h3 className="font-semibold text-base">Delete all server data for {guildName}</h3>
+          <p className="text-xs text-[var(--pf-muted)] mt-1 leading-relaxed">
+            Permanently removes <strong>all</strong> PerfectOddsBot data for this server — bets, parlays, member points &amp; leaderboards, card inventories &amp; history, watchlists, ratings, polls, activity logs, channel configuration, and public share link. Users&apos; personal cross-server watchlists are not affected.
+            {s.premiumEnabled && (
+              <>
+                {' '}
+                <span className="text-amber-800 dark:text-amber-300 font-medium">
+                  This does not cancel your Premium subscription — if you are subscribed, please cancel in the Discord App Store.
+                </span>
+              </>
+            )}
+          </p>
+          <p className="text-xs text-[var(--pf-muted)] mt-2">
+            Type <span className="font-mono text-[var(--pf-text)] font-semibold">{guildName}</span> to confirm.
+          </p>
+        </div>
+        <div className="flex flex-col sm:flex-row gap-2.5 max-w-lg pt-1">
+          <input
+            value={wipeConfirmName}
+            onChange={(e) => setWipeConfirmName(e.target.value)}
+            placeholder={`Type "${guildName}" to confirm`}
+            className="pf-input text-sm px-3 py-2 flex-1"
+          />
+          <button
+            type="button"
+            disabled={wipingServer || wipeConfirmName.trim().toLowerCase() !== guildName.trim().toLowerCase()}
+            onClick={handleDangerWipeServer}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-pf-loss disabled:opacity-40 hover:bg-red-700 text-white font-medium text-sm px-4 py-2 transition cursor-pointer shrink-0"
+          >
+            <Trash2 className="w-4 h-4" /> {wipingServer ? 'Deleting...' : 'Delete All Server Data'}
+          </button>
+        </div>
       </div>
     </div>
   );

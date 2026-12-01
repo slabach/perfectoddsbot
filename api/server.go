@@ -86,6 +86,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/guilds/{id}/items/{itemId}", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleUpdateItem)))
 	mux.HandleFunc("DELETE /api/guilds/{id}/items/{itemId}", a.RequireGuildMember(requireWatchlistEnabled(h.HandleDeleteItem)))
 	mux.HandleFunc("POST /api/guilds/{id}/items/{itemId}/rate", a.RequireGuildMember(requireWatchlistEnabled(h.HandleRateItem)))
+	mux.HandleFunc("GET /api/guilds/{id}/items/{itemId}/community-reviews", a.RequireGuildMember(requireWatchlistEnabled(h.HandleGetCommunityReviews)))
 
 	mux.HandleFunc("POST /api/guilds/{id}/lists/{listId}/spin", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleTriggerSpin)))
 
@@ -104,6 +105,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/guilds/{id}/share-link", a.RequireGuildAdmin(h.HandleGenerateShareLink))
 	mux.HandleFunc("DELETE /api/guilds/{id}/share-link", a.RequireGuildAdmin(h.HandleRevokeShareLink))
 	mux.HandleFunc("DELETE /api/guilds/{id}/danger/watchlist", a.RequireGuildAdmin(h.HandleDangerWipeWatchlist))
+	mux.HandleFunc("DELETE /api/guilds/{id}/danger/server", a.RequireGuildAdmin(h.HandleDangerWipeServer))
 	mux.HandleFunc("GET /api/guilds/{id}/settings", a.RequireGuildAdmin(h.HandleGetSettings))
 	mux.HandleFunc("PATCH /api/guilds/{id}/settings", a.RequireGuildAdmin(h.HandleUpdateSettings))
 

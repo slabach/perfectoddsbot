@@ -88,7 +88,7 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
       </div>
 
       <div>
-        <div className="pf-micro text-[var(--pf-muted)] mb-2">Recent Server Card Activity</div>
+        <div className="pf-micro text-[var(--pf-muted)] mb-2">Recent Affecting Card Activity</div>
         {history.length === 0 ? (
           <div className="pf-card p-6 text-center text-xs text-[var(--pf-muted)]">No recent card plays recorded.</div>
         ) : (
