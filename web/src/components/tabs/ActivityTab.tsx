@@ -20,13 +20,18 @@ export const ActivityTab: React.FC<Props> = ({ guildId }) => {
   const [category, setCategory] = useState('all');
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     apiFetch<{ events: ActivityEvent[] }>(`/api/guilds/${guildId}/activity?category=${category}`)
       .then((res) => setEvents(res.events || []))
+      .catch((e: any) => setError(e.message || 'Failed to load activity'))
       .finally(() => setLoading(false));
   }, [guildId, category]);
+
+  if (error) return <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>;
 
   // Group chronologically by day
   const grouped = events.reduce<Record<string, ActivityEvent[]>>((acc, ev) => {

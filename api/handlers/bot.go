@@ -17,7 +17,13 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+// ValidateAmericanOdds ensures non-zero American odds are outside (-100, 100) and within sane bounds.
+func ValidateAmericanOdds(odds int) bool {
+	return (odds <= -100 && odds >= -100000) || (odds >= 100 && odds <= 100000)
+}
 
 func (h *Handler) HandleGuildLeaderboard(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
@@ -171,11 +177,19 @@ func (h *Handler) HandleCreateWebBet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Description, option1, and option2 are required")
 		return
 	}
+	if len([]rune(body.Description)) > 250 || len([]rune(body.Option1)) > 75 || len([]rune(body.Option2)) > 75 {
+		writeError(w, http.StatusBadRequest, "Description (max 250 chars) or options (max 75 chars) are too long")
+		return
+	}
 	if body.Odds1 == 0 {
 		body.Odds1 = -110
 	}
 	if body.Odds2 == 0 {
 		body.Odds2 = -110
+	}
+	if !ValidateAmericanOdds(body.Odds1) || !ValidateAmericanOdds(body.Odds2) {
+		writeError(w, http.StatusBadRequest, "Odds must be valid American odds (<= -100 or >= +100)")
+		return
 	}
 
 	channelID := gCtx.Guild.BetChannelID
@@ -233,6 +247,10 @@ func (h *Handler) HandleCreateWebBet(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) HandleCreateRatingOUBet(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
+	if !gCtx.Guild.WatchlistExpansion {
+		writeError(w, http.StatusForbidden, "Watchlist features are disabled for this server")
+		return
+	}
 	var body struct {
 		ItemID       uint     `json:"itemId"`
 		Line         *float64 `json:"line"`
@@ -279,6 +297,10 @@ func (h *Handler) HandleCreateRatingOUBet(w http.ResponseWriter, r *http.Request
 	oddsUnder := body.OddsUnder
 	if oddsUnder == 0 {
 		oddsUnder = -110
+	}
+	if !ValidateAmericanOdds(oddsOver) || !ValidateAmericanOdds(oddsUnder) {
+		writeError(w, http.StatusBadRequest, "Odds must be valid American odds (<= -100 or >= +100)")
+		return
 	}
 
 	sourceLabel := item.ExternalRatingLabel()
@@ -367,18 +389,22 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var bet models.Bet
-	if err := h.DB.Where("id = ? AND guild_id = ?", betID, gCtx.Guild.GuildID).First(&bet).Error; err != nil {
-		writeError(w, http.StatusNotFound, "Bet not found")
-		return
-	}
-	if !bet.Active || bet.Paid || (bet.WatchlistItemID != nil && bet.GameStartDate != nil && time.Now().UTC().After(*bet.GameStartDate)) {
-		writeError(w, http.StatusBadRequest, "This bet is closed")
-		return
-	}
-
 	var updatedBalance float64
+	notFound := false
 	err = h.DB.Transaction(func(tx *gorm.DB) error {
+		var bet models.Bet
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND guild_id = ?", betID, gCtx.Guild.GuildID).
+			First(&bet).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				notFound = true
+			}
+			return errors.New("Bet not found")
+		}
+		if !bet.Active || bet.Paid || (bet.GameStartDate != nil && time.Now().UTC().After(*bet.GameStartDate)) {
+			return errors.New("This bet is closed")
+		}
+
 		var user models.User
 		res := tx.FirstOrCreate(&user, models.User{DiscordID: gCtx.Session.UserID, GuildID: gCtx.Guild.GuildID})
 		if res.Error != nil {
@@ -386,6 +412,13 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 		}
 		if res.RowsAffected == 1 {
 			user.Points = gCtx.Guild.StartingPoints
+			if err := tx.Save(&user).Error; err != nil {
+				return err
+			}
+		}
+		// Lock user row to serialize concurrent balance checks & deductions.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, user.ID).Error; err != nil {
+			return err
 		}
 		if user.BetLockoutUntil != nil && time.Now().Before(*user.BetLockoutUntil) {
 			return fmt.Errorf("you are currently locked out from betting until %s", user.BetLockoutUntil.Format(time.Kitchen))
@@ -394,13 +427,20 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 			return fmt.Errorf("insufficient points (balance: %.1f)", user.Points)
 		}
 
-		user.Points -= float64(body.Amount)
 		name := gCtx.Session.DisplayName
-		user.Username = &name
-		if err := tx.Save(&user).Error; err != nil {
-			return err
+		deduct := tx.Model(&models.User{}).
+			Where("id = ? AND points >= ?", user.ID, float64(body.Amount)).
+			Updates(map[string]interface{}{
+				"points":   gorm.Expr("points - ?", float64(body.Amount)),
+				"username": name,
+			})
+		if deduct.Error != nil {
+			return deduct.Error
 		}
-		updatedBalance = user.Points
+		if deduct.RowsAffected == 0 {
+			return fmt.Errorf("insufficient points (balance: %.1f)", user.Points)
+		}
+		updatedBalance = user.Points - float64(body.Amount)
 
 		entry := models.BetEntry{
 			UserID: user.ID,
@@ -408,18 +448,27 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 			Option: body.Option,
 			Amount: body.Amount,
 		}
+		if bet.Spread != nil {
+			s := *bet.Spread
+			entry.Spread = &s
+		}
 		if err := tx.Create(&entry).Error; err != nil {
 			return err
 		}
 
-		if body.Option == 1 {
-			bet.BetsOption1++
-		} else {
-			bet.BetsOption2++
+		col := "bets_option1"
+		if body.Option == 2 {
+			col = "bets_option2"
 		}
-		return tx.Save(&bet).Error
+		return tx.Model(&models.Bet{}).
+			Where("id = ?", bet.ID).
+			UpdateColumn(col, gorm.Expr(col+" + 1")).Error
 	})
 	if err != nil {
+		if notFound {
+			writeError(w, http.StatusNotFound, "Bet not found")
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -431,72 +480,34 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) resolveBinaryBet(gCtx *auth.GuildRequestContext, bet *models.Bet, winningOption int, resolutionSummary string) (string, float64, error) {
-	totalPayout := 0.0
-	var winnersLines, losersLines []string
-
-	err := h.DB.Transaction(func(tx *gorm.DB) error {
-		var entries []models.BetEntry
-		if err := tx.Where("bet_id = ?", bet.ID).Find(&entries).Error; err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			var user models.User
-			if err := tx.First(&user, entry.UserID).Error; err != nil {
-				continue
-			}
-			uname := user.DiscordID
-			if user.Username != nil && *user.Username != "" {
-				uname = *user.Username
-			}
-			if entry.Option == winningOption {
-				payout := common.CalculatePayout(entry.Amount, entry.Option, *bet)
-				user.Points += payout
-				user.TotalBetsWon++
-				user.TotalPointsWon += payout
-				totalPayout += payout
-				winnersLines = append(winnersLines, fmt.Sprintf("%s — Won **%.1f** pts", uname, payout))
-			} else {
-				user.TotalBetsLost++
-				user.TotalPointsLost += float64(entry.Amount)
-				losersLines = append(losersLines, fmt.Sprintf("%s — Lost **%d** pts", uname, entry.Amount))
-			}
-			if err := tx.Save(&user).Error; err != nil {
-				return err
-			}
-		}
-		bet.Active = false
-		bet.Paid = true
-		return tx.Save(bet).Error
-	})
+	settled, err := betService.SettleBetByID(h.Session, h.DB, gCtx.Guild.GuildID, bet.ID, winningOption)
 	if err != nil {
 		return "", 0, err
 	}
 
-	winLabel := bet.Option1
-	if winningOption == 2 {
-		winLabel = bet.Option2
-	}
+	winLabel := settled.WinningOptionName
+	totalPayout := settled.TotalPayout
 
 	if h.Session != nil {
-		messageService.CloseBetMessages(h.Session, h.DB, *bet, fmt.Sprintf("🏁 Bet Resolved — Winner: %s", winLabel))
-		targetChan := bet.ChannelID
+		messageService.CloseBetMessages(h.Session, h.DB, settled.Bet, fmt.Sprintf("🏁 Bet Resolved — Winner: %s", winLabel))
+		targetChan := settled.Bet.ChannelID
 		if targetChan == "" {
 			targetChan = gCtx.Guild.BetChannelID
 		}
 		if targetChan != "" {
 			resEmbed := messageService.BuildBetResolutionEmbed(
-				bet.Description,
+				settled.Bet.Description,
 				resolutionSummary,
 				totalPayout,
-				strings.Join(winnersLines, "\n"),
-				strings.Join(losersLines, "\n"),
+				settled.WinnersList,
+				settled.LosersList,
 			)
 			_, _ = h.Session.ChannelMessageSendEmbed(targetChan, resEmbed)
 		}
 	}
 
 	watchlistService.LogActivity(h.DB, gCtx.Guild.GuildID, nil, gCtx.Session.UserID, gCtx.Session.DisplayName,
-		models.ActivityCategoryBet, "resolve_bet", bet.Description, fmt.Sprintf("Winner: %s (payout %.1f pts)", winLabel, totalPayout))
+		models.ActivityCategoryBet, "resolve_bet", settled.Bet.Description, fmt.Sprintf("Winner: %s (payout %.1f pts)", winLabel, totalPayout))
 
 	return winLabel, math.Round(totalPayout*10) / 10, nil
 }
@@ -542,6 +553,10 @@ func (h *Handler) HandleResolveWebBet(w http.ResponseWriter, r *http.Request) {
 	winLabel, totalPayout, err := h.resolveBinaryBet(gCtx, &bet, body.WinningOption,
 		fmt.Sprintf("Winning option: **%s** (resolved via web console)", winLabelPreview))
 	if err != nil {
+		if errors.Is(err, betService.ErrBetAlreadyResolved) {
+			writeError(w, http.StatusBadRequest, "Bet is already resolved")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -590,6 +605,10 @@ func (h *Handler) HandleAutoResolveRatingBet(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, "No server ratings have been submitted for this title yet. Collect at least 1 rating first.")
 			return
 		}
+		if errors.Is(err, betService.ErrBetAlreadyResolved) {
+			writeError(w, http.StatusBadRequest, "Bet is already resolved")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -610,7 +629,7 @@ func (h *Handler) HandleListCFBGames(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, betService.ErrPremiumRequired.Error())
 		return
 	}
-	forceRefresh := r.URL.Query().Get("refresh") == "1"
+	forceRefresh := gCtx.Mutual.IsAdmin && r.URL.Query().Get("refresh") == "1"
 	games, err := betService.ListUpcomingCFBGames(h.DB, gCtx.Guild.GuildID, forceRefresh)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load CFB games: %v", err))
@@ -627,7 +646,7 @@ func (h *Handler) HandleListCBBGames(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, betService.ErrPremiumRequired.Error())
 		return
 	}
-	forceRefresh := r.URL.Query().Get("refresh") == "1"
+	forceRefresh := gCtx.Mutual.IsAdmin && r.URL.Query().Get("refresh") == "1"
 	games, err := betService.ListUpcomingCBBGames(h.DB, gCtx.Guild.GuildID, forceRefresh)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load CBB games: %v", err))

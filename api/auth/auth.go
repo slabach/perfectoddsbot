@@ -390,9 +390,11 @@ func (m *Manager) FetchUserMutualGuilds(sess *SessionData) ([]MutualGuild, error
 
 	botGuildIDs := make(map[string]bool)
 	if m.Session != nil && m.Session.State != nil {
+		m.Session.State.RLock()
 		for _, g := range m.Session.State.Guilds {
 			botGuildIDs[g.ID] = true
 		}
+		m.Session.State.RUnlock()
 	}
 	if m.DB != nil {
 		var dbGuilds []models.Guild
@@ -517,6 +519,10 @@ func (m *Manager) RequireGuildAdmin(next http.HandlerFunc) http.HandlerFunc {
 
 func GetGuildCtx(r *http.Request) *GuildRequestContext {
 	return r.Context().Value(ctxKeyGuild).(*GuildRequestContext)
+}
+
+func WithGuildCtx(r *http.Request, gCtx *GuildRequestContext) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ctxKeyGuild, gCtx))
 }
 
 func GetSession(r *http.Request) *SessionData {

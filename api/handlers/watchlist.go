@@ -204,6 +204,11 @@ func (h *Handler) HandleCreateList(w http.ResponseWriter, r *http.Request) {
 	if body.SpinCount < 0 {
 		body.SpinCount = 0
 	}
+	chID := strings.TrimSpace(body.ChannelID)
+	if err := h.validateGuildChannel(gCtx.Guild.GuildID, chID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	list := models.WatchlistList{
 		GuildID:            gCtx.Guild.GuildID,
@@ -214,7 +219,7 @@ func (h *Handler) HandleCreateList(w http.ResponseWriter, r *http.Request) {
 		AllowedMediaTypes:  typesNorm,
 		MaxItemsPerUser:    body.MaxItemsPerUser,
 		BettingEnabled:     betting,
-		ChannelID:          body.ChannelID,
+		ChannelID:          chID,
 		ScheduleType:       schedType,
 		ScheduleDay:        body.ScheduleDay,
 		ScheduleHour:       body.ScheduleHour,
@@ -295,7 +300,12 @@ func (h *Handler) HandleUpdateList(w http.ResponseWriter, r *http.Request) {
 		list.BettingEnabled = *body.BettingEnabled
 	}
 	if body.ChannelID != nil {
-		list.ChannelID = strings.TrimSpace(*body.ChannelID)
+		chID := strings.TrimSpace(*body.ChannelID)
+		if err := h.validateGuildChannel(gCtx.Guild.GuildID, chID); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		list.ChannelID = chID
 	}
 	if body.AutoCreateThread != nil {
 		list.AutoCreateThread = *body.AutoCreateThread

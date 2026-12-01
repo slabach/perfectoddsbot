@@ -10,10 +10,13 @@ import (
 	"perfectOddsBot/models/external"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
+
+var externalHTTPClient = &http.Client{Timeout: 12 * time.Second}
 
 func IsAdmin(s *discordgo.Session, i *discordgo.InteractionCreate) bool {
 	if i.Member == nil {
@@ -187,10 +190,12 @@ func GetUsernameWithDB(db *gorm.DB, s *discordgo.Session, guildId string, userId
 		}
 	}
 
-	if guild, err := s.State.Guild(guildId); err == nil && guild != nil {
-		for _, member := range guild.Members {
-			if member.User != nil && member.User.ID == userId {
-				return GetUsernameFromUser(member.User)
+	if s != nil && s.State != nil {
+		if guild, err := s.State.Guild(guildId); err == nil && guild != nil {
+			for _, member := range guild.Members {
+				if member.User != nil && member.User.ID == userId {
+					return GetUsernameFromUser(member.User)
+				}
 			}
 		}
 	}
@@ -217,14 +222,13 @@ func CFBDWrapper(requestUrl string) (*http.Response, error) {
 		}
 	}
 
-	client := &http.Client{}
 	req, err := http.NewRequest("GET", requestUrl, nil)
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", cfbdKey))
-	resp, err := client.Do(req)
+	resp, err := externalHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -237,13 +241,12 @@ func CFBDWrapper(requestUrl string) (*http.Response, error) {
 }
 
 func ESPNWrapper(requestUrl string) (*http.Response, error) {
-	client := &http.Client{}
 	req, err := http.NewRequest("GET", requestUrl, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := client.Do(req)
+	resp, err := externalHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -274,14 +277,13 @@ func PFWrapper(requestUrl string) (*http.Response, error) {
 		}
 	}
 
-	client := &http.Client{}
 	req, err := http.NewRequest("GET", requestUrl, nil)
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Add("X-Api-Key", fmt.Sprintf("%s", pfKey))
-	resp, err := client.Do(req)
+	resp, err := externalHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +326,18 @@ func PickLine(lines []external.CFBD_Line) (*external.CFBD_Line, error) {
 	return nil, errors.New("no line selected")
 }
 
+func hasValidESPNOdds(line *external.ESPN_Line) bool {
+	if line == nil {
+		return false
+	}
+	hasSpread := line.Spread != 0 ||
+		strings.EqualFold(strings.TrimSpace(line.Details), "EVEN") ||
+		line.HomeTeamOdds.SpreadOdds != 0 ||
+		line.AwayTeamOdds.SpreadOdds != 0
+	hasML := line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0
+	return hasSpread || hasML
+}
+
 func PickESPNLine(lines external.ESPN_Lines) (*external.ESPN_Line, error) {
 	preferredProviders := []string{
 		"ESPN BET",
@@ -348,7 +362,7 @@ func PickESPNLine(lines external.ESPN_Lines) (*external.ESPN_Line, error) {
 	for _, provider := range preferredProviders {
 		for idx := range lines.Items {
 			line := &lines.Items[idx]
-			if strings.EqualFold(strings.TrimSpace(line.Provider.Name), provider) {
+			if strings.EqualFold(strings.TrimSpace(line.Provider.Name), provider) && hasValidESPNOdds(line) {
 				return line, nil
 			}
 		}
@@ -363,12 +377,9 @@ func PickESPNLine(lines external.ESPN_Lines) (*external.ESPN_Line, error) {
 	}
 	for idx := range lines.Items {
 		line := &lines.Items[idx]
-		if line.Spread != 0 || strings.TrimSpace(line.Details) != "" {
+		if hasValidESPNOdds(line) {
 			return line, nil
 		}
-	}
-	if len(lines.Items) > 0 {
-		return &lines.Items[0], nil
 	}
 
 	return nil, errors.New("no line selected")

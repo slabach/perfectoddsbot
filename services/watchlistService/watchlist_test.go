@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -176,6 +177,27 @@ func TestBuildListViewComponentsUniqueCustomIDs(t *testing.T) {
 				}
 				seen[id] = true
 			}
+		}
+	}
+}
+
+func TestTruncateRuneSafeAndCustomIDBounds(t *testing.T) {
+	emojiTitle := "🎬🍿 Amélie — 東京物語 — Café — Very Long International Title"
+	out := truncate(emojiTitle, 15)
+	if !utf8.ValidString(out) {
+		t.Fatalf("truncate produced invalid UTF-8: %q", out)
+	}
+	if len([]rune(out)) != 15 {
+		t.Errorf("expected 15 runes, got %d (%q)", len([]rune(out)), out)
+	}
+
+	longTag := strings.Repeat("a", 80)
+	rows := BuildListViewComponents(12345, models.WatchlistStatusUnwatched, "movie", longTag, 1, 5)
+	row := rows[0].(discordgo.ActionsRow)
+	for _, c := range row.Components {
+		btn := c.(discordgo.Button)
+		if len(btn.CustomID) > 100 {
+			t.Errorf("CustomID exceeded Discord's 100-char limit (%d): %q", len(btn.CustomID), btn.CustomID)
 		}
 	}
 }

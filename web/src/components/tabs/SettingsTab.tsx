@@ -5,6 +5,7 @@ import { GuildSettingsPayload, TeamOption, WatchlistList } from '../../types';
 
 interface Props {
   guildId: string;
+  onSettingsSaved?: () => void;
 }
 
 type ScheduleType = 'none' | 'monthly' | 'weekly';
@@ -83,7 +84,7 @@ function listToForm(l: WatchlistList): ListFormState {
   };
 }
 
-export const SettingsTab: React.FC<Props> = ({ guildId }) => {
+export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
   const [data, setData] = useState<GuildSettingsPayload | null>(null);
   const [lists, setLists] = useState<WatchlistList[]>([]);
   const [teams, setTeams] = useState<TeamOption[]>([]);
@@ -92,6 +93,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId }) => {
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [savingList, setSavingList] = useState(false);
+  const [creatingList, setCreatingList] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,14 +106,21 @@ export const SettingsTab: React.FC<Props> = ({ guildId }) => {
   const [editForm, setEditForm] = useState<ListFormState>(() => defaultListForm());
 
   const load = async () => {
+    setError(null);
     try {
-      const [sRes, lRes] = await Promise.all([
-        apiFetch<GuildSettingsPayload>(`/api/guilds/${guildId}/settings`),
-        apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`),
-      ]);
+      const sRes = await apiFetch<GuildSettingsPayload>(`/api/guilds/${guildId}/settings`);
       setData(sRes);
-      setLists(lRes.lists || []);
       setDirty(false);
+      if (sRes.settings.watchlistExpansion) {
+        try {
+          const lRes = await apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`);
+          setLists(lRes.lists || []);
+        } catch {
+          setLists([]);
+        }
+      } else {
+        setLists([]);
+      }
     } catch (e: any) {
       setError(e.message);
     }
@@ -211,6 +220,14 @@ export const SettingsTab: React.FC<Props> = ({ guildId }) => {
       setData(updated);
       setDirty(false);
       setBanner('Server settings saved.');
+      onSettingsSaved?.();
+      if (updated.settings.watchlistExpansion) {
+        apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`)
+          .then((res) => setLists(res.lists || []))
+          .catch(() => setLists([]));
+      } else {
+        setLists([]);
+      }
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -220,6 +237,8 @@ export const SettingsTab: React.FC<Props> = ({ guildId }) => {
 
   const handleCreateList = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingList) return;
+    setCreatingList(true);
     setError(null);
     setBanner(null);
     try {
@@ -246,6 +265,8 @@ export const SettingsTab: React.FC<Props> = ({ guildId }) => {
       load();
     } catch (err: any) {
       setError(err.message);
+    } finally {
+      setCreatingList(false);
     }
   };
 
@@ -548,7 +569,13 @@ export const SettingsTab: React.FC<Props> = ({ guildId }) => {
     </>
   );
 
-  if (!data) return <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading settings...</div>;
+  if (!data) {
+    return error ? (
+      <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>
+    ) : (
+      <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading settings...</div>
+    );
+  }
   const s = data.settings;
 
   const paidExpansions = [
@@ -1037,9 +1064,10 @@ export const SettingsTab: React.FC<Props> = ({ guildId }) => {
               </button>
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer"
+                disabled={creatingList}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer disabled:opacity-50"
               >
-                <Plus className="w-4 h-4" /> Create List
+                <Plus className="w-4 h-4" /> {creatingList ? 'Creating...' : 'Create List'}
               </button>
             </div>
           </form>

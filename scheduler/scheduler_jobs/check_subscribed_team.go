@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
@@ -62,7 +63,7 @@ func CheckSubscribedCFBTeam(s *discordgo.Session, db *gorm.DB) (err error) {
 		}
 		target := strings.TrimSpace(*guild.SubscribedTeam)
 		for _, game := range cfbdList {
-			if game.HomeScore != nil && game.AwayScore != nil {
+			if (game.HomeScore != nil && game.AwayScore != nil) || !game.StartDate.After(time.Now().UTC()) {
 				continue
 			}
 			if strings.EqualFold(strings.TrimSpace(game.HomeTeam), target) || strings.EqualFold(strings.TrimSpace(game.AwayTeam), target) {

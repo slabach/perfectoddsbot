@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"gorm.io/gorm"
 )
 
 type teamOptionDTO struct {
@@ -166,11 +167,20 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		g.WatchlistExpansion = *body.WatchlistExpansion
 	}
 	if body.WatchlistChannelID != nil {
-		g.WatchlistChannelID = strings.TrimSpace(*body.WatchlistChannelID)
+		chID := strings.TrimSpace(*body.WatchlistChannelID)
+		if err := h.validateGuildChannel(g.GuildID, chID); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		g.WatchlistChannelID = chID
 	}
 	if body.WatchlistRegion != nil {
 		reg := strings.ToUpper(strings.TrimSpace(*body.WatchlistRegion))
-		if len(reg) == 2 {
+		if reg != "" {
+			if len(reg) != 2 {
+				writeError(w, http.StatusBadRequest, "Watchlist region must be a 2-letter country code (e.g. US, CA, GB)")
+				return
+			}
 			g.WatchlistRegion = reg
 		}
 	}
@@ -184,7 +194,12 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		g.WatchlistRewardRate = *body.WatchlistRewardRate
 	}
 	if body.BetChannelID != nil {
-		g.BetChannelID = strings.TrimSpace(*body.BetChannelID)
+		chID := strings.TrimSpace(*body.BetChannelID)
+		if err := h.validateGuildChannel(g.GuildID, chID); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		g.BetChannelID = chID
 	}
 	if body.PointsPerMessage != nil && *body.PointsPerMessage >= 0 {
 		g.PointsPerMessage = *body.PointsPerMessage
@@ -297,20 +312,68 @@ func (h *Handler) HandleDangerWipeWatchlist(w http.ResponseWriter, r *http.Reque
 
 	guildID := gCtx.Guild.GuildID
 	if body.ListID != nil && *body.ListID > 0 {
-		h.DB.Where("list_id = ? AND guild_id = ?", *body.ListID, guildID).Delete(&models.WatchlistItem{})
+		if err := h.DB.Transaction(func(tx *gorm.DB) error {
+			itemIDsSub := tx.Model(&models.WatchlistItem{}).Select("id").
+				Where("list_id = ? AND guild_id = ?", *body.ListID, guildID)
+			if err := tx.Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistItemTag{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Unscoped().Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistRating{}).Error; err != nil {
+				return err
+			}
+			return tx.Where("list_id = ? AND guild_id = ?", *body.ListID, guildID).Delete(&models.WatchlistItem{}).Error
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, "Failed to clear watchlist")
+			return
+		}
 		watchlistService.LogActivity(h.DB, guildID, body.ListID, gCtx.Session.UserID, gCtx.Session.DisplayName,
 			models.ActivityCategoryConsole, "clear_list", fmt.Sprintf("List #%d", *body.ListID), "Cleared all entries from list")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
 
-	h.DB.Where("guild_id = ?", guildID).Delete(&models.WatchlistRating{})
-	h.DB.Where("guild_id = ?", guildID).Delete(&models.WatchlistPoll{})
-	h.DB.Where("guild_id = ?", guildID).Delete(&models.WatchlistSpinPool{})
-	h.DB.Where("guild_id = ?", guildID).Delete(&models.WatchlistItem{})
-	h.DB.Where("guild_id = ?", guildID).Delete(&models.WatchlistTag{})
-	h.DB.Where("guild_id = ? AND is_personal = ?", guildID, false).Delete(&models.WatchlistList{})
-	h.DB.Where("guild_id = ?", guildID).Delete(&models.WatchlistActivity{})
+	if err := h.DB.Transaction(func(tx *gorm.DB) error {
+		pollIDsSub := tx.Model(&models.WatchlistPoll{}).Select("id").Where("guild_id = ?", guildID)
+		poolIDsSub := tx.Model(&models.WatchlistSpinPool{}).Select("id").Where("guild_id = ?", guildID)
+		itemIDsSub := tx.Model(&models.WatchlistItem{}).Select("id").Where("guild_id = ?", guildID)
+
+		if err := tx.Where("poll_id IN (?)", pollIDsSub).Delete(&models.WatchlistPollVote{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("poll_id IN (?)", pollIDsSub).Delete(&models.WatchlistPollOption{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("pool_id IN (?)", poolIDsSub).Delete(&models.WatchlistSpinWager{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistItemTag{}).Error; err != nil {
+			return err
+		}
+		// Hard-delete ratings & tags so unique indexes (idx_tag_guild_slug, idx_rating_item_user)
+		// never collide with soft-deleted rows when re-adding tags/ratings later.
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistRating{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("guild_id = ?", guildID).Delete(&models.WatchlistPoll{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("guild_id = ?", guildID).Delete(&models.WatchlistSpinPool{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("guild_id = ?", guildID).Delete(&models.WatchlistItem{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistTag{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("guild_id = ? AND is_personal = ?", guildID, false).Delete(&models.WatchlistList{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("guild_id = ?", guildID).Delete(&models.WatchlistActivity{}).Error
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to wipe watchlist data")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

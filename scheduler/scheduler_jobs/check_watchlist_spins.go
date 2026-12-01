@@ -66,6 +66,11 @@ func CheckWatchlistSpins(s *discordgo.Session, db *gorm.DB) error {
 		advanceListNextSpin(db, &list, now)
 
 		go func(l models.WatchlistList, ch string) {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("Recovered panic in scheduled spin for list %d: %v", l.ID, r)
+				}
+			}()
 			if _, spinErr := watchlistService.ExecuteWheelSpin(s, db, &l, ch, "scheduler", "Scheduled Spin", true); spinErr != nil {
 				log.Printf("Error executing scheduled spin for list %d: %v", l.ID, spinErr)
 			}
@@ -78,7 +83,9 @@ func CheckWatchlistSpins(s *discordgo.Session, db *gorm.DB) error {
 func advanceListNextSpin(db *gorm.DB, list *models.WatchlistList, now time.Time) {
 	next, err := watchlistService.ComputeNextSpinAt(list.ScheduleType, list.ScheduleDay, list.ScheduleHour, list.ScheduleTimezone, now)
 	if err != nil {
-		log.Printf("Error computing next spin for list %d: %v", list.ID, err)
+		log.Printf("Error computing next spin for list %d (clearing next_spin_at to avoid retry loop): %v", list.ID, err)
+		list.NextSpinAt = nil
+		db.Model(&models.WatchlistList{}).Where("id = ?", list.ID).Update("next_spin_at", nil)
 		return
 	}
 	list.NextSpinAt = next

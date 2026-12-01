@@ -12,9 +12,11 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
   const [history, setHistory] = useState<CardHistoryItem[]>([]);
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     apiFetch<{ inventory: CardInventoryItem[]; history: CardHistoryItem[]; config: any }>(
       `/api/guilds/${guildId}/cards`
     )
@@ -23,10 +25,12 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
         setHistory(res.history || []);
         setConfig(res.config || null);
       })
+      .catch((e: any) => setError(e.message || 'Failed to load cards'))
       .finally(() => setLoading(false));
   }, [guildId]);
 
   if (loading) return <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading cards...</div>;
+  if (error) return <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>;
 
   return (
     <div className="space-y-5">

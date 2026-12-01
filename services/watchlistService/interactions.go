@@ -103,6 +103,10 @@ func handleAddPickSelect(s *discordgo.Session, i *discordgo.InteractionCreate, d
 	if err != nil {
 		return err
 	}
+	if !list.IsPersonal && !guild.WatchlistExpansion {
+		respondEphemeral(s, i, "Watchlist features are currently disabled for this server.")
+		return nil
+	}
 
 	userID, username := interactionUser(i)
 	if list.IsPersonal && list.OwnerDiscordID != userID {
@@ -115,21 +119,46 @@ func handleAddPickSelect(s *discordgo.Session, i *discordgo.InteractionCreate, d
 		region = "US"
 	}
 
+	// Defer component update before TMDB call so slow lookups never expire the interaction.
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredMessageUpdate,
+	})
+
 	details, err := GetMediaProvider().GetDetails(ref.MediaType, ref.ExternalID, region)
 	if err != nil {
-		respondEphemeral(s, i, fmt.Sprintf("Failed to load title details: %v", err))
+		msg := fmt.Sprintf("Failed to load title details: %v", err)
+		emptyComps := []discordgo.MessageComponent{}
+		_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg, Components: &emptyComps})
 		return nil
 	}
 
 	res, err := AddItemToList(db, guild, &list, userID, username, details, rawTags)
 	if err != nil {
-		respondEphemeral(s, i, err.Error())
+		msg := err.Error()
+		emptyComps := []discordgo.MessageComponent{}
+		_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg, Components: &emptyComps})
 		return nil
 	}
 
 	embed := BuildItemAddedEmbed(&list, res.Item, res.ActiveUserCount, res.PointsAwarded)
 	components := BuildItemActionComponents(&list, res.Item)
-	return updateComponentWithEmbed(s, i, embed, components, "")
+	if !list.IsPersonal && i.ChannelID != "" {
+		if _, sendErr := s.ChannelMessageSendComplex(i.ChannelID, &discordgo.MessageSend{
+			Embeds:     []*discordgo.MessageEmbed{embed},
+			Components: components,
+		}); sendErr == nil {
+			msg := fmt.Sprintf("✅ Added **%s** to **%s**!", res.Item.Title, list.Name)
+			emptyComps := []discordgo.MessageComponent{}
+			_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg, Components: &emptyComps})
+			return nil
+		}
+	}
+	embeds := []*discordgo.MessageEmbed{embed}
+	_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		Embeds:     &embeds,
+		Components: &components,
+	})
+	return nil
 }
 
 func handleListPagination(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {

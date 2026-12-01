@@ -397,13 +397,23 @@ func ClosePoll(s *discordgo.Session, db *gorm.DB, poll *models.WatchlistPoll, ac
 	counts, uniqueVoters := getPollVoteCounts(db, poll.ID)
 	res := ResolvePollWinner(poll.Options, counts)
 
-	poll.Closed = true
+	updates := map[string]interface{}{
+		"closed": true,
+	}
 	if res.WinnerOption != nil && res.WinnerOption.WatchlistItemID != nil {
+		updates["winner_item_id"] = *res.WinnerOption.WatchlistItemID
 		poll.WinnerItemID = res.WinnerOption.WatchlistItemID
 	}
-	if err := db.Save(poll).Error; err != nil {
-		return nil, err
+	claim := db.Model(&models.WatchlistPoll{}).
+		Where("id = ? AND closed = ?", poll.ID, false).
+		Updates(updates)
+	if claim.Error != nil {
+		return nil, claim.Error
 	}
+	if claim.RowsAffected == 0 {
+		return nil, errors.New("poll is already closed")
+	}
+	poll.Closed = true
 
 	listName := "Watchlist"
 	var list models.WatchlistList
@@ -682,12 +692,43 @@ func handlePollSelectWinnerButton(s *discordgo.Session, i *discordgo.Interaction
 	}
 
 	var item models.WatchlistItem
-	if err := db.Preload("List").First(&item, itemID).Error; err != nil {
+	if err := db.Preload("List").Where("id = ? AND guild_id = ?", itemID, i.GuildID).First(&item).Error; err != nil {
 		respondEphemeral(s, i, "Winning title no longer exists.")
 		return nil
 	}
+	if item.Status == models.WatchlistStatusWatching {
+		respondEphemeral(s, i, fmt.Sprintf("🍿 **%s** is already set as **Now Watching**!", item.Title))
+		return nil
+	}
 
-	graduated, err := ApplySpinSelection(db, &item.List, &item, time.Now().UTC())
+	now := time.Now().UTC()
+	var graduated []string
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var priorWatching []models.WatchlistItem
+		if findErr := tx.Where("list_id = ? AND status = ? AND id <> ?",
+			item.ListID, models.WatchlistStatusWatching, item.ID).Find(&priorWatching).Error; findErr != nil {
+			return findErr
+		}
+		for _, prev := range priorWatching {
+			graduated = append(graduated, prev.Title)
+		}
+		if len(priorWatching) > 0 {
+			if updErr := tx.Model(&models.WatchlistItem{}).
+				Where("list_id = ? AND status = ? AND id <> ?", item.ListID, models.WatchlistStatusWatching, item.ID).
+				Updates(map[string]interface{}{
+					"status":     models.WatchlistStatusWatched,
+					"watched_at": now,
+				}).Error; updErr != nil {
+				return updErr
+			}
+		}
+		return tx.Model(&models.WatchlistItem{}).
+			Where("id = ?", item.ID).
+			Updates(map[string]interface{}{
+				"status":      models.WatchlistStatusWatching,
+				"selected_at": now,
+			}).Error
+	})
 	if err != nil {
 		respondEphemeral(s, i, fmt.Sprintf("Failed updating winner status: %v", err))
 		return nil
@@ -704,6 +745,16 @@ func handlePollSelectWinnerButton(s *discordgo.Session, i *discordgo.Interaction
 	if len(graduated) > 0 {
 		msg += fmt.Sprintf("\nPrevious pick moved to Watched: %s.", strings.Join(graduated, ", "))
 	}
-	respondEphemeral(s, i, msg)
+
+	// Remove the Select Winner button from the closed poll message to prevent duplicate clicks.
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Components: []discordgo.MessageComponent{},
+		},
+	})
+	if s != nil && i.ChannelID != "" {
+		_, _ = s.ChannelMessageSend(i.ChannelID, msg)
+	}
 	return nil
 }

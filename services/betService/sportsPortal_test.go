@@ -153,6 +153,38 @@ func TestBuildCBBGameOption(t *testing.T) {
 	if _, ok := buildCBBGameOption(ev, line, now); ok {
 		t.Errorf("expected STATUS_FINAL CBB game to be skipped")
 	}
+
+	// In-progress / postponed game should be skipped
+	ev.Competitions[0].Status.Type.Name = "STATUS_IN_PROGRESS"
+	ev.Competitions[0].Status.Type.State = "in"
+	if _, ok := buildCBBGameOption(ev, line, now); ok {
+		t.Errorf("expected in-progress CBB game to be skipped")
+	}
+
+	// Moneyline-only game (zero spread & empty details) should expose Spread=nil, not +0.5
+	ev.Competitions[0].Status.Type.Name = "STATUS_SCHEDULED"
+	ev.Competitions[0].Status.Type.State = "pre"
+	mlOnlyLine := &external.ESPN_Line{
+		Spread: 0,
+		HomeTeamOdds: external.TeamOdds{MoneyLine: -150},
+		AwayTeamOdds: external.TeamOdds{MoneyLine: 130},
+	}
+	mlOpt, ok := buildCBBGameOption(ev, mlOnlyLine, now)
+	if !ok || mlOpt == nil {
+		t.Fatalf("expected ML-only CBB option to succeed")
+	}
+	if mlOpt.Spread != nil {
+		t.Errorf("expected Spread=nil for ML-only CBB game, got %v", *mlOpt.Spread)
+	}
+	if mlOpt.FormattedSpread != "Moneyline only" {
+		t.Errorf("expected 'Moneyline only' label, got %q", mlOpt.FormattedSpread)
+	}
+
+	// Empty ESPN stub (zero spread, no ML) must be rejected
+	emptyStub := &external.ESPN_Line{}
+	if _, ok := buildCBBGameOption(ev, emptyStub, now); ok {
+		t.Errorf("expected empty ESPN odds stub to be rejected")
+	}
 }
 
 func TestAttachExistingSportsBets(t *testing.T) {

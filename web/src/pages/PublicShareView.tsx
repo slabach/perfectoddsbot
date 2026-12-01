@@ -20,9 +20,19 @@ export const PublicShareView: React.FC<{ token: string }> = ({ token }) => {
   const [tab, setTab] = useState<'watchlist' | 'insights'>('watchlist');
 
   useEffect(() => {
+    let active = true;
+    setData(null);
+    setError(null);
     apiFetch<SharePayload>(`/api/share/${encodeURIComponent(token)}`)
-      .then(setData)
-      .catch((e) => setError(e.message));
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch((e) => {
+        if (active) setError(e.message);
+      });
+    return () => {
+      active = false;
+    };
   }, [token]);
 
   return (

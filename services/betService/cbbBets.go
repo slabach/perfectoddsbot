@@ -231,76 +231,44 @@ func CreateCBBBetSelector(s *discordgo.Session, i *discordgo.InteractionCreate, 
 		return
 	}
 
-	events, err := extService.GetCbbGames()
-	if err != nil {
+	// Defer immediately so concurrent ESPN odds fetches never hit Discord's 3-second deadline.
+	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+	}); err != nil {
 		common.SendError(s, i, err, db)
 		return
 	}
 
+	games, err := ListUpcomingCBBGames(db, i.GuildID, false)
+	if err != nil {
+		msg := fmt.Sprintf("Failed to load upcoming CBB games: %v", err)
+		_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg})
+		return
+	}
+
 	var selectOptions []discordgo.SelectMenuOption
-	for _, event := range events {
-		gameStartTime, timeErr := parseCBBGameStartTime(event.Date)
-		if timeErr != nil || !isFutureCBBGame(gameStartTime) {
-			continue
+	for _, g := range games {
+		label := fmt.Sprintf("%s @ %s", g.AwayTeam, g.HomeTeam)
+		if len([]rune(label)) > 100 {
+			label = string([]rune(label)[:97]) + "..."
 		}
-		if len(event.Competitions) > 0 && event.Competitions[0].Status.Type.Name != "STATUS_FINAL" {
-			homeTeam := ""
-			awayTeam := ""
-			for _, competitor := range event.Competitions[0].Competitors {
-				if competitor.HomeAway == "home" {
-					homeTeam = competitor.Team.ShortDisplayName
-				}
-				if competitor.HomeAway == "away" {
-					awayTeam = competitor.Team.ShortDisplayName
-				}
-			}
-
-			eventID, err := strconv.Atoi(event.ID)
-			if err != nil {
-				continue
-			}
-
-			linesList, err := extService.GetCbbLines(eventID)
-			if err != nil {
-				continue
-			}
-
-			line, lineErr := common.PickESPNLine(linesList)
-			if lineErr != nil {
-				continue
-			}
-
-			label := fmt.Sprintf("%s @ %s", awayTeam, homeTeam)
-			if len(label) > 100 {
-				label = label[:97] + "..."
-			}
-
-			description := line.Details
-			if len(description) > 100 {
-				description = description[:97] + "..."
-			}
-
-			selectOptions = append(selectOptions, discordgo.SelectMenuOption{
-				Label:       label,
-				Value:       event.ID,
-				Description: description,
-				Emoji:       nil,
-				Default:     false,
-			})
+		description := g.FormattedSpread
+		if description == "" {
+			description = "Line available"
 		}
+		if len([]rune(description)) > 100 {
+			description = string([]rune(description)[:97]) + "..."
+		}
+		selectOptions = append(selectOptions, discordgo.SelectMenuOption{
+			Label:       label,
+			Value:       g.GameID,
+			Description: description,
+		})
 	}
 
 	if len(selectOptions) == 0 {
-		err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "There are no games available to create bets for.",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
-		if err != nil {
-			common.SendError(s, i, err, db)
-		}
+		msg := "There are no games available to create bets for."
+		_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg})
 		return
 	}
 
@@ -308,12 +276,12 @@ func CreateCBBBetSelector(s *discordgo.Session, i *discordgo.InteractionCreate, 
 
 	var paginatedOptions [][]discordgo.SelectMenuOption
 	minValues := 1
-	for i := 0; i < len(selectOptions); i += 25 {
-		end := i + 25
+	for idx := 0; idx < len(selectOptions); idx += 25 {
+		end := idx + 25
 		if end > len(selectOptions) {
 			end = len(selectOptions)
 		}
-		paginatedOptions = append(paginatedOptions, selectOptions[i:end])
+		paginatedOptions = append(paginatedOptions, selectOptions[idx:end])
 	}
 
 	cbbPaginatedOptionsMu.Lock()
@@ -321,48 +289,46 @@ func CreateCBBBetSelector(s *discordgo.Session, i *discordgo.InteractionCreate, 
 	cbbPaginatedOptionsMu.Unlock()
 
 	currentPage := 0
-	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: fmt.Sprintf("Select a game (Page %d/%d):", currentPage+1, len(paginatedOptions)),
+	content := fmt.Sprintf("Select a game (Page %d/%d):", currentPage+1, len(paginatedOptions))
+	components := []discordgo.MessageComponent{
+		discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
-				discordgo.ActionsRow{
-					Components: []discordgo.MessageComponent{
-						discordgo.SelectMenu{
-							MenuType:    discordgo.StringSelectMenu,
-							CustomID:    fmt.Sprintf("create_cbb_bet_submit_%s", sessionID),
-							Placeholder: "Select a game",
-							MinValues:   &minValues,
-							MaxValues:   1,
-							Options:     paginatedOptions[currentPage],
-						},
-					},
-				},
-				discordgo.ActionsRow{
-					Components: []discordgo.MessageComponent{
-						discordgo.Button{
-							Label:    "Previous",
-							CustomID: fmt.Sprintf("create_cbb_bet_previous_page_%d_%s", currentPage, sessionID),
-							Style:    discordgo.PrimaryButton,
-							Disabled: true,
-						},
-						discordgo.Button{
-							Label:    "Next",
-							CustomID: fmt.Sprintf("create_cbb_bet_next_page_%d_%s", currentPage, sessionID),
-							Style:    discordgo.PrimaryButton,
-							Disabled: currentPage == len(paginatedOptions)-1,
-						},
-						discordgo.Button{
-							Label:    "Cancel",
-							CustomID: fmt.Sprintf("create_cbb_bet_cancel_%s", sessionID),
-							Style:    discordgo.DangerButton,
-						},
-					},
+				discordgo.SelectMenu{
+					MenuType:    discordgo.StringSelectMenu,
+					CustomID:    fmt.Sprintf("create_cbb_bet_submit_%s", sessionID),
+					Placeholder: "Select a game",
+					MinValues:   &minValues,
+					MaxValues:   1,
+					Options:     paginatedOptions[currentPage],
 				},
 			},
 		},
-	})
-	if err != nil {
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.Button{
+					Label:    "Previous",
+					CustomID: fmt.Sprintf("create_cbb_bet_previous_page_%d_%s", currentPage, sessionID),
+					Style:    discordgo.PrimaryButton,
+					Disabled: true,
+				},
+				discordgo.Button{
+					Label:    "Next",
+					CustomID: fmt.Sprintf("create_cbb_bet_next_page_%d_%s", currentPage, sessionID),
+					Style:    discordgo.PrimaryButton,
+					Disabled: currentPage == len(paginatedOptions)-1,
+				},
+				discordgo.Button{
+					Label:    "Cancel",
+					CustomID: fmt.Sprintf("create_cbb_bet_cancel_%s", sessionID),
+					Style:    discordgo.DangerButton,
+				},
+			},
+		},
+	}
+	if _, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		Content:    &content,
+		Components: &components,
+	}); err != nil {
 		common.SendError(s, i, err, db)
 		return
 	}

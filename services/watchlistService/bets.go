@@ -16,6 +16,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrNoRatingsSubmitted = errors.New("no server ratings have been submitted for this title yet")
@@ -312,10 +313,16 @@ func CloseRatingOUBetWagering(s *discordgo.Session, db *gorm.DB, bet *models.Bet
 	if bet == nil || bet.Paid {
 		return nil
 	}
-	bet.Active = false
-	if err := db.Model(bet).Update("active", false).Error; err != nil {
-		return err
+	res := db.Model(&models.Bet{}).
+		Where("id = ? AND paid = ? AND active = ?", bet.ID, false, true).
+		Update("active", false)
+	if res.Error != nil {
+		return res.Error
 	}
+	if res.RowsAffected == 0 {
+		return nil
+	}
+	bet.Active = false
 
 	var item *models.WatchlistItem
 	listName := "Watchlist"
@@ -485,63 +492,15 @@ func AutoResolveRatingBet(
 		}, nil
 	}
 
-	totalPayout := 0.0
-	lostPoolAmount := 0.0
-	var winnersLines, losersLines []string
-
-	err := db.Transaction(func(tx *gorm.DB) error {
-		var entries []models.BetEntry
-		if err := tx.Where("bet_id = ?", bet.ID).Find(&entries).Error; err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			var user models.User
-			if err := tx.First(&user, entry.UserID).Error; err != nil {
-				continue
-			}
-			uname := user.DiscordID
-			if user.Username != nil && *user.Username != "" {
-				uname = *user.Username
-			}
-			if entry.Option == outcome {
-				payout := common.CalculatePayout(entry.Amount, entry.Option, *bet)
-				user.Points += payout
-				user.TotalBetsWon++
-				user.TotalPointsWon += payout
-				totalPayout += payout
-				winnersLines = append(winnersLines, fmt.Sprintf("%s — Won **%.1f** pts", uname, payout))
-			} else {
-				user.TotalBetsLost++
-				user.TotalPointsLost += float64(entry.Amount)
-				lostPoolAmount += float64(entry.Amount)
-				losersLines = append(losersLines, fmt.Sprintf("%s — Lost **%d** pts", uname, entry.Amount))
-			}
-			if err := tx.Save(&user).Error; err != nil {
-				return err
-			}
-		}
-		if lostPoolAmount > 0 {
-			if err := tx.Model(&models.Guild{}).Where("guild_id = ?", bet.GuildID).
-				UpdateColumn("pool", gorm.Expr("pool + ?", lostPoolAmount)).Error; err != nil {
-				return err
-			}
-		}
-		bet.Active = false
-		bet.Paid = true
-		return tx.Save(bet).Error
-	})
+	settled, err := betService.SettleBetByID(s, db, bet.GuildID, bet.ID, outcome)
 	if err != nil {
 		return nil, err
 	}
+	bet.Active = false
+	bet.Paid = true
 
-	if parlayErr := betService.UpdateParlaysOnBetResolution(s, db, bet.ID, outcome, 0); parlayErr != nil {
-		log.Printf("Error updating parlays for Rating O/U bet %d: %v", bet.ID, parlayErr)
-	}
-
-	winLabel := bet.Option1
-	if outcome == 2 {
-		winLabel = bet.Option2
-	}
+	winLabel := settled.WinningOptionName
+	totalPayout := settled.TotalPayout
 
 	summary := fmt.Sprintf("Server avg: **%.1f / 10** (%d ratings) vs **%.1f** line → Winner: **%s**",
 		avg, len(ratings), *bet.RatingOverUnder, winLabel)
@@ -556,8 +515,8 @@ func AutoResolveRatingBet(
 				bet.Description,
 				summary,
 				totalPayout,
-				strings.Join(winnersLines, "\n"),
-				strings.Join(losersLines, "\n"),
+				settled.WinnersList,
+				settled.LosersList,
 			)
 			_, _ = s.ChannelMessageSendEmbed(targetChan, resEmbed)
 		}
@@ -628,7 +587,7 @@ func handleAutoResolveRatingBetButton(s *discordgo.Session, i *discordgo.Interac
 	}
 
 	var bet models.Bet
-	if err := db.First(&bet, betID).Error; err != nil {
+	if err := db.Where("id = ? AND guild_id = ?", betID, i.GuildID).First(&bet).Error; err != nil {
 		respondEphemeral(s, i, "Bet not found.")
 		return nil
 	}
@@ -656,8 +615,11 @@ func handleAutoResolveRatingBetButton(s *discordgo.Session, i *discordgo.Interac
 	outcome := EvaluateRatingOverUnder(avg, *bet.RatingOverUnder)
 
 	if outcome == 0 {
-		// Exact push: refund all bet entries cleanly
 		if err := RefundBinaryBetPush(db, &bet); err != nil {
+			if errors.Is(err, betService.ErrBetAlreadyResolved) {
+				respondEphemeral(s, i, "This bet has already been resolved and paid out.")
+				return nil
+			}
 			return err
 		}
 		messageService.CloseBetMessages(s, db, bet, fmt.Sprintf("🤝 Bet Pushed (Avg %.1f == %.1f) — Wagers Refunded", avg, *bet.RatingOverUnder))
@@ -665,33 +627,58 @@ func handleAutoResolveRatingBetButton(s *discordgo.Session, i *discordgo.Interac
 		return nil
 	}
 
-	betService.ResolveBetByID(s, i, betID, outcome, db)
-	winLabel := bet.Option1
-	if outcome == 2 {
-		winLabel = bet.Option2
+	settled, err := betService.SettleBetByID(s, db, i.GuildID, bet.ID, outcome)
+	if err != nil {
+		if errors.Is(err, betService.ErrBetAlreadyResolved) {
+			respondEphemeral(s, i, "This bet has already been resolved and paid out.")
+			return nil
+		}
+		return err
 	}
-	messageService.CloseBetMessages(s, db, bet, fmt.Sprintf("🏁 Bet Resolved — Winner: %s (Avg %.1f)", winLabel, avg))
+
+	summary := fmt.Sprintf("Server avg: **%.1f / 10** (%d ratings) vs **%.1f** line → Winner: **%s**",
+		avg, len(ratings), *bet.RatingOverUnder, settled.WinningOptionName)
+	embed := messageService.BuildBetResolutionEmbed(
+		settled.Bet.Description,
+		summary,
+		settled.TotalPayout,
+		settled.WinnersList,
+		settled.LosersList,
+	)
+	_ = respondWithEmbed(s, i, embed, nil, false)
+	messageService.CloseBetMessages(s, db, settled.Bet, fmt.Sprintf("🏁 Bet Resolved — Winner: %s (Avg %.1f)", settled.WinningOptionName, avg))
 	return nil
 }
 
 func RefundBinaryBetPush(db *gorm.DB, bet *models.Bet) error {
 	return db.Transaction(func(tx *gorm.DB) error {
+		claim := tx.Model(&models.Bet{}).
+			Where("id = ? AND paid = ?", bet.ID, false).
+			Updates(map[string]interface{}{
+				"paid":   true,
+				"active": false,
+			})
+		if claim.Error != nil {
+			return claim.Error
+		}
+		if claim.RowsAffected == 0 {
+			return betService.ErrBetAlreadyResolved
+		}
+
 		var entries []models.BetEntry
 		if err := tx.Where("bet_id = ?", bet.ID).Find(&entries).Error; err != nil {
 			return err
 		}
 		for _, entry := range entries {
-			var user models.User
-			if err := tx.First(&user, entry.UserID).Error; err == nil {
-				user.Points += float64(entry.Amount)
-				if err := tx.Save(&user).Error; err != nil {
-					return err
-				}
+			if err := tx.Model(&models.User{}).
+				Where("id = ?", entry.UserID).
+				UpdateColumn("points", gorm.Expr("points + ?", float64(entry.Amount))).Error; err != nil {
+				return err
 			}
 		}
 		bet.Active = false
 		bet.Paid = true
-		return tx.Save(bet).Error
+		return nil
 	})
 }
 
@@ -892,6 +879,17 @@ func PlaceSpinPoolWager(db *gorm.DB, guild *models.Guild, pool *models.Watchlist
 
 	var wager models.WatchlistSpinWager
 	err := db.Transaction(func(tx *gorm.DB) error {
+		var lockedPool models.WatchlistSpinPool
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedPool, pool.ID).Error; err != nil {
+			return err
+		}
+		if lockedPool.Resolved {
+			return errors.New("this prediction pool is already settled")
+		}
+		if lockedPool.Locked {
+			return errors.New("this prediction pool is locked")
+		}
+
 		var user models.User
 		res := tx.FirstOrCreate(&user, models.User{DiscordID: userID, GuildID: guild.GuildID})
 		if res.Error != nil {
@@ -899,16 +897,25 @@ func PlaceSpinPoolWager(db *gorm.DB, guild *models.Guild, pool *models.Watchlist
 		}
 		if res.RowsAffected == 1 {
 			user.Points = guild.StartingPoints
+			if err := tx.Save(&user).Error; err != nil {
+				return err
+			}
 		}
-		if user.Points < amount {
-			return fmt.Errorf("insufficient points (you have **%.1f** pts, tried to wager **%.0f** pts)", user.Points, amount)
+
+		updates := map[string]interface{}{
+			"points": gorm.Expr("points - ?", amount),
 		}
-		user.Points -= amount
 		if username != "" {
-			user.Username = &username
+			updates["username"] = username
 		}
-		if err := tx.Save(&user).Error; err != nil {
-			return err
+		deduct := tx.Model(&models.User{}).
+			Where("id = ? AND points >= ?", user.ID, amount).
+			Updates(updates)
+		if deduct.Error != nil {
+			return deduct.Error
+		}
+		if deduct.RowsAffected == 0 {
+			return fmt.Errorf("insufficient points (tried to wager **%.0f** pts)", amount)
 		}
 
 		wager = models.WatchlistSpinWager{
@@ -922,8 +929,10 @@ func PlaceSpinPoolWager(db *gorm.DB, guild *models.Guild, pool *models.Watchlist
 			return err
 		}
 
-		pool.TotalPool += amount
-		return tx.Model(&models.WatchlistSpinPool{}).Where("id = ?", pool.ID).Update("total_pool", pool.TotalPool).Error
+		pool.TotalPool = lockedPool.TotalPool + amount
+		return tx.Model(&models.WatchlistSpinPool{}).
+			Where("id = ?", pool.ID).
+			UpdateColumn("total_pool", gorm.Expr("total_pool + ?", amount)).Error
 	})
 	if err != nil {
 		return nil, err
@@ -1112,17 +1121,24 @@ func handleSpinPoolCancelButton(s *discordgo.Session, i *discordgo.InteractionCr
 	}
 
 	err = db.Transaction(func(tx *gorm.DB) error {
+		claim := tx.Model(&models.WatchlistSpinPool{}).
+			Where("id = ? AND resolved = ?", pool.ID, false).
+			Updates(map[string]interface{}{"locked": true, "resolved": true})
+		if claim.Error != nil {
+			return claim.Error
+		}
+		if claim.RowsAffected == 0 {
+			return betService.ErrBetAlreadyResolved
+		}
+
 		var wagers []models.WatchlistSpinWager
 		if err := tx.Where("pool_id = ? AND paid = ?", pool.ID, false).Find(&wagers).Error; err != nil {
 			return err
 		}
 		for _, w := range wagers {
-			var user models.User
-			if err := tx.First(&user, w.UserID).Error; err == nil {
-				user.Points += w.Amount
-				if err := tx.Save(&user).Error; err != nil {
-					return err
-				}
+			if err := tx.Model(&models.User{}).Where("id = ?", w.UserID).
+				UpdateColumn("points", gorm.Expr("points + ?", w.Amount)).Error; err != nil {
+				return err
 			}
 			if err := tx.Model(&models.WatchlistSpinWager{}).Where("id = ?", w.ID).Update("paid", true).Error; err != nil {
 				return err
@@ -1130,9 +1146,13 @@ func handleSpinPoolCancelButton(s *discordgo.Session, i *discordgo.InteractionCr
 		}
 		pool.Locked = true
 		pool.Resolved = true
-		return tx.Save(&pool).Error
+		return nil
 	})
 	if err != nil {
+		if errors.Is(err, betService.ErrBetAlreadyResolved) {
+			respondEphemeral(s, i, "This pool is already settled.")
+			return nil
+		}
 		return err
 	}
 
@@ -1166,20 +1186,36 @@ func SettleSpinPoolsForList(s *discordgo.Session, db *gorm.DB, list *models.Watc
 
 	for idx := range pools {
 		pool := &pools[idx]
+		var summary ParimutuelSummary
 		var wagers []models.WatchlistSpinWager
-		db.Where("pool_id = ? AND paid = ?", pool.ID, false).Find(&wagers)
-
-		summary := ComputeParimutuelPayouts(wagers, winner.ID)
 		winnerID := winner.ID
+		alreadySettled := false
 
 		err := db.Transaction(func(tx *gorm.DB) error {
+			claim := tx.Model(&models.WatchlistSpinPool{}).
+				Where("id = ? AND resolved = ?", pool.ID, false).
+				Updates(map[string]interface{}{
+					"locked":         true,
+					"resolved":       true,
+					"winner_item_id": winnerID,
+				})
+			if claim.Error != nil {
+				return claim.Error
+			}
+			if claim.RowsAffected == 0 {
+				alreadySettled = true
+				return nil
+			}
+
+			if err := tx.Where("pool_id = ? AND paid = ?", pool.ID, false).Find(&wagers).Error; err != nil {
+				return err
+			}
+			summary = ComputeParimutuelPayouts(wagers, winner.ID)
+
 			for _, p := range summary.Payouts {
-				var user models.User
-				if err := tx.First(&user, p.UserID).Error; err == nil {
-					user.Points += p.Payout
-					if err := tx.Save(&user).Error; err != nil {
-						return err
-					}
+				if err := tx.Model(&models.User{}).Where("id = ?", p.UserID).
+					UpdateColumn("points", gorm.Expr("points + ?", p.Payout)).Error; err != nil {
+					return err
 				}
 			}
 			if len(wagers) > 0 {
@@ -1190,10 +1226,13 @@ func SettleSpinPoolsForList(s *discordgo.Session, db *gorm.DB, list *models.Watc
 			pool.Locked = true
 			pool.Resolved = true
 			pool.WinnerItemID = &winnerID
-			return tx.Save(pool).Error
+			return nil
 		})
 		if err != nil {
 			log.Printf("Error settling spin pool %d: %v", pool.ID, err)
+			continue
+		}
+		if alreadySettled {
 			continue
 		}
 

@@ -1,0 +1,12 @@
+.git
+.env
+.vscode
+.idea
+.cache
+.gocache
+web/node_modules
+api/dist
+perfectOddsBot
+docs
+todo.md
+temp.md

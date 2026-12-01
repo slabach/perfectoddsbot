@@ -117,33 +117,69 @@ const ConsoleApp: React.FC = () => {
     return () => window.clearInterval(id);
   }, [backendStatus, checkSession]);
 
+  const overviewReqId = React.useRef(0);
+
   const loadOverview = (guildId: string) => {
+    const reqId = ++overviewReqId.current;
+    setError(null);
     apiFetch<GuildOverview>(`/api/guilds/${guildId}/overview`)
-      .then(setOverview)
-      .catch((e) => setError(e.message));
+      .then((res) => {
+        if (overviewReqId.current === reqId) {
+          setOverview(res);
+        }
+      })
+      .catch((e) => {
+        if (overviewReqId.current === reqId) {
+          setError(e.message || 'Failed to load server dashboard');
+        }
+      });
   };
 
   useEffect(() => {
     if (!selectedGuildId) {
       setOverview(null);
+      setError(null);
       return;
     }
+    setOverview(null);
     loadOverview(selectedGuildId);
   }, [selectedGuildId]);
 
+  useEffect(() => {
+    if (
+      overview &&
+      !overview.guild.watchlistExpansion &&
+      (tab === 'watchlist' || tab === 'insights' || tab === 'polls')
+    ) {
+      setTab('overview');
+    }
+  }, [overview, tab]);
+
   const handleLogout = async () => {
-    await apiFetch('/auth/logout', { method: 'POST' });
-    setAuth({ authenticated: false, oauthConfigured: auth?.oauthConfigured ?? true });
-    setGuilds([]);
-    setSelectedGuildId(null);
-    setOverview(null);
+    try {
+      await apiFetch('/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local session state even if network request fails
+    } finally {
+      setAuth({ authenticated: false, oauthConfigured: auth?.oauthConfigured ?? true });
+      setGuilds([]);
+      setSelectedGuildId(null);
+      setOverview(null);
+    }
   };
 
-  const navItems: Array<{ key: TabKey; label: string; group: 'watchlist' | 'bot' | 'admin'; icon: React.ReactNode; adminOnly?: boolean }> = [
+  const navItems: Array<{
+    key: TabKey;
+    label: string;
+    group: 'watchlist' | 'bot' | 'admin';
+    icon: React.ReactNode;
+    adminOnly?: boolean;
+    requiresWatchlist?: boolean;
+  }> = [
     { key: 'overview', label: 'Overview', group: 'watchlist', icon: <LayoutDashboard className="w-4 h-4" /> },
-    { key: 'watchlist', label: 'Watchlist', group: 'watchlist', icon: <Film className="w-4 h-4" /> },
-    { key: 'insights', label: 'Insights', group: 'watchlist', icon: <BarChart3 className="w-4 h-4" /> },
-    { key: 'polls', label: 'Polls & Spins', group: 'watchlist', icon: <Vote className="w-4 h-4" /> },
+    { key: 'watchlist', label: 'Watchlist', group: 'watchlist', icon: <Film className="w-4 h-4" />, requiresWatchlist: true },
+    { key: 'insights', label: 'Insights', group: 'watchlist', icon: <BarChart3 className="w-4 h-4" />, requiresWatchlist: true },
+    { key: 'polls', label: 'Polls & Spins', group: 'watchlist', icon: <Vote className="w-4 h-4" />, requiresWatchlist: true },
     { key: 'activity', label: 'Activity', group: 'watchlist', icon: <Activity className="w-4 h-4" /> },
     { key: 'betting', label: 'Betting', group: 'bot', icon: <Coins className="w-4 h-4" /> },
     { key: 'leaderboard', label: 'Leaderboards', group: 'bot', icon: <Trophy className="w-4 h-4" /> },
@@ -151,7 +187,10 @@ const ConsoleApp: React.FC = () => {
     { key: 'settings', label: 'Settings', group: 'admin', icon: <Settings className="w-4 h-4" />, adminOnly: true },
   ];
 
-  const visibleNav = navItems.filter((item) => !item.adminOnly || overview?.guild.isAdmin);
+  const watchlistOn = overview ? overview.guild.watchlistExpansion : true;
+  const visibleNav = navItems.filter(
+    (item) => (!item.adminOnly || overview?.guild.isAdmin) && (!item.requiresWatchlist || watchlistOn)
+  );
   const canLogin = backendStatus === 'ready' && auth?.oauthConfigured !== false;
 
   return (
@@ -461,9 +500,21 @@ const ConsoleApp: React.FC = () => {
               </div>
 
               {!overview ? (
-                <div className="text-center py-12 text-sm text-[var(--pf-muted)]">Loading server dashboard...</div>
+                error ? (
+                  <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400 flex items-center justify-between gap-3">
+                    <span>{error}</span>
+                    <button
+                      onClick={() => loadOverview(selectedGuildId)}
+                      className="rounded border border-red-400/40 px-3 py-1 text-xs font-semibold hover:bg-red-500/10 cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-center py-12 text-sm text-[var(--pf-muted)]">Loading server dashboard...</div>
+                )
               ) : (
-                <>
+                <div key={selectedGuildId} className="space-y-5">
                   {tab === 'overview' && (
                     <OverviewTab
                       overview={overview}
@@ -471,27 +522,35 @@ const ConsoleApp: React.FC = () => {
                       onJumpSettings={() => setTab('settings')}
                     />
                   )}
-                  {tab === 'watchlist' && (
+                  {tab === 'watchlist' && overview.guild.watchlistExpansion && (
                     <WatchlistTab
                       guildId={selectedGuildId}
                       isAdmin={overview.guild.isAdmin}
                       currentUserId={auth.user?.id || ''}
                     />
                   )}
-                  {tab === 'insights' && <InsightsTab guildId={selectedGuildId} />}
-                  {tab === 'polls' && <PollsTab guildId={selectedGuildId} isAdmin={overview.guild.isAdmin} />}
+                  {tab === 'insights' && overview.guild.watchlistExpansion && <InsightsTab guildId={selectedGuildId} />}
+                  {tab === 'polls' && overview.guild.watchlistExpansion && (
+                    <PollsTab guildId={selectedGuildId} isAdmin={overview.guild.isAdmin} />
+                  )}
                   {tab === 'activity' && <ActivityTab guildId={selectedGuildId} />}
                   {tab === 'betting' && (
                     <BettingTab
                       guildId={selectedGuildId}
                       isAdmin={overview.guild.isAdmin}
                       premiumEnabled={overview.guild.premiumEnabled}
+                      watchlistExpansion={overview.guild.watchlistExpansion}
                     />
                   )}
                   {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}
                   {tab === 'cards' && <CardsTab guildId={selectedGuildId} />}
-                  {tab === 'settings' && overview.guild.isAdmin && <SettingsTab guildId={selectedGuildId} />}
-                </>
+                  {tab === 'settings' && overview.guild.isAdmin && (
+                    <SettingsTab
+                      guildId={selectedGuildId}
+                      onSettingsSaved={() => loadOverview(selectedGuildId)}
+                    />
+                  )}
+                </div>
               )}
             </main>
           </>

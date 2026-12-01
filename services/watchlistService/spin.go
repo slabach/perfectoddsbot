@@ -12,6 +12,7 @@ import (
 	"perfectOddsBot/services/extService"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -24,7 +25,15 @@ type SpinHook func(s *discordgo.Session, db *gorm.DB, list *models.WatchlistList
 var (
 	beforeSpinLockHook  SpinHook
 	afterSpinSettleHook SpinHook
+	listSpinLocks       sync.Map // map[uint]*sync.Mutex
 )
+
+func lockListSpin(listID uint) func() {
+	raw, _ := listSpinLocks.LoadOrStore(listID, &sync.Mutex{})
+	mu := raw.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 func SetSpinHooks(beforeLock SpinHook, afterSettle SpinHook) {
 	beforeSpinLockHook = beforeLock
@@ -424,6 +433,15 @@ func ExecuteWheelSpinDetailed(s *discordgo.Session, db *gorm.DB, list *models.Wa
 		return nil, errors.New("watchlist is required")
 	}
 
+	unlock := lockListSpin(list.ID)
+	defer unlock()
+
+	// Refresh list metadata under the lock so spin_count / thread settings are always fresh.
+	var freshList models.WatchlistList
+	if err := db.First(&freshList, list.ID).Error; err == nil {
+		*list = freshList
+	}
+
 	var candidates []models.WatchlistItem
 	if err := db.Preload("Tags").
 		Where("list_id = ? AND status = ?", list.ID, models.WatchlistStatusUnwatched).
@@ -450,6 +468,20 @@ func ExecuteWheelSpinDetailed(s *discordgo.Session, db *gorm.DB, list *models.Wa
 	if err != nil {
 		return nil, err
 	}
+
+	// Always run post-spin settlement (spin pools + pending Rating O/U auto-resolve) once ApplySpinSelection commits,
+	// even if posting the Discord winner embed fails.
+	settled := false
+	runAfterSettle := func() {
+		if settled {
+			return
+		}
+		settled = true
+		if afterSpinSettleHook != nil && !list.IsPersonal {
+			afterSpinSettleHook(s, db, list, winner)
+		}
+	}
+	defer runAfterSettle()
 
 	if !list.IsPersonal && list.GuildID != "" {
 		action := "wheel_spin"
@@ -520,9 +552,7 @@ func ExecuteWheelSpinDetailed(s *discordgo.Session, db *gorm.DB, list *models.Wa
 		log.Printf("Wheel spin posted: list=%d (%q) autoCreateThread=%v spoiler=%v channel=%s msg=%s",
 			list.ID, list.Name, list.AutoCreateThread, list.ThreadSpoiler, channelID, winnerMsgID)
 		threadID, threadName, threadWarn := createSpinDiscussionThread(s, list, winner, channelID, winnerMsgID)
-		if afterSpinSettleHook != nil && !list.IsPersonal {
-			afterSpinSettleHook(s, db, list, winner)
-		}
+		runAfterSettle()
 		return &SpinExecutionResult{
 			Winner:        winner,
 			ThreadID:      threadID,
@@ -531,10 +561,7 @@ func ExecuteWheelSpinDetailed(s *discordgo.Session, db *gorm.DB, list *models.Wa
 		}, nil
 	}
 
-	if afterSpinSettleHook != nil && !list.IsPersonal {
-		afterSpinSettleHook(s, db, list, winner)
-	}
-
+	runAfterSettle()
 	return &SpinExecutionResult{Winner: winner}, nil
 }
 
@@ -598,6 +625,11 @@ func handleSpin(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 	respondEphemeral(s, i, fmt.Sprintf("🎡 Starting a fair wheel spin for **%s** (%d queued entries) in <#%s>...", list.Name, count, targetChannelID))
 
 	go func(l models.WatchlistList) {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("Recovered panic in manual wheel spin for list %d: %v", l.ID, r)
+			}
+		}()
 		if _, spinErr := ExecuteWheelSpin(s, db, &l, targetChannelID, userID, username, false); spinErr != nil {
 			log.Printf("Error executing manual wheel spin for list %d: %v", l.ID, spinErr)
 			common.SendError(s, nil, spinErr, db)

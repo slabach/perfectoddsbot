@@ -12,9 +12,11 @@ export const LeaderboardTab: React.FC<Props> = ({ guildId }) => {
   const [me, setMe] = useState<LeaderboardRow | null>(null);
   const [pool, setPool] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     apiFetch<{ leaderboard: LeaderboardRow[]; me: LeaderboardRow | null; pool: number }>(
       `/api/guilds/${guildId}/leaderboard`
     )
@@ -23,10 +25,12 @@ export const LeaderboardTab: React.FC<Props> = ({ guildId }) => {
         setMe(res.me || null);
         setPool(res.pool || 0);
       })
+      .catch((e: any) => setError(e.message || 'Failed to load leaderboard'))
       .finally(() => setLoading(false));
   }, [guildId]);
 
   if (loading) return <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading leaderboard...</div>;
+  if (error) return <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>;
 
   return (
     <div className="space-y-4">

@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
@@ -15,6 +18,29 @@ import (
 	"strings"
 	"time"
 )
+
+const (
+	maxImportBodyBytes         = 5 << 20 // 5 MiB
+	maxImportEntries           = 2000
+	maxImportDiscordMemberHits = 50
+)
+
+// SanitizeHTTPURL allows only http:// or https:// URLs with a non-empty host (blocks javascript: XSS).
+func SanitizeHTTPURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return trimmed
+}
 
 var (
 	reMentionDigits = regexp.MustCompile(`\d{15,22}`)
@@ -336,10 +362,10 @@ func convertExternalEntry(e externalBotEntry, memberNames map[string]string) (Im
 		IMDbID:               imdbID,
 		ReleaseYear:          ParseReleaseYear(e.ReleaseDate),
 		Overview:             strings.TrimSpace(e.Description),
-		PosterURL:            strings.TrimSpace(e.PosterURL),
-		TrailerURL:           strings.TrimSpace(e.TrailerURL),
+		PosterURL:            SanitizeHTTPURL(e.PosterURL),
+		TrailerURL:           SanitizeHTTPURL(e.TrailerURL),
 		RuntimeMinutes:       ParseRuntimeMinutes(e.Runtime),
-		ExternalRating:       parseFlexibleFloat(e.Rating),
+		ExternalRating:       sanitizeImportedScore(parseFlexibleFloat(e.Rating)),
 		ExternalRatingSource: ratingSrc,
 		Status:               parseWatchedStatus(e.Watched),
 		Genres:         genres,
@@ -419,11 +445,11 @@ func ParseWatchlistImportJSON(raw []byte) ([]ImportedWatchlistEntry, error) {
 				ExternalID:     it.ExternalID,
 				IMDbID:         it.IMDbID,
 				ReleaseYear:    it.ReleaseYear,
-				Overview:       it.Overview,
-				PosterURL:      it.PosterURL,
-				TrailerURL:     it.TrailerURL,
+				Overview:             it.Overview,
+				PosterURL:            SanitizeHTTPURL(it.PosterURL),
+				TrailerURL:           SanitizeHTTPURL(it.TrailerURL),
 				RuntimeMinutes:       it.RuntimeMinutes,
-				ExternalRating:       it.ExternalRating,
+				ExternalRating:       sanitizeImportedScore(it.ExternalRating),
 				ExternalRatingSource: it.ExternalRatingSource,
 				Status:               it.Status,
 				Genres:         it.GenresSlice(),
@@ -440,7 +466,14 @@ func ParseWatchlistImportJSON(raw []byte) ([]ImportedWatchlistEntry, error) {
 	return nil, fmt.Errorf("no watchlist entries found in JSON (expected a 'watchlist' or 'items' array)")
 }
 
-func (h *Handler) resolveImportedUser(guildID string, discordID string, hint string, dbUsers map[string]string, discordLookupCache map[string]string) (string, string, bool) {
+func sanitizeImportedScore(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 10 {
+		return 0
+	}
+	return v
+}
+
+func (h *Handler) resolveImportedUser(guildID string, discordID string, hint string, dbUsers map[string]string, discordLookupCache map[string]string, liveLookups *int) (string, string, bool) {
 	id := strings.TrimSpace(discordID)
 	if id != "" {
 		// 1. Check guild users table
@@ -454,12 +487,15 @@ func (h *Handler) resolveImportedUser(guildID string, discordID string, hint str
 			return id, id, true
 		}
 
-		// 2. Check live Discord membership in this guild
+		// 2. Check live Discord membership in this guild (capped to avoid REST rate-limit exhaustion)
 		if cached, checked := discordLookupCache[id]; checked {
 			if cached != "" {
 				return id, cached, true
 			}
-		} else if h.Session != nil {
+		} else if h.Session != nil && (liveLookups == nil || *liveLookups < maxImportDiscordMemberHits) {
+			if liveLookups != nil {
+				*liveLookups++
+			}
 			member, err := h.Session.GuildMember(guildID, id)
 			if err == nil && member != nil && member.User != nil {
 				name := strings.TrimSpace(member.Nick)
@@ -488,29 +524,36 @@ func (h *Handler) HandleImportWatchlist(w http.ResponseWriter, r *http.Request) 
 	guildID := gCtx.Guild.GuildID
 
 	defer r.Body.Close()
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportBodyBytes)
+	rawBody, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Failed reading import payload")
+		writeError(w, http.StatusRequestEntityTooLarge, "Import file is too large (max 5 MB) or unreadable")
 		return
 	}
 
+	trimmedBody := bytes.TrimSpace(rawBody)
 	var reqWrapper struct {
 		ListID  uint            `json:"listId"`
 		Payload json.RawMessage `json:"payload"`
 	}
-	if err := json.Unmarshal(rawBody, &reqWrapper); err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
-		return
-	}
-
-	importRaw := rawBody
-	if len(reqWrapper.Payload) > 0 && string(reqWrapper.Payload) != "null" {
-		importRaw = reqWrapper.Payload
+	importRaw := trimmedBody
+	if len(trimmedBody) > 0 && trimmedBody[0] == '{' {
+		if err := json.Unmarshal(trimmedBody, &reqWrapper); err != nil {
+			writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+			return
+		}
+		if len(reqWrapper.Payload) > 0 && string(reqWrapper.Payload) != "null" {
+			importRaw = reqWrapper.Payload
+		}
 	}
 
 	entries, err := ParseWatchlistImportJSON(importRaw)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(entries) > maxImportEntries {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("Import contains %d entries (maximum %d per import)", len(entries), maxImportEntries))
 		return
 	}
 
@@ -547,7 +590,7 @@ func (h *Handler) HandleImportWatchlist(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Preload existing items in target list to avoid duplicates
+	// Preload existing items in target list to avoid duplicates (scoped by mediaType & releaseYear)
 	var existing []models.WatchlistItem
 	h.DB.Where("list_id = ?", list.ID).Find(&existing)
 	existingByExt := make(map[string]*models.WatchlistItem)
@@ -556,23 +599,24 @@ func (h *Handler) HandleImportWatchlist(w http.ResponseWriter, r *http.Request) 
 	for idx := range existing {
 		ex := &existing[idx]
 		if ex.ExternalSource != "" && ex.ExternalID != "" {
-			existingByExt[strings.ToLower(ex.ExternalSource+":"+ex.ExternalID)] = ex
+			existingByExt[strings.ToLower(fmt.Sprintf("%s:%s:%s", ex.MediaType, ex.ExternalSource, ex.ExternalID))] = ex
 		}
 		if ex.IMDbID != "" {
 			existingByIMDb[strings.ToLower(ex.IMDbID)] = ex
 		}
-		existingByTitle[strings.ToLower(strings.TrimSpace(ex.Title))] = ex
+		existingByTitle[strings.ToLower(fmt.Sprintf("%s:%d:%s", ex.MediaType, ex.ReleaseYear, strings.TrimSpace(ex.Title)))] = ex
 	}
 
 	discordLookupCache := make(map[string]string)
+	liveLookups := 0
 	importedCount := 0
 	skippedCount := 0
 	unresolvedUsers := 0
 
 	for _, entry := range entries {
-		extKey := strings.ToLower(entry.ExternalSource + ":" + entry.ExternalID)
+		extKey := strings.ToLower(fmt.Sprintf("%s:%s:%s", entry.MediaType, entry.ExternalSource, entry.ExternalID))
 		imdbKey := strings.ToLower(entry.IMDbID)
-		titleKey := strings.ToLower(strings.TrimSpace(entry.Title))
+		titleKey := strings.ToLower(fmt.Sprintf("%s:%d:%s", entry.MediaType, entry.ReleaseYear, strings.TrimSpace(entry.Title)))
 
 		var matched *models.WatchlistItem
 		if entry.ExternalSource != "" && entry.ExternalID != "" {
@@ -599,7 +643,7 @@ func (h *Handler) HandleImportWatchlist(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 
-		addedByID, addedByName, found := h.resolveImportedUser(guildID, entry.RequesterID, entry.RequesterHint, dbUsers, discordLookupCache)
+		addedByID, addedByName, found := h.resolveImportedUser(guildID, entry.RequesterID, entry.RequesterHint, dbUsers, discordLookupCache, &liveLookups)
 		if !found {
 			unresolvedUsers++
 		}

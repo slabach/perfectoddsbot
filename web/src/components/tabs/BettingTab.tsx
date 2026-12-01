@@ -23,6 +23,7 @@ interface Props {
   guildId: string;
   isAdmin: boolean;
   premiumEnabled: boolean;
+  watchlistExpansion: boolean;
 }
 
 function formatRankedTeam(name: string, rank?: number): string {
@@ -39,7 +40,7 @@ function formatShortGameTime(iso: string): string {
   });
 }
 
-export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }) => {
+export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, watchlistExpansion }) => {
   const [bets, setBets] = useState<BetDTO[]>([]);
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>([]);
   const [userPoints, setUserPoints] = useState<number>(0);
@@ -49,7 +50,9 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }
   const [error, setError] = useState<string | null>(null);
 
   // Create mode
-  const [createMode, setCreateMode] = useState<CreateMode>(isAdmin ? 'rating-ou' : 'cfb');
+  const [createMode, setCreateMode] = useState<CreateMode>(
+    isAdmin ? (watchlistExpansion ? 'rating-ou' : premiumEnabled ? 'cfb' : 'custom') : 'cfb'
+  );
 
   // Rating O/U form
   const [selectedItemId, setSelectedItemId] = useState<number>(0);
@@ -82,8 +85,10 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }
   useEffect(() => {
     if (!isAdmin && (createMode === 'rating-ou' || createMode === 'custom')) {
       setCreateMode('cfb');
+    } else if (isAdmin && !watchlistExpansion && createMode === 'rating-ou') {
+      setCreateMode(premiumEnabled ? 'cfb' : 'custom');
     }
-  }, [isAdmin, createMode]);
+  }, [isAdmin, watchlistExpansion, premiumEnabled, createMode]);
 
   useEffect(() => {
     // Reset per-guild sports caches when switching servers
@@ -209,7 +214,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }
     try {
       const [betRes, itemsRes] = await Promise.all([
         apiFetch<{ bets: BetDTO[]; userPoints: number }>(`/api/guilds/${guildId}/bets`),
-        isAdmin
+        isAdmin && watchlistExpansion
           ? apiFetch<{ items: WatchlistItem[] }>(`/api/guilds/${guildId}/items?status=all`)
           : Promise.resolve({ items: [] as WatchlistItem[] }),
       ]);
@@ -419,7 +424,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }
               </h3>
             </div>
             <div className="inline-flex flex-wrap rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs gap-0.5">
-              {isAdmin && (
+              {isAdmin && watchlistExpansion && (
                 <button
                   type="button"
                   onClick={() => setCreateMode('rating-ou')}
@@ -544,15 +549,17 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }
                     </div>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={sportsLoading === createMode}
-                    onClick={() => loadSportsGames(createMode, true)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 px-3 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${sportsLoading === createMode ? 'animate-spin' : ''}`} />
-                    Refresh Lines
-                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={sportsLoading === createMode}
+                      onClick={() => loadSportsGames(createMode, true)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 px-3 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${sportsLoading === createMode ? 'animate-spin' : ''}`} />
+                      Refresh Lines
+                    </button>
+                  )}
                 </div>
 
                 {sportsError && (
@@ -640,25 +647,35 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }
                                   </span>
                                 )}
                               </div>
-                              <div className="text-xs space-y-1">
-                                <div className="flex items-center justify-between">
-                                  <span className="font-medium">1. {selectedSportsGame.homeSpreadOption}</span>
-                                  <span className="font-mono text-[var(--pf-muted)]">
-                                    {formatOdds(selectedSportsGame.homeSpreadOdds)}
-                                  </span>
+                              {selectedSportsGame.spread != null &&
+                              selectedSportsGame.homeSpreadOption &&
+                              selectedSportsGame.awaySpreadOption ? (
+                                <div className="text-xs space-y-1">
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-medium">1. {selectedSportsGame.homeSpreadOption}</span>
+                                    <span className="font-mono text-[var(--pf-muted)]">
+                                      {formatOdds(selectedSportsGame.homeSpreadOdds)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-medium">2. {selectedSportsGame.awaySpreadOption}</span>
+                                    <span className="font-mono text-[var(--pf-muted)]">
+                                      {formatOdds(selectedSportsGame.awaySpreadOdds)}
+                                    </span>
+                                  </div>
                                 </div>
-                                <div className="flex items-center justify-between">
-                                  <span className="font-medium">2. {selectedSportsGame.awaySpreadOption}</span>
-                                  <span className="font-mono text-[var(--pf-muted)]">
-                                    {formatOdds(selectedSportsGame.awaySpreadOdds)}
-                                  </span>
+                              ) : (
+                                <div className="text-xs text-[var(--pf-muted)] py-1">
+                                  No point spread available for this game.
                                 </div>
-                              </div>
+                              )}
                             </div>
                             <button
                               type="button"
                               disabled={
-                                Boolean(selectedSportsGame.existingAtsBetId) || postingSportsBet !== null
+                                selectedSportsGame.spread == null ||
+                                Boolean(selectedSportsGame.existingAtsBetId) ||
+                                postingSportsBet !== null
                               }
                               onClick={() => handleCreateSportsBet(createMode, 'ats')}
                               className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold py-2 px-3 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
@@ -666,6 +683,8 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }
                               <Plus className="w-3.5 h-3.5" />
                               {selectedSportsGame.existingAtsBetId
                                 ? `ATS Bet Already Live (#${selectedSportsGame.existingAtsBetId})`
+                                : selectedSportsGame.spread == null
+                                ? 'Spread Unavailable'
                                 : postingSportsBet === 'ats'
                                 ? 'Posting ATS Bet...'
                                 : 'Post ATS Bet to Discord'}
@@ -844,20 +863,28 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled }
                   </div>
                 </div>
 
-                {selectedItem && ratingLine && (
-                  <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-3.5 py-2.5 text-xs text-[var(--pf-muted)] flex items-center justify-between gap-3">
+                {selectedItem && (
+                  <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-3.5 py-2.5 text-xs text-[var(--pf-muted)] flex flex-wrap items-center justify-between gap-3">
                     <span>
-                      Preview:{' '}
-                      <strong className="text-[var(--pf-text)]">
-                        Server Avg Rating for {selectedItem.Title} — Over or Under {parseFloat(ratingLine).toFixed(1)}?
-                        {selectedItem.ExternalRating > 0
-                          ? ` (${ratingSourceLabel}: ${selectedItem.ExternalRating.toFixed(1)})`
-                          : ''}
-                      </strong>
+                      {Number.isFinite(parseFloat(ratingLine)) ? (
+                        <>
+                          Preview:{' '}
+                          <strong className="text-[var(--pf-text)]">
+                            Server Avg Rating for {selectedItem.Title} — Over or Under{' '}
+                            {parseFloat(ratingLine).toFixed(1)}?
+                            {selectedItem.ExternalRating > 0
+                              ? ` (${ratingSourceLabel}: ${selectedItem.ExternalRating.toFixed(1)})`
+                              : ''}
+                          </strong>
+                        </>
+                      ) : (
+                        <span>Enter an Over/Under line (1.0–10.0) to post this bet.</span>
+                      )}
                     </span>
                     <button
                       type="submit"
-                      className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer"
+                      disabled={!Number.isFinite(parseFloat(ratingLine))}
+                      className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       <Plus className="w-4 h-4" /> Post Rating O/U Bet
                     </button>

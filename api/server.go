@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/api/handlers"
@@ -62,7 +63,6 @@ func (srv *Server) Handler() http.Handler {
 	// Discord OAuth2 routes
 	mux.HandleFunc("GET /auth/discord/login", a.HandleDiscordLogin)
 	mux.HandleFunc("GET /auth/discord/callback", a.HandleDiscordCallback)
-	mux.HandleFunc("GET /auth/logout", a.HandleLogout)
 	mux.HandleFunc("POST /auth/logout", a.HandleLogout)
 	mux.HandleFunc("GET /api/me", a.HandleMe)
 
@@ -74,33 +74,33 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/search", a.RequireAuth(h.HandleMediaSearch))
 	mux.HandleFunc("GET /api/teams", a.RequireAuth(h.HandleListTeams))
 
-	// Watchlist Console API
+	// Watchlist Console API (gated on guild.WatchlistExpansion)
 	mux.HandleFunc("GET /api/guilds/{id}/overview", a.RequireGuildMember(h.HandleGuildOverview))
-	mux.HandleFunc("GET /api/guilds/{id}/lists", a.RequireGuildMember(h.HandleGetLists))
-	mux.HandleFunc("POST /api/guilds/{id}/lists", a.RequireGuildAdmin(h.HandleCreateList))
-	mux.HandleFunc("PATCH /api/guilds/{id}/lists/{listId}", a.RequireGuildAdmin(h.HandleUpdateList))
-	mux.HandleFunc("DELETE /api/guilds/{id}/lists/{listId}", a.RequireGuildAdmin(h.HandleDeleteList))
+	mux.HandleFunc("GET /api/guilds/{id}/lists", a.RequireGuildMember(requireWatchlistEnabled(h.HandleGetLists)))
+	mux.HandleFunc("POST /api/guilds/{id}/lists", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleCreateList)))
+	mux.HandleFunc("PATCH /api/guilds/{id}/lists/{listId}", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleUpdateList)))
+	mux.HandleFunc("DELETE /api/guilds/{id}/lists/{listId}", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleDeleteList)))
 
-	mux.HandleFunc("GET /api/guilds/{id}/items", a.RequireGuildMember(h.HandleGetItems))
-	mux.HandleFunc("POST /api/guilds/{id}/items", a.RequireGuildMember(h.HandleAddItem))
-	mux.HandleFunc("PATCH /api/guilds/{id}/items/{itemId}", a.RequireGuildAdmin(h.HandleUpdateItem))
-	mux.HandleFunc("DELETE /api/guilds/{id}/items/{itemId}", a.RequireGuildMember(h.HandleDeleteItem))
-	mux.HandleFunc("POST /api/guilds/{id}/items/{itemId}/rate", a.RequireGuildMember(h.HandleRateItem))
+	mux.HandleFunc("GET /api/guilds/{id}/items", a.RequireGuildMember(requireWatchlistEnabled(h.HandleGetItems)))
+	mux.HandleFunc("POST /api/guilds/{id}/items", a.RequireGuildMember(requireWatchlistEnabled(h.HandleAddItem)))
+	mux.HandleFunc("PATCH /api/guilds/{id}/items/{itemId}", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleUpdateItem)))
+	mux.HandleFunc("DELETE /api/guilds/{id}/items/{itemId}", a.RequireGuildMember(requireWatchlistEnabled(h.HandleDeleteItem)))
+	mux.HandleFunc("POST /api/guilds/{id}/items/{itemId}/rate", a.RequireGuildMember(requireWatchlistEnabled(h.HandleRateItem)))
 
-	mux.HandleFunc("POST /api/guilds/{id}/lists/{listId}/spin", a.RequireGuildAdmin(h.HandleTriggerSpin))
+	mux.HandleFunc("POST /api/guilds/{id}/lists/{listId}/spin", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleTriggerSpin)))
 
-	mux.HandleFunc("GET /api/guilds/{id}/polls", a.RequireGuildMember(h.HandleGetPolls))
-	mux.HandleFunc("POST /api/guilds/{id}/polls", a.RequireGuildAdmin(h.HandleCreatePoll))
-	mux.HandleFunc("POST /api/guilds/{id}/polls/{pollId}/vote", a.RequireGuildMember(h.HandleVotePoll))
-	mux.HandleFunc("POST /api/guilds/{id}/polls/{pollId}/close", a.RequireGuildAdmin(h.HandleClosePoll))
+	mux.HandleFunc("GET /api/guilds/{id}/polls", a.RequireGuildMember(requireWatchlistEnabled(h.HandleGetPolls)))
+	mux.HandleFunc("POST /api/guilds/{id}/polls", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleCreatePoll)))
+	mux.HandleFunc("POST /api/guilds/{id}/polls/{pollId}/vote", a.RequireGuildMember(requireWatchlistEnabled(h.HandleVotePoll)))
+	mux.HandleFunc("POST /api/guilds/{id}/polls/{pollId}/close", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleClosePoll)))
 
-	mux.HandleFunc("GET /api/guilds/{id}/insights", a.RequireGuildMember(h.HandleGuildInsights))
+	mux.HandleFunc("GET /api/guilds/{id}/insights", a.RequireGuildMember(requireWatchlistEnabled(h.HandleGuildInsights)))
 	mux.HandleFunc("GET /api/guilds/{id}/activity", a.RequireGuildMember(h.HandleGuildActivity))
 
 	// Admin Utilities: Export, Import, Members, Share Link, Danger Zone, Unified Settings
 	mux.HandleFunc("GET /api/guilds/{id}/members", a.RequireGuildAdmin(h.HandleListGuildMembers))
 	mux.HandleFunc("GET /api/guilds/{id}/export", a.RequireGuildAdmin(h.HandleExportWatchlist))
-	mux.HandleFunc("POST /api/guilds/{id}/import", a.RequireGuildAdmin(h.HandleImportWatchlist))
+	mux.HandleFunc("POST /api/guilds/{id}/import", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleImportWatchlist)))
 	mux.HandleFunc("POST /api/guilds/{id}/share-link", a.RequireGuildAdmin(h.HandleGenerateShareLink))
 	mux.HandleFunc("DELETE /api/guilds/{id}/share-link", a.RequireGuildAdmin(h.HandleRevokeShareLink))
 	mux.HandleFunc("DELETE /api/guilds/{id}/danger/watchlist", a.RequireGuildAdmin(h.HandleDangerWipeWatchlist))
@@ -111,7 +111,7 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/guilds/{id}/leaderboard", a.RequireGuildMember(h.HandleGuildLeaderboard))
 	mux.HandleFunc("GET /api/guilds/{id}/bets", a.RequireGuildMember(h.HandleGuildBets))
 	mux.HandleFunc("POST /api/guilds/{id}/bets", a.RequireGuildAdmin(h.HandleCreateWebBet))
-	mux.HandleFunc("POST /api/guilds/{id}/bets/rating-ou", a.RequireGuildAdmin(h.HandleCreateRatingOUBet))
+	mux.HandleFunc("POST /api/guilds/{id}/bets/rating-ou", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleCreateRatingOUBet)))
 	mux.HandleFunc("GET /api/guilds/{id}/sports/cfb/games", a.RequireGuildMember(h.HandleListCFBGames))
 	mux.HandleFunc("GET /api/guilds/{id}/sports/cbb/games", a.RequireGuildMember(h.HandleListCBBGames))
 	mux.HandleFunc("POST /api/guilds/{id}/bets/cfb", a.RequireGuildMember(h.HandleCreateCFBBet))
@@ -124,7 +124,44 @@ func (srv *Server) Handler() http.Handler {
 	// Embedded React SPA fallback
 	mux.Handle("/", spaHandler())
 
-	return securityHeaders(mux)
+	return securityHeaders(csrfOriginCheck(a.BaseURL, mux))
+}
+
+func requireWatchlistEnabled(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		gCtx := auth.GetGuildCtx(r)
+		if gCtx != nil && gCtx.Guild != nil && !gCtx.Guild.WatchlistExpansion {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"Watchlist features are disabled for this server"}`))
+			return
+		}
+		next(w, r)
+	}
+}
+
+func csrfOriginCheck(baseURL string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodDelete || r.Method == http.MethodPut {
+			if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"Cross-site request blocked"}`))
+				return
+			}
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+				expected := strings.TrimRight(auth.RequestBaseURL(r, baseURL), "/")
+				if origURL, err := url.Parse(origin); err != nil || origURL.Scheme == "" || origURL.Host == "" ||
+					!strings.EqualFold(origURL.Scheme+"://"+origURL.Host, expected) {
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"error":"Invalid request origin"}`))
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -152,6 +189,9 @@ func StartServer(s *discordgo.Session, db *gorm.DB) {
 		Addr:              ":" + port,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {

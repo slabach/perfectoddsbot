@@ -140,6 +140,17 @@ func GetResolveButton(betId uint) discordgo.Button {
 	}
 }
 
+func clampRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max <= 3 {
+		return string(r[:max])
+	}
+	return string(r[:max-3]) + "..."
+}
+
 func BuildBetResolutionEmbed(betDescription string, subtitle string, totalPayout float64, winners string, losers string) *discordgo.MessageEmbed {
 	if winners == "" {
 		winners = "_No winners_"
@@ -149,8 +160,8 @@ func BuildBetResolutionEmbed(betDescription string, subtitle string, totalPayout
 	}
 
 	return &discordgo.MessageEmbed{
-		Title:       fmt.Sprintf("🏁 Bet Resolved: %s", betDescription),
-		Description: subtitle,
+		Title:       clampRunes(fmt.Sprintf("🏁 Bet Resolved: %s", betDescription), 256),
+		Description: clampRunes(subtitle, 4096),
 		Color:       0x57F287,
 		Fields: []*discordgo.MessageEmbedField{
 			{
@@ -160,11 +171,11 @@ func BuildBetResolutionEmbed(betDescription string, subtitle string, totalPayout
 			},
 			{
 				Name:  "Winners",
-				Value: winners,
+				Value: clampRunes(winners, 1024),
 			},
 			{
 				Name:  "Losers",
-				Value: losers,
+				Value: clampRunes(losers, 1024),
 			},
 		},
 	}

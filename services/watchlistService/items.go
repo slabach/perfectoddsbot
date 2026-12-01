@@ -344,6 +344,18 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 		region = "US"
 	}
 
+	// Defer ephemerally before TMDB HTTP calls so slow lookups never hit Discord's 3-second timeout
+	// and errors / multi-match pickers stay private.
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Flags: discordgo.MessageFlagsEphemeral,
+		},
+	})
+	editDeferredText := func(msg string) {
+		_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg})
+	}
+
 	provider := GetMediaProvider()
 	ref := extService.ParseMediaRef(query)
 
@@ -355,11 +367,11 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	case "imdb":
 		results, findErr := provider.Search(ref.IMDbID, list.AllowedTypesSlice())
 		if findErr != nil {
-			respondEphemeral(s, i, fmt.Sprintf("Failed to look up IMDb ID `%s`: %v", ref.IMDbID, findErr))
+			editDeferredText(fmt.Sprintf("Failed to look up IMDb ID `%s`: %v", ref.IMDbID, findErr))
 			return
 		}
 		if len(results) == 0 {
-			respondEphemeral(s, i, fmt.Sprintf("No matching title found for IMDb ID `%s` (allowed types on **%s**: `%s`).", ref.IMDbID, list.Name, list.AllowedMediaTypes))
+			editDeferredText(fmt.Sprintf("No matching title found for IMDb ID `%s` (allowed types on **%s**: `%s`).", ref.IMDbID, list.Name, list.AllowedMediaTypes))
 			return
 		}
 		targetType = results[0].MediaType
@@ -367,18 +379,17 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	default:
 		results, searchErr := provider.Search(query, list.AllowedTypesSlice())
 		if searchErr != nil {
-			respondEphemeral(s, i, fmt.Sprintf("Search failed: %v", searchErr))
+			editDeferredText(fmt.Sprintf("Search failed: %v", searchErr))
 			return
 		}
 		if len(results) == 0 {
-			respondEphemeral(s, i, fmt.Sprintf("No results found for `%s` matching **%s** (`%s`).", query, list.Name, list.AllowedMediaTypes))
+			editDeferredText(fmt.Sprintf("No results found for `%s` matching **%s** (`%s`).", query, list.Name, list.AllowedMediaTypes))
 			return
 		}
 		if len(results) == 1 {
 			targetType = results[0].MediaType
 			targetID = results[0].ExternalID
 		} else {
-			// Plain-text fallback: let the user pick from the top 5 matches via an ephemeral dropdown.
 			limit := len(results)
 			if limit > 5 {
 				limit = 5
@@ -389,10 +400,7 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 				if r.ReleaseYear > 0 {
 					desc = fmt.Sprintf("%s • %d", desc, r.ReleaseYear)
 				}
-				label := r.Title
-				if len(label) > 100 {
-					label = label[:97] + "..."
-				}
+				label := truncate(r.Title, 100)
 				menuOpts = append(menuOpts, discordgo.SelectMenuOption{
 					Label:       label,
 					Value:       extService.FormatAutocompleteValue(r),
@@ -400,28 +408,23 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 				})
 			}
 
-			encodedTags := strings.ReplaceAll(rawTags, "|", "")
-			if len(encodedTags) > 40 {
-				encodedTags = encodedTags[:40]
-			}
+			encodedTags := truncate(strings.ReplaceAll(rawTags, "|", ""), 40)
 			customID := fmt.Sprintf("wl_addpick_%d_%s", list.ID, encodedTags)
-			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: fmt.Sprintf("Multiple matches found for **%s** — pick one to add to **%s**:", query, list.Name),
-					Flags:   discordgo.MessageFlagsEphemeral,
+			content := fmt.Sprintf("Multiple matches found for **%s** — pick one to add to **%s**:", query, list.Name)
+			comps := []discordgo.MessageComponent{
+				discordgo.ActionsRow{
 					Components: []discordgo.MessageComponent{
-						discordgo.ActionsRow{
-							Components: []discordgo.MessageComponent{
-								discordgo.SelectMenu{
-									CustomID:    customID,
-									Placeholder: "Choose the exact title...",
-									Options:     menuOpts,
-								},
-							},
+						discordgo.SelectMenu{
+							CustomID:    customID,
+							Placeholder: "Choose the exact title...",
+							Options:     menuOpts,
 						},
 					},
 				},
+			}
+			_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+				Content:    &content,
+				Components: &comps,
 			})
 			return
 		}
@@ -429,19 +432,32 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 
 	details, err := provider.GetDetails(targetType, targetID, region)
 	if err != nil {
-		respondEphemeral(s, i, fmt.Sprintf("Failed to load title details from TMDB: %v", err))
+		editDeferredText(fmt.Sprintf("Failed to load title details from TMDB: %v", err))
 		return
 	}
 
 	res, err := AddItemToList(db, guild, list, userID, username, details, rawTags)
 	if err != nil {
-		respondEphemeral(s, i, err.Error())
+		editDeferredText(err.Error())
 		return
 	}
 
 	embed := BuildItemAddedEmbed(list, res.Item, res.ActiveUserCount, res.PointsAwarded)
 	components := BuildItemActionComponents(list, res.Item)
-	_ = respondWithEmbed(s, i, embed, components, list.IsPersonal)
+	if !list.IsPersonal && i.ChannelID != "" {
+		if _, sendErr := s.ChannelMessageSendComplex(i.ChannelID, &discordgo.MessageSend{
+			Embeds:     []*discordgo.MessageEmbed{embed},
+			Components: components,
+		}); sendErr == nil {
+			editDeferredText(fmt.Sprintf("✅ Added **%s** to **%s**!", res.Item.Title, list.Name))
+			return
+		}
+	}
+	embeds := []*discordgo.MessageEmbed{embed}
+	_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		Embeds:     &embeds,
+		Components: &components,
+	})
 }
 
 func handleRemove(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {

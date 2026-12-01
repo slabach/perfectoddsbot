@@ -82,13 +82,17 @@ func formatTagsLine(tags []models.WatchlistTag) string {
 
 func truncate(s string, maxLen int) string {
 	trimmed := strings.TrimSpace(s)
-	if len(trimmed) <= maxLen {
+	runes := []rune(trimmed)
+	if len(runes) <= maxLen {
 		return trimmed
 	}
-	if maxLen <= 3 {
-		return trimmed[:maxLen]
+	if maxLen <= 0 {
+		return ""
 	}
-	return trimmed[:maxLen-3] + "..."
+	if maxLen <= 3 {
+		return string(runes[:maxLen])
+	}
+	return string(runes[:maxLen-3]) + "..."
 }
 
 func BuildItemAddedEmbed(list *models.WatchlistList, item *models.WatchlistItem, activeUserCount int64, pointsAwarded float64) *discordgo.MessageEmbed {
@@ -534,6 +538,11 @@ func BuildListViewComponents(listID uint, statusFilter string, mediaTypeFilter s
 
 	filterLabel, nextStatus := filterCycleLabelAndNext(sVal)
 
+	safeTagVal := tagVal
+	if len(safeTagVal) > 40 {
+		safeTagVal = safeTagVal[:40]
+	}
+
 	// Single compact row: pagination + inline status filter toggle
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{
@@ -541,7 +550,7 @@ func BuildListViewComponents(listID uint, statusFilter string, mediaTypeFilter s
 				discordgo.Button{
 					Label:    "◀ Prev",
 					Style:    discordgo.SecondaryButton,
-					CustomID: fmt.Sprintf("wl_page_prev_%d_%s_%s_%s_%d", listID, sVal, tVal, tagVal, prevPage),
+					CustomID: fmt.Sprintf("wl_page_prev_%d_%s_%s_%s_%d", listID, sVal, tVal, safeTagVal, prevPage),
 					Disabled: page <= 1,
 				},
 				discordgo.Button{
@@ -553,13 +562,13 @@ func BuildListViewComponents(listID uint, statusFilter string, mediaTypeFilter s
 				discordgo.Button{
 					Label:    "Next ▶",
 					Style:    discordgo.SecondaryButton,
-					CustomID: fmt.Sprintf("wl_page_next_%d_%s_%s_%s_%d", listID, sVal, tVal, tagVal, nextPage),
+					CustomID: fmt.Sprintf("wl_page_next_%d_%s_%s_%s_%d", listID, sVal, tVal, safeTagVal, nextPage),
 					Disabled: page >= totalPages,
 				},
 				discordgo.Button{
 					Label:    fmt.Sprintf("Filter: %s", filterLabel),
 					Style:    discordgo.PrimaryButton,
-					CustomID: fmt.Sprintf("wl_fcycle_%d_%s_%s_%s", listID, nextStatus, tVal, tagVal),
+					CustomID: fmt.Sprintf("wl_fcycle_%d_%s_%s_%s", listID, nextStatus, tVal, safeTagVal),
 					Emoji:    &discordgo.ComponentEmoji{Name: "🔀"},
 				},
 			},

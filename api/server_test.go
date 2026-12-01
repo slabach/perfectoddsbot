@@ -1,15 +1,42 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/api/handlers"
 	"perfectOddsBot/models"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
+
+func openAPITestMockDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock, func()) {
+	t.Helper()
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	gdb, err := gorm.Open(mysql.New(mysql.Config{
+		Conn:                      sqlDB,
+		SkipInitializeWithVersion: true,
+	}), &gorm.Config{
+		SkipDefaultTransaction: true,
+		Logger:                 logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		sqlDB.Close()
+		t.Fatalf("gorm.Open: %v", err)
+	}
+	return gdb, mock, func() { _ = sqlDB.Close() }
+}
 
 func TestSessionSigningAndVerification(t *testing.T) {
 	mgr := &auth.Manager{
@@ -219,5 +246,372 @@ func TestParseWatchlistImportJSON(t *testing.T) {
 	e1 := entries[1]
 	if e1.Status != models.WatchlistStatusWatched || e1.RequesterID != "999999999999999999" || e1.RequesterHint != "" {
 		t.Errorf("unexpected second entry: %+v", e1)
+	}
+}
+
+func TestSanitizeHTTPURLAndAmericanOdds(t *testing.T) {
+	if got := handlers.SanitizeHTTPURL("javascript:alert(1)"); got != "" {
+		t.Errorf("expected javascript: URI to be stripped, got %q", got)
+	}
+	if got := handlers.SanitizeHTTPURL("data:text/html,<script>alert(1)</script>"); got != "" {
+		t.Errorf("expected data: URI to be stripped, got %q", got)
+	}
+	if got := handlers.SanitizeHTTPURL("https://www.youtube.com/watch?v=dQw4w9WgXcQ"); got == "" {
+		t.Errorf("expected valid https URL to be preserved")
+	}
+
+	for _, invalid := range []int{-99, -1, 0, 1, 50, 99, 200000} {
+		if handlers.ValidateAmericanOdds(invalid) {
+			t.Errorf("expected %d to be invalid American odds", invalid)
+		}
+	}
+	for _, valid := range []int{-110, -100, -2500, 100, 150, 4500} {
+		if !handlers.ValidateAmericanOdds(valid) {
+			t.Errorf("expected %d to be valid American odds", valid)
+		}
+	}
+}
+
+func TestCSRFOriginCheck(t *testing.T) {
+	srv := NewServer(nil, nil)
+	h := srv.Handler()
+
+	// Cross-site Origin on POST must be blocked with 403
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req.Host = "bot.perfectfall.com"
+	req.Header.Set("Origin", "https://evil.example.com")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("cross-site Origin POST returned %d, want 403", rec.Code)
+	}
+
+	// Matching Origin via Vite X-Forwarded-Host must pass CSRF check
+	req2 := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	req2.Host = "localhost:8080"
+	req2.Header.Set("X-Forwarded-Host", "localhost:5173")
+	req2.Header.Set("X-Forwarded-Proto", "http")
+	req2.Header.Set("Origin", "http://localhost:5173")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Errorf("matching Vite proxy Origin POST returned %d, want 200", rec2.Code)
+	}
+
+	// GET /auth/logout must no longer be accepted (405 Method Not Allowed)
+	req3 := httptest.NewRequest(http.MethodGet, "/auth/logout", nil)
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code == http.StatusOK || rec3.Code == http.StatusFound {
+		t.Errorf("GET /auth/logout should be rejected, got %d", rec3.Code)
+	}
+}
+
+func TestHandlePlaceWebBetWager_LocksSnapshotsAndCutoffs(t *testing.T) {
+	t.Run("rejects post-kickoff bet via GameStartDate cutoff", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+		past := time.Now().UTC().Add(-5 * time.Minute)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT \\* FROM `bets` WHERE .* FOR UPDATE").
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "guild_id", "active", "paid", "game_start_date", "spread",
+			}).AddRow(50, "g1", true, false, past, -3.5))
+		mock.ExpectRollback()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/bets/50/wager", bytes.NewBufferString(`{"option":1,"amount":100}`))
+		req.SetPathValue("betId", "50")
+		req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+			Session: &auth.SessionData{UserID: "u1", DisplayName: "Alice"},
+			Guild:   &models.Guild{GuildID: "g1", StartingPoints: 1000},
+		})
+		rec := httptest.NewRecorder()
+		h.HandlePlaceWebBetWager(rec, req)
+
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "closed") {
+			t.Fatalf("expected 400 closed, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("locks bet and user, deducts atomically, snapshots ATS spread, increments counter", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+		future := time.Now().UTC().Add(2 * time.Hour)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT \\* FROM `bets` WHERE .* FOR UPDATE").
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "guild_id", "active", "paid", "game_start_date", "spread",
+			}).AddRow(51, "g1", true, false, future, -3.5))
+		// FirstOrCreate lookup finds existing user
+		mock.ExpectQuery("SELECT \\* FROM `users` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points"}).
+				AddRow(10, "u1", "g1", 500.0))
+		// Row lock on user
+		mock.ExpectQuery("SELECT \\* FROM `users` WHERE .* FOR UPDATE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points"}).
+				AddRow(10, "u1", "g1", 500.0))
+		// Atomic balance deduction
+		mock.ExpectExec("UPDATE `users` SET").
+			WithArgs(float64(100), "Alice", sqlmock.AnyArg(), uint(10), float64(100)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// Insert BetEntry with snapshotted spread (-3.5)
+		mock.ExpectExec("INSERT INTO `bet_entries`").
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), uint(10), uint(51), 1, 100, float64(-3.5), false).
+			WillReturnResult(sqlmock.NewResult(99, 1))
+		// Atomic bets_option1 increment
+		mock.ExpectExec("UPDATE `bets` SET `bets_option1`=bets_option1 \\+ 1").
+			WithArgs(uint(51)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/bets/51/wager", bytes.NewBufferString(`{"option":1,"amount":100}`))
+		req.SetPathValue("betId", "51")
+		req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+			Session: &auth.SessionData{UserID: "u1", DisplayName: "Alice"},
+			Guild:   &models.Guild{GuildID: "g1", StartingPoints: 1000},
+		})
+		rec := httptest.NewRecorder()
+		h.HandlePlaceWebBetWager(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&resp)
+		if resp["ok"] != true || resp["userPoints"] != float64(400) {
+			t.Errorf("unexpected response: %+v", resp)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("rejects insufficient balance and rolls back", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+		future := time.Now().UTC().Add(2 * time.Hour)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT \\* FROM `bets` WHERE .* FOR UPDATE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "active", "paid", "game_start_date"}).
+				AddRow(52, "g1", true, false, future))
+		mock.ExpectQuery("SELECT \\* FROM `users` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points"}).
+				AddRow(10, "u1", "g1", 25.0))
+		mock.ExpectQuery("SELECT \\* FROM `users` WHERE .* FOR UPDATE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points"}).
+				AddRow(10, "u1", "g1", 25.0))
+		mock.ExpectRollback()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/bets/52/wager", bytes.NewBufferString(`{"option":2,"amount":100}`))
+		req.SetPathValue("betId", "52")
+		req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+			Session: &auth.SessionData{UserID: "u1", DisplayName: "Alice"},
+			Guild:   &models.Guild{GuildID: "g1", StartingPoints: 1000},
+		})
+		rec := httptest.NewRecorder()
+		h.HandlePlaceWebBetWager(rec, req)
+
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "insufficient points") {
+			t.Fatalf("expected 400 insufficient points, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestHandleResolveWebBet_BlocksSportsAndRatingOU(t *testing.T) {
+	cases := []struct {
+		name            string
+		cfbdID          interface{}
+		espnID          interface{}
+		watchlistItemID interface{}
+		ratingOU        interface{}
+	}{
+		{"CFB bet blocked", "401628341", nil, nil, nil},
+		{"CBB bet blocked", nil, "401700123", nil, nil},
+		{"Rating O/U bet blocked", nil, nil, uint(7), 8.1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, cleanup := openAPITestMockDB(t)
+			defer cleanup()
+
+			h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+			mock.ExpectQuery("SELECT \\* FROM `bets` WHERE").
+				WillReturnRows(sqlmock.NewRows([]string{
+					"id", "guild_id", "active", "paid", "cfbd_id", "espn_id", "watchlist_item_id", "rating_over_under",
+				}).AddRow(60, "g1", true, false, tc.cfbdID, tc.espnID, tc.watchlistItemID, tc.ratingOU))
+
+			req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/bets/60/resolve", bytes.NewBufferString(`{"winningOption":1}`))
+			req.SetPathValue("betId", "60")
+			req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+				Session: &auth.SessionData{UserID: "u1", DisplayName: "Admin"},
+				Guild:   &models.Guild{GuildID: "g1"},
+				Mutual:  auth.MutualGuild{ID: "g1", IsAdmin: true},
+			})
+			rec := httptest.NewRecorder()
+			h.HandleResolveWebBet(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s: expected 400, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandlePublicShare_RedactsPIIReviewsAndRespectsToggle(t *testing.T) {
+	t.Run("returns 404 when WatchlistExpansion is disabled", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+		mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "guild_name", "watchlist_expansion", "watchlist_share_token"}).
+				AddRow(1, "g-secret-id", "Secret Guild", false, "tok123"))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/share/tok123", nil)
+		req.SetPathValue("token", "tok123")
+		rec := httptest.NewRecorder()
+		h.HandlePublicShare(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 when WatchlistExpansion=false, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("redacts Discord IDs, guild IDs, channel IDs, and private member review text", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+		mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "guild_name", "watchlist_expansion", "watchlist_share_token"}).
+				AddRow(1, "guild-secret-999", "Movie Club", true, "tok123"))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_lists` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "is_default", "is_personal", "name", "slug", "channel_id", "allowed_media_types"}).
+				AddRow(5, "guild-secret-999", true, false, "Friday Nights", "friday-nights", "chan-secret-888", "movie"))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "guild_id", "title", "media_type", "status", "added_by_discord_id", "added_by_username"}).
+				AddRow(10, 5, "guild-secret-999", "Dune", "movie", "watched", "discord-secret-777", "Byron"))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_item_tags` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"watchlist_item_id", "watchlist_tag_id"}))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_ratings` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "watchlist_item_id", "user_discord_id", "username", "score", "review"}).
+				AddRow(1, 10, "discord-secret-777", "Byron", 9.0, "PRIVATE_MEMBER_REVIEW_DO_NOT_LEAK"))
+		// buildItemDTOs queries ratings again
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_ratings` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "watchlist_item_id", "user_discord_id", "username", "score", "review"}).
+				AddRow(1, 10, "discord-secret-777", "Byron", 9.0, "PRIVATE_MEMBER_REVIEW_DO_NOT_LEAK"))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/share/tok123", nil)
+		req.SetPathValue("token", "tok123")
+		rec := httptest.NewRecorder()
+		h.HandlePublicShare(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		for _, secret := range []string{"guild-secret-999", "chan-secret-888", "discord-secret-777", "PRIVATE_MEMBER_REVIEW_DO_NOT_LEAK"} {
+			if strings.Contains(body, secret) {
+				t.Errorf("public share response leaked sensitive value %q: %s", secret, body)
+			}
+		}
+		if !strings.Contains(body, "Movie Club") || !strings.Contains(body, "Dune") {
+			t.Errorf("expected public share response to contain guildName and item title: %s", body)
+		}
+	})
+}
+
+func TestRequireWatchlistEnabled_Middleware(t *testing.T) {
+	called := false
+	next := requireWatchlistEnabled(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+
+	reqDisabled := auth.WithGuildCtx(httptest.NewRequest(http.MethodGet, "/api/guilds/g1/lists", nil), &auth.GuildRequestContext{
+		Guild: &models.Guild{GuildID: "g1", WatchlistExpansion: false},
+	})
+	recDisabled := httptest.NewRecorder()
+	next(recDisabled, reqDisabled)
+	if recDisabled.Code != http.StatusForbidden || called {
+		t.Fatalf("expected 403 when WatchlistExpansion=false, got code=%d called=%v", recDisabled.Code, called)
+	}
+
+	reqEnabled := auth.WithGuildCtx(httptest.NewRequest(http.MethodGet, "/api/guilds/g1/lists", nil), &auth.GuildRequestContext{
+		Guild: &models.Guild{GuildID: "g1", WatchlistExpansion: true},
+	})
+	recEnabled := httptest.NewRecorder()
+	next(recEnabled, reqEnabled)
+	if recEnabled.Code != http.StatusOK || !called {
+		t.Fatalf("expected 200 when WatchlistExpansion=true, got code=%d called=%v", recEnabled.Code, called)
+	}
+}
+
+func TestHandleUpdateSettings_ValidationAndPremiumGuard(t *testing.T) {
+	h := handlers.New(nil, nil, nil, "https://bot.perfectfall.com")
+
+	// 1-letter region must be rejected with 400
+	req := httptest.NewRequest(http.MethodPatch, "/api/guilds/g1/settings", bytes.NewBufferString(`{"watchlistRegion":"U"}`))
+	req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+		Session: &auth.SessionData{UserID: "u1", DisplayName: "Admin"},
+		Guild:   &models.Guild{GuildID: "g1", WatchlistRegion: "US"},
+		Mutual:  auth.MutualGuild{ID: "g1", IsAdmin: true},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleUpdateSettings(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 1-char region, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Non-premium guild attempting to set subscribedTeam must be rejected with 403
+	req2 := httptest.NewRequest(http.MethodPatch, "/api/guilds/g1/settings", bytes.NewBufferString(`{"subscribedTeam":"Purdue"}`))
+	req2 = auth.WithGuildCtx(req2, &auth.GuildRequestContext{
+		Session: &auth.SessionData{UserID: "u1", DisplayName: "Admin"},
+		Guild:   &models.Guild{GuildID: "g1", PremiumEnabled: false},
+		Mutual:  auth.MutualGuild{ID: "g1", IsAdmin: true},
+	})
+	rec2 := httptest.NewRecorder()
+	h.HandleUpdateSettings(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-premium subscribedTeam, got %d body=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestParseWatchlistImportJSON_BareArrayAndXSSStripped(t *testing.T) {
+	raw := []byte(`[
+		{
+			"Name": "Alien",
+			"PosterURL": "javascript:alert(1)",
+			"Trailer URL": "data:text/html,evil",
+			"TMDB ID": 348,
+			"TMDB Media Type": "movie",
+			"Watched": "No"
+		}
+	]`)
+	entries, err := handlers.ParseWatchlistImportJSON(raw)
+	if err != nil {
+		t.Fatalf("bare array import failed: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Title != "Alien" {
+		t.Fatalf("unexpected entries: %+v", entries)
+	}
+	if entries[0].PosterURL != "" || entries[0].TrailerURL != "" {
+		t.Errorf("expected unsafe URLs to be stripped, got poster=%q trailer=%q", entries[0].PosterURL, entries[0].TrailerURL)
 	}
 }

@@ -114,6 +114,7 @@ const PosterRankCard: React.FC<{
 export const InsightsTab: React.FC<Props> = ({ guildId, initialInsights }) => {
   const [insights, setInsights] = useState<GuildInsights | null>(initialInsights || null);
   const [loading, setLoading] = useState(!initialInsights);
+  const [error, setError] = useState<string | null>(null);
   const [distMode, setDistMode] = useState<'server' | 'external'>(
     initialInsights && initialInsights.serverRatedTitlesCount > 0 ? 'server' : 'external'
   );
@@ -121,15 +122,18 @@ export const InsightsTab: React.FC<Props> = ({ guildId, initialInsights }) => {
   useEffect(() => {
     if (initialInsights || !guildId) return;
     setLoading(true);
+    setError(null);
     apiFetch<GuildInsights>(`/api/guilds/${guildId}/insights`)
       .then((res) => {
         setInsights(res);
         setDistMode(res.serverRatedTitlesCount > 0 ? 'server' : 'external');
       })
+      .catch((e: any) => setError(e.message || 'Failed to load insights'))
       .finally(() => setLoading(false));
   }, [guildId, initialInsights]);
 
   if (loading) return <div className="text-center py-12 text-sm text-[var(--pf-muted)]">Loading insights...</div>;
+  if (error) return <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>;
   if (!insights) return <div className="pf-card p-8 text-center text-sm text-[var(--pf-muted)]">No insights available.</div>;
 
   const activeDistBars =

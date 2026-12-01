@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Upload, Link2, Trash2, Copy, Check, ShieldAlert, Settings } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { GuildOverview } from '../../types';
@@ -19,6 +19,10 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onJumpSettin
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setShareUrl(guild.shareUrl || '');
+  }, [guild.shareUrl]);
 
   const handleGenerateShare = async () => {
     setBusy(true);
@@ -50,11 +54,15 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onJumpSettin
     }
   };
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!shareUrl) return;
-    navigator.clipboard.writeText(shareUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError('Could not copy to clipboard — copy the link manually.');
+    }
   };
 
   const handleDangerWipe = async () => {

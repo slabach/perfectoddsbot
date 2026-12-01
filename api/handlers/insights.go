@@ -310,9 +310,31 @@ func (h *Handler) HandlePublicShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Share link not found or revoked")
 		return
 	}
+	if !guild.WatchlistExpansion {
+		writeError(w, http.StatusNotFound, "Watchlist sharing is currently disabled for this server")
+		return
+	}
 
 	var lists []models.WatchlistList
 	h.DB.Where("guild_id = ? AND is_personal = ?", guild.GuildID, false).Order("is_default DESC, name ASC").Find(&lists)
+
+	type publicListDTO struct {
+		ID                uint   `json:"ID"`
+		IsDefault         bool   `json:"IsDefault"`
+		Name              string `json:"Name"`
+		Slug              string `json:"Slug"`
+		AllowedMediaTypes string `json:"AllowedMediaTypes"`
+	}
+	publicLists := make([]publicListDTO, 0, len(lists))
+	for _, l := range lists {
+		publicLists = append(publicLists, publicListDTO{
+			ID:                l.ID,
+			IsDefault:         l.IsDefault,
+			Name:              l.Name,
+			Slug:              l.Slug,
+			AllowedMediaTypes: l.AllowedMediaTypes,
+		})
+	}
 
 	var items []models.WatchlistItem
 	h.DB.Preload("Tags").Where("guild_id = ?", guild.GuildID).
@@ -327,10 +349,37 @@ func (h *Handler) HandlePublicShare(w http.ResponseWriter, r *http.Request) {
 		h.DB.Where("watchlist_item_id IN ?", ids).Find(&ratings)
 	}
 
+	// Build public-safe item DTOs: omit Discord IDs, guild IDs, and member review text.
+	rawItems := h.buildItemDTOs(items, "")
+	for idx := range rawItems {
+		rawItems[idx].GuildID = ""
+		rawItems[idx].AddedByDiscordID = ""
+		rawItems[idx].RecentReviews = []reviewDTO{}
+		if len(rawItems[idx].Tags) > 0 {
+			cleanTags := make([]models.WatchlistTag, len(rawItems[idx].Tags))
+			for ti, t := range rawItems[idx].Tags {
+				t.GuildID = ""
+				cleanTags[ti] = t
+			}
+			rawItems[idx].Tags = cleanTags
+		}
+	}
+
+	insights := ComputeGuildInsights(items, ratings, time.Now().UTC())
+	for idx := range insights.CommunityStats.BestCurators {
+		insights.CommunityStats.BestCurators[idx].DiscordID = ""
+	}
+	for idx := range insights.CommunityStats.HarshestCritics {
+		insights.CommunityStats.HarshestCritics[idx].DiscordID = ""
+	}
+	for idx := range insights.CommunityStats.MostActiveRaters {
+		insights.CommunityStats.MostActiveRaters[idx].DiscordID = ""
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"guildName": guild.GuildName,
-		"lists":     lists,
-		"items":     h.buildItemDTOs(items, ""),
-		"insights":  ComputeGuildInsights(items, ratings, time.Now().UTC()),
+		"lists":     publicLists,
+		"items":     rawItems,
+		"insights":  insights,
 	})
 }
