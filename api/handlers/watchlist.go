@@ -166,15 +166,37 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 	h.DB.Where("guild_id = ? AND active = ? AND paid = ?", guildID, true, false).
 		Order("created_at DESC").Limit(5).Find(&rawOpenBets)
 	myWagerByBet := make(map[uint]int)
-	if curUser.ID > 0 && len(rawOpenBets) > 0 {
+	openBetOpt1 := make(map[uint]int, len(rawOpenBets))
+	openBetOpt2 := make(map[uint]int, len(rawOpenBets))
+	if len(rawOpenBets) > 0 {
 		betIDs := make([]uint, 0, len(rawOpenBets))
 		for _, b := range rawOpenBets {
 			betIDs = append(betIDs, b.ID)
 		}
-		var myEntries []models.BetEntry
-		h.DB.Where("user_id = ? AND bet_id IN ?", curUser.ID, betIDs).Find(&myEntries)
-		for _, e := range myEntries {
-			myWagerByBet[e.BetID] += e.Amount
+		if curUser.ID > 0 {
+			var myEntries []models.BetEntry
+			h.DB.Where("user_id = ? AND bet_id IN ?", curUser.ID, betIDs).Find(&myEntries)
+			for _, e := range myEntries {
+				myWagerByBet[e.BetID] += e.Amount
+			}
+		}
+		type optCntRow struct {
+			BetID  uint
+			Option int
+			Cnt    int
+		}
+		var rows []optCntRow
+		h.DB.Model(&models.BetEntry{}).
+			Select("bet_id, `option`, COUNT(*) AS cnt").
+			Where("bet_id IN ?", betIDs).
+			Group("bet_id, `option`").
+			Scan(&rows)
+		for _, r := range rows {
+			if r.Option == 1 {
+				openBetOpt1[r.BetID] = r.Cnt
+			} else if r.Option == 2 {
+				openBetOpt2[r.BetID] = r.Cnt
+			}
 		}
 	}
 	openBets := make([]overviewOpenBetDTO, 0, len(rawOpenBets))
@@ -187,6 +209,12 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 		} else if b.WatchlistItemID != nil && b.RatingOverUnder != nil {
 			betType = "rating-ou"
 		}
+		opt1Count := openBetOpt1[b.ID]
+		opt2Count := openBetOpt2[b.ID]
+		if opt1Count == 0 && opt2Count == 0 && (b.BetsOption1 > 0 || b.BetsOption2 > 0) {
+			opt1Count = b.BetsOption1
+			opt2Count = b.BetsOption2
+		}
 		openBets = append(openBets, overviewOpenBetDTO{
 			ID:           b.ID,
 			Description:  b.Description,
@@ -194,8 +222,8 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 			Option2:      b.Option2,
 			Odds1:        b.Odds1,
 			Odds2:        b.Odds2,
-			BetsOption1:  b.BetsOption1,
-			BetsOption2:  b.BetsOption2,
+			BetsOption1:  opt1Count,
+			BetsOption2:  opt2Count,
 			ClosesAt:     b.GameStartDate,
 			Type:         betType,
 			MyWagerTotal: myWagerByBet[b.ID],

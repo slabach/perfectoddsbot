@@ -406,6 +406,32 @@ func (h *Handler) loadRecentAdminFeeds(liveMap map[string]botLiveGuild) ([]botAd
 	}
 
 	outBets := make([]botAdminRecentBetDTO, 0, len(bets))
+	type betOptionCountRow struct {
+		BetID  uint
+		Option int
+		Cnt    int
+	}
+	wagerOpt1 := make(map[uint]int, len(bets))
+	wagerOpt2 := make(map[uint]int, len(bets))
+	if len(bets) > 0 {
+		betIDs := make([]uint, 0, len(bets))
+		for _, b := range bets {
+			betIDs = append(betIDs, b.ID)
+		}
+		var countRows []betOptionCountRow
+		h.DB.Model(&models.BetEntry{}).
+			Select("bet_id, `option`, COUNT(*) AS cnt").
+			Where("bet_id IN ?", betIDs).
+			Group("bet_id, `option`").
+			Scan(&countRows)
+		for _, cr := range countRows {
+			if cr.Option == 1 {
+				wagerOpt1[cr.BetID] = cr.Cnt
+			} else if cr.Option == 2 {
+				wagerOpt2[cr.BetID] = cr.Cnt
+			}
+		}
+	}
 	for _, b := range bets {
 		betType := "custom"
 		if b.CfbdID != nil && *b.CfbdID != "" {
@@ -421,6 +447,12 @@ func (h *Handler) loadRecentAdminFeeds(liveMap map[string]botLiveGuild) ([]botAd
 		} else if !b.Active {
 			status = "locked"
 		}
+		opt1Count := wagerOpt1[b.ID]
+		opt2Count := wagerOpt2[b.ID]
+		if opt1Count == 0 && opt2Count == 0 && (b.BetsOption1 > 0 || b.BetsOption2 > 0) {
+			opt1Count = b.BetsOption1
+			opt2Count = b.BetsOption2
+		}
 		outBets = append(outBets, botAdminRecentBetDTO{
 			ID:          b.ID,
 			GuildID:     b.GuildID,
@@ -430,9 +462,9 @@ func (h *Handler) loadRecentAdminFeeds(liveMap map[string]botLiveGuild) ([]botAd
 			Option2:     b.Option2,
 			Odds1:       b.Odds1,
 			Odds2:       b.Odds2,
-			BetsOption1: b.BetsOption1,
-			BetsOption2: b.BetsOption2,
-			TotalWagers: b.BetsOption1 + b.BetsOption2,
+			BetsOption1: opt1Count,
+			BetsOption2: opt2Count,
+			TotalWagers: opt1Count + opt2Count,
 			Active:      b.Active,
 			Paid:        b.Paid,
 			Status:      status,

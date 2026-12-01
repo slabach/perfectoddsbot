@@ -115,6 +115,32 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	outBets := make([]betDTO, 0, len(bets))
+	betOpt1 := make(map[uint]int, len(bets))
+	betOpt2 := make(map[uint]int, len(bets))
+	if len(bets) > 0 {
+		betIDs := make([]uint, 0, len(bets))
+		for _, b := range bets {
+			betIDs = append(betIDs, b.ID)
+		}
+		type optCntRow struct {
+			BetID  uint
+			Option int
+			Cnt    int
+		}
+		var rows []optCntRow
+		h.DB.Model(&models.BetEntry{}).
+			Select("bet_id, `option`, COUNT(*) AS cnt").
+			Where("bet_id IN ?", betIDs).
+			Group("bet_id, `option`").
+			Scan(&rows)
+		for _, r := range rows {
+			if r.Option == 1 {
+				betOpt1[r.BetID] = r.Cnt
+			} else if r.Option == 2 {
+				betOpt2[r.BetID] = r.Cnt
+			}
+		}
+	}
 	for _, b := range bets {
 		var myEntries []betEntryDTO
 		if currentUser.ID > 0 {
@@ -127,6 +153,12 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 		if myEntries == nil {
 			myEntries = []betEntryDTO{}
 		}
+		opt1Count := betOpt1[b.ID]
+		opt2Count := betOpt2[b.ID]
+		if opt1Count == 0 && opt2Count == 0 && (b.BetsOption1 > 0 || b.BetsOption2 > 0) {
+			opt1Count = b.BetsOption1
+			opt2Count = b.BetsOption2
+		}
 		outBets = append(outBets, betDTO{
 			ID:              b.ID,
 			Description:     b.Description,
@@ -136,8 +168,8 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 			Odds2:           b.Odds2,
 			Active:          b.Active,
 			Paid:            b.Paid,
-			BetsOption1:     b.BetsOption1,
-			BetsOption2:     b.BetsOption2,
+			BetsOption1:     opt1Count,
+			BetsOption2:     opt2Count,
 			WatchlistItemID: b.WatchlistItemID,
 			RatingOverUnder: b.RatingOverUnder,
 			CfbdID:          b.CfbdID,

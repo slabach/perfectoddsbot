@@ -106,6 +106,12 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	}
 	db.Create(&betEntry)
 
+	col := "bets_option1"
+	if optionVal == 2 {
+		col = "bets_option2"
+	}
+	db.Model(&models.Bet{}).Where("id = ?", betID).UpdateColumn(col, gorm.Expr(col+" + 1"))
+
 	now := time.Now()
 	user.LastActiveAt = &now
 	user.Points -= float64(amount)

@@ -742,6 +742,10 @@ func TestHandleGuildOverview_EnrichedPayload(t *testing.T) {
 	mock.ExpectQuery("SELECT \\* FROM `bet_entries` WHERE").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "bet_id", "option", "amount"}).
 			AddRow(9, 1, 77, 1, 150))
+	mock.ExpectQuery("SELECT bet_id, `option`, COUNT\\(\\*\\) AS cnt FROM `bet_entries` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"bet_id", "option", "cnt"}).
+			AddRow(77, 1, 2).
+			AddRow(77, 2, 1))
 
 	// Recent activity (Watchlist disabled -> filters by category IN ('bet','console'))
 	mock.ExpectQuery("SELECT \\* FROM `watchlist_activities` WHERE .*category IN").
@@ -1101,6 +1105,11 @@ func TestHandleBotAdminFeeds(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"guild_id", "guild_name"}).
 			AddRow("g1", "Boilermakers").
 			AddRow("g2", "Movie Club"))
+
+	mock.ExpectQuery("SELECT bet_id, `option`, COUNT\\(\\*\\) AS cnt FROM `bet_entries` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"bet_id", "option", "cnt"}).
+			AddRow(101, 1, 3).
+			AddRow(101, 2, 2))
 
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `contact_messages` WHERE").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
