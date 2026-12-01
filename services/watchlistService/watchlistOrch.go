@@ -3,6 +3,7 @@ package watchlistService
 import (
 	"fmt"
 	"log"
+	"os"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
@@ -17,6 +18,7 @@ const (
 	PersonalListSlug      = "personal"
 	ActivityRetentionDays = 90
 	ItemsPerPage          = 5
+	DefaultWebPortalURL   = "https://bot.perfectfall.com"
 )
 
 // mediaProvider lets tests swap out the TMDB client cleanly.
@@ -49,9 +51,9 @@ func HandleWatchlistCommand(s *discordgo.Session, i *discordgo.InteractionCreate
 		return
 	}
 
-	// Settings and personal-list commands are always accessible even when guild watchlist is toggled off.
-	if sub.Name != "settings" && !guild.WatchlistExpansion && !targetsPersonalList(sub) {
-		respondEphemeral(s, i, "Watchlist features are currently disabled for this server. An admin can enable them with `/watchlist settings enabled:true`.")
+	// Config/settings and personal-list commands are always accessible even when guild watchlist is toggled off.
+	if sub.Name != "config" && sub.Name != "settings" && !guild.WatchlistExpansion && !targetsPersonalList(sub) {
+		respondEphemeral(s, i, "Watchlist features are currently disabled for this server. An admin can enable them in the web portal via `/config`.")
 		return
 	}
 
@@ -82,9 +84,41 @@ func HandleWatchlistCommand(s *discordgo.Session, i *discordgo.InteractionCreate
 		handleListsGroup(s, i, db, guild, sub.Options)
 	case "settings":
 		handleSettings(s, i, db, guild, sub.Options)
+	case "config":
+		HandleConfigPortalLink(s, i)
 	default:
 		respondEphemeral(s, i, fmt.Sprintf("Unknown watchlist subcommand: `%s`.", sub.Name))
 	}
+}
+
+func resolvePortalURL() string {
+	raw := strings.TrimRight(strings.Trim(strings.TrimSpace(os.Getenv("WEB_BASE_URL")), `"'`), "/")
+	if raw == "" {
+		return DefaultWebPortalURL
+	}
+	return raw
+}
+
+func HandleConfigPortalLink(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	portalURL := resolvePortalURL()
+	embed := &discordgo.MessageEmbed{
+		Title:       "⚙️ PerfectOddsBot Web Portal",
+		Description: "Manage your server's settings, economy, betting channel, subscribed team, cards, watchlists, automated wheel spins, spoiler discussion threads, and insights from the web portal.",
+		Color:       ColorPerfectFallOrange,
+	}
+	components := []discordgo.MessageComponent{
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.Button{
+					Label: "Open Web Portal",
+					Style: discordgo.LinkButton,
+					URL:   portalURL,
+					Emoji: &discordgo.ComponentEmoji{Name: "🌐"},
+				},
+			},
+		},
+	}
+	_ = respondWithEmbed(s, i, embed, components, true)
 }
 
 func targetsPersonalList(sub *discordgo.ApplicationCommandInteractionDataOption) bool {

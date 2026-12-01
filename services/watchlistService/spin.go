@@ -22,7 +22,7 @@ import (
 type SpinHook func(s *discordgo.Session, db *gorm.DB, list *models.WatchlistList, winner *models.WatchlistItem)
 
 var (
-	beforeSpinLockHook SpinHook
+	beforeSpinLockHook  SpinHook
 	afterSpinSettleHook SpinHook
 )
 
@@ -156,7 +156,7 @@ func BuildSpinFrameEmbed(list *models.WatchlistList, totalCandidates int, candid
 	return &discordgo.MessageEmbed{
 		Title: fmt.Sprintf("%s Spinning the Wheel — %s", icon, list.Name),
 		Description: fmt.Sprintf(
-			"Fair uniform draw across **%d** queued entries (`1 in %d` odds each)...\n\n"+
+			"Draw across **%d** queued entries (`1 in %d` odds each)...\n\n"+
 				"▸ **%s**\n\n%s",
 			totalCandidates, totalCandidates, candidateTitle, bar,
 		),

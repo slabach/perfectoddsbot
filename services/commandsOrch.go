@@ -72,6 +72,8 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 		guildService.ToggleCardDrawing(s, i, db)
 	case "watchlist":
 		watchlistService.HandleWatchlistCommand(s, i, db)
+	case "config":
+		watchlistService.HandleConfigPortalLink(s, i)
 	}
 }
 
@@ -127,7 +129,7 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 
 	embed := &discordgo.MessageEmbed{
 		Title:       "📚 Available Commands",
-		Description: "Here are all the available slash commands:",
+		Description: "Use `/config` to open the web portal for server settings, watchlists, and dashboards, or browse slash commands below:",
 		Fields:      fields,
 		Color:       0x3498db,
 	}
@@ -307,6 +309,10 @@ func RegisterCommands(s *discordgo.Session) error {
 		{
 			Name:        "toggle-card-drawing",
 			Description: "🛡 Toggle card drawing on/off for this server - ADMIN ONLY",
+		},
+		{
+			Name:        "config",
+			Description: "⚙️ Open the PerfectOddsBot web portal to manage server settings, watchlists, and bets",
 		},
 		buildWatchlistApplicationCommand(),
 	}
