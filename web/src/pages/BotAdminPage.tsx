@@ -986,13 +986,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
               <h2 className="pf-display text-sm font-bold">All Servers &amp; Entitlements</h2>
-              <p className="text-xs text-[var(--pf-muted)] mt-0.5">
-                Toggle Premium Sports and expansions for any server. Servers with a{' '}
-                <span className="inline-flex items-center gap-0.5 text-primary-500 font-medium">
-                  <User className="w-3 h-3 inline" /> person icon
-                </span>{' '}
-                are servers you are in.
-              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
