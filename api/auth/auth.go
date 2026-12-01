@@ -1,0 +1,540 @@
+package auth
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"perfectOddsBot/models"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"gorm.io/gorm"
+)
+
+const (
+	SessionCookieName = "pob_session"
+	oauthStateCookie  = "pob_oauth_state"
+	discordAPIBase    = "https://discord.com/api/v10"
+	discordAdminBit   = int64(0x8)
+	guildCacheTTL     = 2 * time.Minute
+)
+
+type ctxKey string
+
+const (
+	ctxKeySession ctxKey = "session"
+	ctxKeyGuild   ctxKey = "guildCtx"
+)
+
+type SessionData struct {
+	UserID      string `json:"userId"`
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName"`
+	Avatar      string `json:"avatar"`
+	AccessToken string `json:"accessToken"`
+	ExpiresAt   int64  `json:"expiresAt"`
+}
+
+type DiscordUserGuild struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Icon        string `json:"icon"`
+	Owner       bool   `json:"owner"`
+	Permissions string `json:"permissions"`
+}
+
+type MutualGuild struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	IconURL string `json:"iconUrl"`
+	IsOwner bool   `json:"isOwner"`
+	IsAdmin bool   `json:"isAdmin"`
+}
+
+type GuildRequestContext struct {
+	Session *SessionData
+	Guild   *models.Guild
+	Mutual  MutualGuild
+}
+
+type cachedGuildEntry struct {
+	guilds    []MutualGuild
+	expiresAt time.Time
+}
+
+type Manager struct {
+	Session       *discordgo.Session
+	DB            *gorm.DB
+	HTTPClient    *http.Client
+	BaseURL       string
+	ClientID      string
+	ClientSecret  string
+	SessionSecret []byte
+
+	guildCache sync.Map
+}
+
+func RandomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (m *Manager) SignSession(data *SessionData) (string, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return "", err
+	}
+	payload := base64.RawURLEncoding.EncodeToString(raw)
+	mac := hmac.New(sha256.New, m.SessionSecret)
+	mac.Write([]byte(payload))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return payload + "." + sig, nil
+}
+
+func (m *Manager) VerifySession(token string) (*SessionData, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return nil, errors.New("malformed session token")
+	}
+	mac := hmac.New(sha256.New, m.SessionSecret)
+	mac.Write([]byte(parts[0]))
+	expectedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(parts[1]), []byte(expectedSig)) {
+		return nil, errors.New("invalid session signature")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, err
+	}
+	var data SessionData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
+	}
+	if time.Now().Unix() > data.ExpiresAt {
+		return nil, errors.New("session expired")
+	}
+	return &data, nil
+}
+
+// RequestBaseURL returns the configured BaseURL override if set, or infers scheme + host from the incoming HTTP request.
+func RequestBaseURL(r *http.Request, configuredBaseURL string) string {
+	if trimmed := strings.TrimRight(strings.TrimSpace(configuredBaseURL), "/"); trimmed != "" {
+		return trimmed
+	}
+	if r == nil {
+		return "http://localhost:8080"
+	}
+	scheme := "http"
+	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		scheme = strings.Split(proto, ",")[0]
+	} else if r.TLS != nil {
+		scheme = "https"
+	}
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = r.Host
+	}
+	if host == "" {
+		host = "localhost:8080"
+	}
+	return strings.TrimRight(fmt.Sprintf("%s://%s", strings.TrimSpace(scheme), host), "/")
+}
+
+func (m *Manager) isSecureCookie(r *http.Request) bool {
+	return strings.HasPrefix(strings.ToLower(RequestBaseURL(r, m.BaseURL)), "https://")
+}
+
+func (m *Manager) oauthRedirectURI(r *http.Request) string {
+	return RequestBaseURL(r, m.BaseURL) + "/auth/discord/callback"
+}
+
+func (m *Manager) HandleDiscordLogin(w http.ResponseWriter, r *http.Request) {
+	if m.ClientID == "" || m.ClientSecret == "" {
+		writeJSONError(w, http.StatusServiceUnavailable, "Discord OAuth2 is not configured (set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET)")
+		return
+	}
+
+	state := RandomHex(16)
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthStateCookie,
+		Value:    state,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   m.isSecureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   600,
+	})
+
+	params := url.Values{}
+	params.Set("client_id", m.ClientID)
+	params.Set("redirect_uri", m.oauthRedirectURI(r))
+	params.Set("response_type", "code")
+	params.Set("scope", "identify guilds")
+	params.Set("state", state)
+
+	http.Redirect(w, r, "https://discord.com/oauth2/authorize?"+params.Encode(), http.StatusFound)
+}
+
+func (m *Manager) HandleDiscordCallback(w http.ResponseWriter, r *http.Request) {
+	if m.ClientID == "" || m.ClientSecret == "" {
+		http.Error(w, "Discord OAuth2 not configured", http.StatusServiceUnavailable)
+		return
+	}
+
+	stateCookie, err := r.Cookie(oauthStateCookie)
+	if err != nil || stateCookie.Value == "" || stateCookie.Value != r.URL.Query().Get("state") {
+		http.Error(w, "Invalid OAuth2 state. Please try logging in again.", http.StatusBadRequest)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		http.Redirect(w, r, "/?auth_error=cancelled", http.StatusFound)
+		return
+	}
+
+	form := url.Values{}
+	form.Set("client_id", m.ClientID)
+	form.Set("client_secret", m.ClientSecret)
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+	form.Set("redirect_uri", m.oauthRedirectURI(r))
+
+	tokenReq, _ := http.NewRequest(http.MethodPost, discordAPIBase+"/oauth2/token", strings.NewReader(form.Encode()))
+	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokenResp, err := m.HTTPClient.Do(tokenReq)
+	if err != nil {
+		http.Error(w, "Failed contacting Discord token endpoint", http.StatusBadGateway)
+		return
+	}
+	defer tokenResp.Body.Close()
+
+	if tokenResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(tokenResp.Body, 512))
+		http.Error(w, fmt.Sprintf("Discord OAuth token error (%d): %s", tokenResp.StatusCode, string(body)), http.StatusBadGateway)
+		return
+	}
+
+	var tokenPayload struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"`
+	}
+	if err := json.NewDecoder(tokenResp.Body).Decode(&tokenPayload); err != nil || tokenPayload.AccessToken == "" {
+		http.Error(w, "Invalid Discord token payload", http.StatusBadGateway)
+		return
+	}
+
+	meReq, _ := http.NewRequest(http.MethodGet, discordAPIBase+"/users/@me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+tokenPayload.AccessToken)
+	meResp, err := m.HTTPClient.Do(meReq)
+	if err != nil {
+		http.Error(w, "Failed fetching Discord profile", http.StatusBadGateway)
+		return
+	}
+	defer meResp.Body.Close()
+
+	var me struct {
+		ID         string `json:"id"`
+		Username   string `json:"username"`
+		GlobalName string `json:"global_name"`
+		Avatar     string `json:"avatar"`
+	}
+	if err := json.NewDecoder(meResp.Body).Decode(&me); err != nil || me.ID == "" {
+		http.Error(w, "Invalid Discord user payload", http.StatusBadGateway)
+		return
+	}
+
+	displayName := me.GlobalName
+	if displayName == "" {
+		displayName = me.Username
+	}
+
+	ttl := tokenPayload.ExpiresIn
+	if ttl <= 0 || ttl > 7*24*3600 {
+		ttl = 7 * 24 * 3600
+	}
+
+	session := &SessionData{
+		UserID:      me.ID,
+		Username:    me.Username,
+		DisplayName: displayName,
+		Avatar:      me.Avatar,
+		AccessToken: tokenPayload.AccessToken,
+		ExpiresAt:   time.Now().Unix() + ttl,
+	}
+
+	signed, err := m.SignSession(session)
+	if err != nil {
+		http.Error(w, "Failed creating session", http.StatusInternalServerError)
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    signed,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   m.isSecureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(ttl),
+	})
+
+	m.guildCache.Delete(me.ID)
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func (m *Manager) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie(SessionCookieName); err == nil {
+		if sess, vErr := m.VerifySession(cookie.Value); vErr == nil {
+			m.guildCache.Delete(sess.UserID)
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   m.isSecureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	if r.Method == http.MethodPost {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func discordAvatarURL(userID string, avatar string) string {
+	if avatar == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.png?size=128", userID, avatar)
+}
+
+func discordGuildIconURL(guildID string, icon string) string {
+	if icon == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://cdn.discordapp.com/icons/%s/%s.png?size=128", guildID, icon)
+}
+
+func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
+	oauthConfigured := m.ClientID != "" && m.ClientSecret != ""
+	cookie, err := r.Cookie(SessionCookieName)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"authenticated":   false,
+			"oauthConfigured": oauthConfigured,
+		})
+		return
+	}
+	sess, err := m.VerifySession(cookie.Value)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"authenticated":   false,
+			"oauthConfigured": oauthConfigured,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"authenticated":   true,
+		"oauthConfigured": oauthConfigured,
+		"user": map[string]string{
+			"id":          sess.UserID,
+			"username":    sess.Username,
+			"displayName": sess.DisplayName,
+			"avatarUrl":   discordAvatarURL(sess.UserID, sess.Avatar),
+		},
+	})
+}
+
+func (m *Manager) FetchUserMutualGuilds(sess *SessionData) ([]MutualGuild, error) {
+	if raw, ok := m.guildCache.Load(sess.UserID); ok {
+		entry := raw.(cachedGuildEntry)
+		if time.Now().Before(entry.expiresAt) {
+			return entry.guilds, nil
+		}
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, discordAPIBase+"/users/@me/guilds", nil)
+	req.Header.Set("Authorization", "Bearer "+sess.AccessToken)
+	resp, err := m.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed contacting Discord guilds endpoint: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Discord guilds endpoint returned %d", resp.StatusCode)
+	}
+
+	var userGuilds []DiscordUserGuild
+	if err := json.NewDecoder(resp.Body).Decode(&userGuilds); err != nil {
+		return nil, err
+	}
+
+	botGuildIDs := make(map[string]bool)
+	if m.Session != nil && m.Session.State != nil {
+		m.Session.State.RLock()
+		for _, g := range m.Session.State.Guilds {
+			botGuildIDs[g.ID] = true
+		}
+		m.Session.State.RUnlock()
+	}
+	if m.DB != nil {
+		var dbGuilds []models.Guild
+		m.DB.Select("guild_id").Find(&dbGuilds)
+		for _, g := range dbGuilds {
+			if g.GuildID != "" {
+				botGuildIDs[g.GuildID] = true
+			}
+		}
+	}
+
+	var mutual []MutualGuild
+	for _, ug := range userGuilds {
+		if !botGuildIDs[ug.ID] {
+			continue
+		}
+		perms, _ := strconv.ParseInt(ug.Permissions, 10, 64)
+		isAdmin := ug.Owner || (perms&discordAdminBit) != 0
+		mutual = append(mutual, MutualGuild{
+			ID:      ug.ID,
+			Name:    ug.Name,
+			IconURL: discordGuildIconURL(ug.ID, ug.Icon),
+			IsOwner: ug.Owner,
+			IsAdmin: isAdmin,
+		})
+	}
+
+	m.guildCache.Store(sess.UserID, cachedGuildEntry{
+		guilds:    mutual,
+		expiresAt: time.Now().Add(guildCacheTTL),
+	})
+	return mutual, nil
+}
+
+func (m *Manager) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie(SessionCookieName)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, "Authentication required")
+			return
+		}
+		sess, err := m.VerifySession(cookie.Value)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, "Session expired or invalid")
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxKeySession, sess)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func (m *Manager) RequireGuildMember(next http.HandlerFunc) http.HandlerFunc {
+	return m.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		sess := GetSession(r)
+		guildID := r.PathValue("id")
+		if guildID == "" {
+			writeJSONError(w, http.StatusBadRequest, "Missing guild ID")
+			return
+		}
+
+		mutuals, err := m.FetchUserMutualGuilds(sess)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, "Unable to verify Discord server membership")
+			return
+		}
+
+		var matched *MutualGuild
+		for idx := range mutuals {
+			if mutuals[idx].ID == guildID {
+				mg := mutuals[idx]
+				matched = &mg
+				break
+			}
+		}
+		if matched == nil {
+			writeJSONError(w, http.StatusForbidden, "You do not have access to this server")
+			return
+		}
+
+		var guild models.Guild
+		if err := m.DB.Where("guild_id = ?", guildID).First(&guild).Error; err != nil {
+			guild = models.Guild{
+				GuildID:                 guildID,
+				GuildName:               matched.Name,
+				PointsPerMessage:        0.5,
+				StartingPoints:          1000,
+				CardDrawCost:            10,
+				CardDrawCooldownMinutes: 60,
+				CardDrawingEnabled:      true,
+				WatchlistExpansion:      true,
+				WatchlistRegion:         "US",
+				WatchlistRewardAdd:      5,
+				WatchlistRewardVote:     2,
+				WatchlistRewardRate:     10,
+			}
+			if createErr := m.DB.Create(&guild).Error; createErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "Failed loading server configuration")
+				return
+			}
+		}
+
+		gCtx := &GuildRequestContext{
+			Session: sess,
+			Guild:   &guild,
+			Mutual:  *matched,
+		}
+		ctx := context.WithValue(r.Context(), ctxKeyGuild, gCtx)
+		next(w, r.WithContext(ctx))
+	})
+}
+
+func (m *Manager) RequireGuildAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return m.RequireGuildMember(func(w http.ResponseWriter, r *http.Request) {
+		gCtx := GetGuildCtx(r)
+		if !gCtx.Mutual.IsAdmin {
+			writeJSONError(w, http.StatusForbidden, "Server administrator permission required")
+			return
+		}
+		next(w, r)
+	})
+}
+
+func GetGuildCtx(r *http.Request) *GuildRequestContext {
+	return r.Context().Value(ctxKeyGuild).(*GuildRequestContext)
+}
+
+func WithGuildCtx(r *http.Request, gCtx *GuildRequestContext) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ctxKeyGuild, gCtx))
+}
+
+func GetSession(r *http.Request) *SessionData {
+	return r.Context().Value(ctxKeySession).(*SessionData)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload interface{}) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}

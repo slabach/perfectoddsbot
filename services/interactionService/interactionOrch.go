@@ -4,6 +4,7 @@ import (
 	"perfectOddsBot/services/betService"
 	"perfectOddsBot/services/common"
 	cardSelection "perfectOddsBot/services/interactionService/cardSelection"
+	"perfectOddsBot/services/watchlistService"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -257,6 +258,14 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		}
 		return
 	}
+
+	if strings.HasPrefix(customID, "wl_") {
+		err := watchlistService.HandleComponentInteraction(s, i, db)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
 }
 
 func HandleModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
@@ -280,6 +289,14 @@ func HandleModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate, db 
 
 	if strings.HasPrefix(customID, "parlay_amount_") {
 		err := betService.HandleParlayAmount(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "wl_") {
+		err := watchlistService.HandleModalSubmit(s, i, db)
 		if err != nil {
 			common.SendError(s, i, err, db)
 		}

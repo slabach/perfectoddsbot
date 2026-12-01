@@ -592,6 +592,9 @@ func AutoCreateCFBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 	if !guild.PremiumEnabled {
 		return fmt.Errorf("Your server must have the premium subscription in order to enable this feature")
 	}
+	if guild.BetChannelID == "" {
+		return fmt.Errorf("no betting channel configured for guild %s", guildId)
+	}
 
 	var dbBet models.Bet
 	result := db.
@@ -606,6 +609,9 @@ func AutoCreateCFBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 		cfbdBet, err := extService.GetCfbdBet(gameInt)
 		if err != nil {
 			return err
+		}
+		if !isFutureCFBGame(cfbdBet.StartDate) {
+			return nil
 		}
 
 		line, err := common.PickLine(cfbdBet.Lines)

@@ -11,6 +11,32 @@
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "showLog": true
+        },
+        {
+            "name": "Launch Web Console (Vite)",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "npm",
+            "runtimeArgs": [
+                "run",
+                "dev"
+            ],
+            "cwd": "${workspaceFolder}/web",
+            "console": "integratedTerminal",
+            "preLaunchTask": "Web: Ensure Dependencies",
+            "skipFiles": [
+                "<node_internals>/**"
+            ]
+        }
+    ],
+    "compounds": [
+        {
+            "name": "Launch All (Bot + Web)",
+            "configurations": [
+                "Launch Bot",
+                "Launch Web Console (Vite)"
+            ],
+            "stopAll": true
         }
     ]
 }

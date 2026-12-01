@@ -24,6 +24,8 @@ type Bet struct {
 	EspnID        *string
 	GameStartDate *time.Time
 	AdminCreated   bool
-	Spread         *float64
-	OpeningSpread  *float64
+	Spread          *float64
+	OpeningSpread   *float64
+	WatchlistItemID *uint    `gorm:"index"`
+	RatingOverUnder *float64
 }

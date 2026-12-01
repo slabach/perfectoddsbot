@@ -1,0 +1,103 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Dev: All (Bot + Web)",
+            "dependsOn": [
+                "Bot + API (Go)",
+                "Web Console (Vite)"
+            ],
+            "dependsOrder": "parallel",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Bot + API (Go)",
+            "type": "shell",
+            "command": "go run .",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "group": "dev"
+            },
+            "problemMatcher": {
+                "owner": "go-bot",
+                "pattern": {
+                    "regexp": "^$"
+                },
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": ".*",
+                    "endsPattern": "Bot is running"
+                }
+            }
+        },
+        {
+            "label": "Web Console (Vite)",
+            "type": "shell",
+            "command": "if [ ! -d node_modules ]; then npm install; fi && npm run dev",
+            "options": {
+                "cwd": "${workspaceFolder}/web"
+            },
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "group": "dev"
+            },
+            "problemMatcher": {
+                "owner": "vite",
+                "pattern": {
+                    "regexp": "^$"
+                },
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": ".*",
+                    "endsPattern": "Local:"
+                }
+            }
+        },
+        {
+            "label": "Web: Ensure Dependencies",
+            "type": "shell",
+            "command": "if [ ! -d node_modules ]; then npm install; fi",
+            "options": {
+                "cwd": "${workspaceFolder}/web"
+            },
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Web: Build (Embed into api/dist)",
+            "type": "shell",
+            "command": "if [ ! -d node_modules ]; then npm install; fi && npm run build",
+            "options": {
+                "cwd": "${workspaceFolder}/web"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Run: Embedded Build (Build Web + Run Go)",
+            "dependsOn": [
+                "Web: Build (Embed into api/dist)",
+                "Bot + API (Go)"
+            ],
+            "dependsOrder": "sequence",
+            "problemMatcher": []
+        }
+    ]
+}

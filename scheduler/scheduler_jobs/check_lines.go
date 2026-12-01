@@ -95,16 +95,18 @@ func CheckCFBLines(s *discordgo.Session, db *gorm.DB) (err error) {
 				Color: 0x3498db,
 			}
 
-			_, err = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
-				ID:      *bet.MessageID,
-				Channel: bet.ChannelID,
-				Embeds:  &[]*discordgo.MessageEmbed{embed},
-				Components: &[]discordgo.MessageComponent{
-					discordgo.ActionsRow{
-						Components: buttons,
+			if bet.MessageID != nil && bet.ChannelID != "" {
+				_, err = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+					ID:      *bet.MessageID,
+					Channel: bet.ChannelID,
+					Embeds:  &[]*discordgo.MessageEmbed{embed},
+					Components: &[]discordgo.MessageComponent{
+						discordgo.ActionsRow{
+							Components: buttons,
+						},
 					},
-				},
-			})
+				})
+			}
 
 			var secondaryMsgs []models.BetMessage
 			secondaryResult := db.Where("active = 1 AND bet_id = ?", bet.ID).Find(&secondaryMsgs)
@@ -113,6 +115,9 @@ func CheckCFBLines(s *discordgo.Session, db *gorm.DB) (err error) {
 			}
 			if len(secondaryMsgs) > 0 {
 				for _, msg := range secondaryMsgs {
+					if msg.MessageID == nil || msg.ChannelID == "" {
+						continue
+					}
 					_, err = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
 						ID:      *msg.MessageID,
 						Channel: msg.ChannelID,

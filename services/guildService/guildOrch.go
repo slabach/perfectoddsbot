@@ -32,6 +32,11 @@ func GetGuildInfo(s *discordgo.Session, db *gorm.DB, guildID string, channelId s
 			RestrictedDrawEnabled:   false,
 			RestrictedDrawUserIDs:   "[]",
 			RestrictedDrawCardIDs:   "[]",
+			WatchlistExpansion:      true,
+			WatchlistRegion:         "US",
+			WatchlistRewardAdd:      5,
+			WatchlistRewardVote:     2,
+			WatchlistRewardRate:     10,
 		}
 		newGuildResult := db.Create(newGuild)
 		if newGuildResult.Error != nil {

@@ -10,10 +10,13 @@ import (
 	"perfectOddsBot/models/external"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
+
+var externalHTTPClient = &http.Client{Timeout: 12 * time.Second}
 
 func IsAdmin(s *discordgo.Session, i *discordgo.InteractionCreate) bool {
 	if i.Member == nil {
@@ -187,10 +190,12 @@ func GetUsernameWithDB(db *gorm.DB, s *discordgo.Session, guildId string, userId
 		}
 	}
 
-	if guild, err := s.State.Guild(guildId); err == nil && guild != nil {
-		for _, member := range guild.Members {
-			if member.User != nil && member.User.ID == userId {
-				return GetUsernameFromUser(member.User)
+	if s != nil && s.State != nil {
+		if guild, err := s.State.Guild(guildId); err == nil && guild != nil {
+			for _, member := range guild.Members {
+				if member.User != nil && member.User.ID == userId {
+					return GetUsernameFromUser(member.User)
+				}
 			}
 		}
 	}
@@ -217,40 +222,38 @@ func CFBDWrapper(requestUrl string) (*http.Response, error) {
 		}
 	}
 
-	client := &http.Client{}
 	req, err := http.NewRequest("GET", requestUrl, nil)
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", cfbdKey))
-	resp, err := client.Do(req)
+	resp, err := externalHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 
 	if resp.StatusCode != 200 {
 		resp.Body.Close()
-		return nil, err
+		return nil, fmt.Errorf("CFBD request failed with HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
 
 func ESPNWrapper(requestUrl string) (*http.Response, error) {
-	client := &http.Client{}
 	req, err := http.NewRequest("GET", requestUrl, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := client.Do(req)
+	resp, err := externalHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 
 	if resp.StatusCode != 200 {
 		resp.Body.Close()
-		return nil, err
+		return nil, fmt.Errorf("ESPN request failed with HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -274,22 +277,20 @@ func PFWrapper(requestUrl string) (*http.Response, error) {
 		}
 	}
 
-	client := &http.Client{}
 	req, err := http.NewRequest("GET", requestUrl, nil)
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Add("X-Api-Key", fmt.Sprintf("%s", pfKey))
-	resp, err := client.Do(req)
+	resp, err := externalHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 
 	if resp.StatusCode != 200 {
-		fmt.Println(resp.StatusCode)
 		resp.Body.Close()
-		return nil, err
+		return nil, fmt.Errorf("PerfectFall API request failed with HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
@@ -325,22 +326,59 @@ func PickLine(lines []external.CFBD_Line) (*external.CFBD_Line, error) {
 	return nil, errors.New("no line selected")
 }
 
+func hasValidESPNOdds(line *external.ESPN_Line) bool {
+	if line == nil {
+		return false
+	}
+	hasSpread := line.Spread != 0 ||
+		strings.EqualFold(strings.TrimSpace(line.Details), "EVEN") ||
+		line.HomeTeamOdds.SpreadOdds != 0 ||
+		line.AwayTeamOdds.SpreadOdds != 0
+	hasML := line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0
+	return hasSpread || hasML
+}
+
 func PickESPNLine(lines external.ESPN_Lines) (*external.ESPN_Line, error) {
-	preferredProviders := []string{"ESPN BET", "Draft Kings", "DraftKings", "Bovada"}
+	preferredProviders := []string{
+		"ESPN BET",
+		"Draft Kings",
+		"DraftKings",
+		"DraftKings Sportsbook",
+		"Bovada",
+		"FanDuel",
+		"BetMGM",
+		"Caesars",
+	}
 
 	for _, provider := range preferredProviders {
-		for _, line := range lines.Items {
-			if line.Provider.Name == provider && line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0 {
-				return &line, nil
+		for idx := range lines.Items {
+			line := &lines.Items[idx]
+			if strings.EqualFold(strings.TrimSpace(line.Provider.Name), provider) && line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0 {
+				return line, nil
 			}
 		}
 	}
 
 	for _, provider := range preferredProviders {
-		for _, line := range lines.Items {
-			if line.Provider.Name == provider {
-				return &line, nil
+		for idx := range lines.Items {
+			line := &lines.Items[idx]
+			if strings.EqualFold(strings.TrimSpace(line.Provider.Name), provider) && hasValidESPNOdds(line) {
+				return line, nil
 			}
+		}
+	}
+
+	// Fallback if ESPN renames or swaps sportsbook providers
+	for idx := range lines.Items {
+		line := &lines.Items[idx]
+		if line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0 {
+			return line, nil
+		}
+	}
+	for idx := range lines.Items {
+		line := &lines.Items[idx]
+		if hasValidESPNOdds(line) {
+			return line, nil
 		}
 	}
 

@@ -90,10 +90,10 @@ func ListCBBGames(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 	}
 }
 
-func GetCbbGames() ([]external.ESPN_Event, error) {
-	scoreboardUrl := "http://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard"
+const cbbScoreboardURL = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?groups=50&limit=500"
 
-	scoreboardResp, err := common.ESPNWrapper(scoreboardUrl)
+func GetCbbGames() ([]external.ESPN_Event, error) {
+	scoreboardResp, err := common.ESPNWrapper(cbbScoreboardURL)
 	if err != nil {
 		return []external.ESPN_Event{}, err
 	}
@@ -115,7 +115,7 @@ func GetCbbGames() ([]external.ESPN_Event, error) {
 func GetCbbLines(betid int) (external.ESPN_Lines, error) {
 	linesUrl := fmt.Sprintf("https://sports.core.api.espn.com/v2/sports/basketball/leagues/mens-college-basketball/events/%s/competitions/%s/odds", strconv.Itoa(betid), strconv.Itoa(betid))
 
-	linesResp, err := common.CFBDWrapper(linesUrl)
+	linesResp, err := common.ESPNWrapper(linesUrl)
 	if err != nil {
 		return external.ESPN_Lines{}, err
 	}
@@ -124,7 +124,7 @@ func GetCbbLines(betid int) (external.ESPN_Lines, error) {
 	var bettingLines external.ESPN_Lines
 	err = json.NewDecoder(linesResp.Body).Decode(&bettingLines)
 	if err != nil {
-		return external.ESPN_Lines{}, errors.New(fmt.Sprintf("error parsing json err: %v", err))
+		return external.ESPN_Lines{}, fmt.Errorf("error parsing json err: %v", err)
 	}
 
 	if len(bettingLines.Items) > 0 {
@@ -135,9 +135,7 @@ func GetCbbLines(betid int) (external.ESPN_Lines, error) {
 }
 
 func GetCbbGame(eventId string) (external.ESPN_Event, error) {
-	scoreboardUrl := "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard"
-
-	scoreboardResp, err := common.ESPNWrapper(scoreboardUrl)
+	scoreboardResp, err := common.ESPNWrapper(cbbScoreboardURL)
 	if err != nil {
 		return external.ESPN_Event{}, err
 	}

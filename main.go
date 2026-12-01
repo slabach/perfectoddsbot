@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"perfectOddsBot/api"
 	"perfectOddsBot/models"
 	"perfectOddsBot/scheduler"
 	"perfectOddsBot/services"
@@ -13,6 +14,7 @@ import (
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
 	"perfectOddsBot/services/interactionService"
+	"perfectOddsBot/services/watchlistService"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -105,6 +107,12 @@ func runApp() {
 		&models.Bet{}, &models.BetEntry{}, &models.BetMessage{},
 		&models.Parlay{}, &models.ParlayEntry{}, &models.UserInventory{},
 		&models.ErrorLog{}, &models.CardPlayHistory{},
+		&models.WatchlistList{}, &models.WatchlistItem{},
+		&models.WatchlistTag{}, &models.WatchlistItemTag{},
+		&models.WatchlistRating{},
+		&models.WatchlistPoll{}, &models.WatchlistPollOption{}, &models.WatchlistPollVote{},
+		&models.WatchlistSpinPool{}, &models.WatchlistSpinWager{},
+		&models.WatchlistActivity{},
 	)
 	if err != nil {
 		log.Fatalf("Error migrating database: %v", err)
@@ -178,6 +186,9 @@ func runApp() {
 		}
 	}(dg)
 
+	// Start the HTTP API & web console before registering slash commands so local dev and OAuth aren't blocked by Discord command rate limits.
+	api.StartServer(dg, db)
+
 	err = services.RegisterCommands(dg)
 	if err != nil {
 		log.Fatalf("Error registering commands: %v", err)
@@ -234,6 +245,11 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 }
 
 func interactionCreate(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i.Type == discordgo.InteractionApplicationCommandAutocomplete {
+		watchlistService.HandleAutocomplete(s, i, db)
+		return
+	}
+
 	_, err := guildService.GetGuildInfo(s, db, i.GuildID, i.ChannelID)
 	if err != nil {
 		common.SendError(s, i, err, db)

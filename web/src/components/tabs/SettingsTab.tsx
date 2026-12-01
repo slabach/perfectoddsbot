@@ -1,0 +1,1078 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Lock, Pencil, Plus, Save, Search, Trash2, Trophy, X } from 'lucide-react';
+import { apiFetch } from '../../api';
+import { GuildSettingsPayload, TeamOption, WatchlistList } from '../../types';
+
+interface Props {
+  guildId: string;
+  onSettingsSaved?: () => void;
+}
+
+type ScheduleType = 'none' | 'monthly' | 'weekly';
+
+interface ListFormState {
+  name: string;
+  allowedMediaTypes: string;
+  maxItemsPerUser: string;
+  channelId: string;
+  scheduleType: ScheduleType;
+  scheduleDay: string;
+  scheduleHour: string;
+  scheduleTimezone: string;
+  autoCreateThread: boolean;
+  threadSpoiler: boolean;
+  threadNameTemplate: string;
+  spinCount: string;
+}
+
+const WEEKDAYS = [
+  { value: '0', label: 'Sunday' },
+  { value: '1', label: 'Monday' },
+  { value: '2', label: 'Tuesday' },
+  { value: '3', label: 'Wednesday' },
+  { value: '4', label: 'Thursday' },
+  { value: '5', label: 'Friday' },
+  { value: '6', label: 'Saturday' },
+];
+
+function formatScheduleSummary(l: WatchlistList): string {
+  if (!l.ScheduleType || l.ScheduleType === 'none') {
+    return 'Manual only';
+  }
+  const hr = String(l.ScheduleHour ?? 12).padStart(2, '0');
+  const tz = l.ScheduleTimezone || 'UTC';
+  if (l.ScheduleType === 'weekly') {
+    const dayLabel = WEEKDAYS.find((d) => d.value === String(l.ScheduleDay))?.label ?? `Day ${l.ScheduleDay}`;
+    return `Weekly (${dayLabel} @ ${hr}:00 ${tz})`;
+  }
+  return `Monthly (Day ${l.ScheduleDay} @ ${hr}:00 ${tz})`;
+}
+
+function defaultListForm(defaultChannelId = ''): ListFormState {
+  return {
+    name: '',
+    allowedMediaTypes: 'movie,tv',
+    maxItemsPerUser: '0',
+    channelId: defaultChannelId,
+    scheduleType: 'none',
+    scheduleDay: '1',
+    scheduleHour: '12',
+    scheduleTimezone: 'America/New_York',
+    autoCreateThread: false,
+    threadSpoiler: true,
+    threadNameTemplate: '{list} #{num} -- {title}',
+    spinCount: '0',
+  };
+}
+
+function listToForm(l: WatchlistList): ListFormState {
+  const sched: ScheduleType =
+    l.ScheduleType === 'weekly' || l.ScheduleType === 'monthly' ? l.ScheduleType : 'none';
+  return {
+    name: l.Name,
+    allowedMediaTypes: l.AllowedMediaTypes || 'movie,tv',
+    maxItemsPerUser: String(l.MaxItemsPerUser ?? 0),
+    channelId: l.ChannelID || '',
+    scheduleType: sched,
+    scheduleDay: String(l.ScheduleDay ?? (sched === 'weekly' ? 5 : 1)),
+    scheduleHour: String(l.ScheduleHour ?? 12),
+    scheduleTimezone: l.ScheduleTimezone || 'America/New_York',
+    autoCreateThread: Boolean(l.AutoCreateThread),
+    threadSpoiler: l.ThreadSpoiler !== false,
+    threadNameTemplate: l.ThreadNameTemplate || '{list} #{num} -- {title}',
+    spinCount: String(l.SpinCount ?? 0),
+  };
+}
+
+export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
+  const [data, setData] = useState<GuildSettingsPayload | null>(null);
+  const [lists, setLists] = useState<WatchlistList[]>([]);
+  const [teams, setTeams] = useState<TeamOption[]>([]);
+  const [teamsError, setTeamsError] = useState<string | null>(null);
+  const [teamQuery, setTeamQuery] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [savingList, setSavingList] = useState(false);
+  const [creatingList, setCreatingList] = useState(false);
+  const [banner, setBanner] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Create new list form (collapsed behind button so it's never confused with editing an existing list)
+  const [showCreateList, setShowCreateList] = useState(false);
+  const [createForm, setCreateForm] = useState<ListFormState>(() => defaultListForm());
+
+  // Inline edit form for an existing list (including the default Watchlist)
+  const [editingListId, setEditingListId] = useState<number | null>(null);
+  const [editForm, setEditForm] = useState<ListFormState>(() => defaultListForm());
+
+  const load = async () => {
+    setError(null);
+    try {
+      const sRes = await apiFetch<GuildSettingsPayload>(`/api/guilds/${guildId}/settings`);
+      setData(sRes);
+      setDirty(false);
+      if (sRes.settings.watchlistExpansion) {
+        try {
+          const lRes = await apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`);
+          setLists(lRes.lists || []);
+        } catch {
+          setLists([]);
+        }
+      } else {
+        setLists([]);
+      }
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    apiFetch<{ teams: TeamOption[] }>('/api/teams')
+      .then((res) => {
+        setTeams(res.teams || []);
+        setTeamsError(null);
+      })
+      .catch((e: any) => setTeamsError(e.message || 'Unable to load teams list'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guildId]);
+
+  const filteredTeams = useMemo(() => {
+    const q = teamQuery.trim().toLowerCase();
+    if (!q) return teams;
+    return teams.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.mascot.toLowerCase().includes(q) ||
+        t.conference.toLowerCase().includes(q) ||
+        t.abbreviation.toLowerCase().includes(q)
+    );
+  }, [teams, teamQuery]);
+
+  const selectedTeamInfo = useMemo(() => {
+    const current = data?.settings.subscribedTeam?.trim().toLowerCase();
+    if (!current) return null;
+    return teams.find((t) => t.name.toLowerCase() === current) || null;
+  }, [teams, data?.settings.subscribedTeam]);
+
+  const updateField = (key: string, val: any) => {
+    if (!data) return;
+    setData({ ...data, settings: { ...data.settings, [key]: val } });
+    setDirty(true);
+  };
+
+  const applyScheduleTypeChange = (
+    prev: ListFormState,
+    nextType: ScheduleType
+  ): ListFormState => {
+    const parsedDay = parseInt(prev.scheduleDay, 10);
+    let nextDay = prev.scheduleDay;
+    if (nextType === 'weekly' && (Number.isNaN(parsedDay) || parsedDay < 0 || parsedDay > 6)) {
+      nextDay = '5';
+    } else if (nextType === 'monthly' && (Number.isNaN(parsedDay) || parsedDay < 1 || parsedDay > 28)) {
+      nextDay = '1';
+    }
+    return { ...prev, scheduleType: nextType, scheduleDay: nextDay };
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!data) return;
+    setSaving(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const {
+        watchlistExpansion,
+        watchlistChannelId,
+        watchlistRegion,
+        watchlistRewardAdd,
+        watchlistRewardVote,
+        watchlistRewardRate,
+        betChannelId,
+        pointsPerMessage,
+        startingPoints,
+        cardDrawingEnabled,
+        premiumEnabled,
+        subscribedTeam,
+      } = data.settings;
+
+      const payload: Record<string, unknown> = {
+        watchlistExpansion,
+        watchlistChannelId,
+        watchlistRegion,
+        watchlistRewardAdd,
+        watchlistRewardVote,
+        watchlistRewardRate,
+        betChannelId,
+        pointsPerMessage,
+        startingPoints,
+        cardDrawingEnabled,
+      };
+      if (premiumEnabled || subscribedTeam === '') {
+        payload.subscribedTeam = subscribedTeam;
+      }
+
+      const updated = await apiFetch<GuildSettingsPayload>(`/api/guilds/${guildId}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setData(updated);
+      setDirty(false);
+      setBanner('Server settings saved.');
+      onSettingsSaved?.();
+      if (updated.settings.watchlistExpansion) {
+        apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`)
+          .then((res) => setLists(res.lists || []))
+          .catch(() => setLists([]));
+      } else {
+        setLists([]);
+      }
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateList = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (creatingList) return;
+    setCreatingList(true);
+    setError(null);
+    setBanner(null);
+    try {
+      await apiFetch(`/api/guilds/${guildId}/lists`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: createForm.name,
+          allowedMediaTypes: createForm.allowedMediaTypes,
+          maxItemsPerUser: parseInt(createForm.maxItemsPerUser, 10) || 0,
+          scheduleType: createForm.scheduleType,
+          scheduleDay: createForm.scheduleType === 'none' ? 1 : parseInt(createForm.scheduleDay, 10) || 0,
+          scheduleHour: createForm.scheduleType === 'none' ? 12 : parseInt(createForm.scheduleHour, 10) || 0,
+          scheduleTimezone: createForm.scheduleTimezone,
+          channelId: createForm.channelId || data?.settings.watchlistChannelId || '',
+          autoCreateThread: createForm.autoCreateThread,
+          threadSpoiler: createForm.threadSpoiler,
+          threadNameTemplate: createForm.threadNameTemplate,
+          spinCount: Math.max(0, parseInt(createForm.spinCount, 10) || 0),
+        }),
+      });
+      setCreateForm(defaultListForm());
+      setShowCreateList(false);
+      setBanner('Named list created.');
+      load();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setCreatingList(false);
+    }
+  };
+
+  const startEditingList = (l: WatchlistList) => {
+    setEditingListId(l.ID);
+    setEditForm(listToForm(l));
+    setError(null);
+    setBanner(null);
+  };
+
+  const handleSaveListEdit = async (e: React.FormEvent, listId: number) => {
+    e.preventDefault();
+    setSavingList(true);
+    setError(null);
+    setBanner(null);
+    try {
+      await apiFetch(`/api/guilds/${guildId}/lists/${listId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editForm.name,
+          allowedMediaTypes: editForm.allowedMediaTypes,
+          maxItemsPerUser: parseInt(editForm.maxItemsPerUser, 10) || 0,
+          channelId: editForm.channelId,
+          scheduleType: editForm.scheduleType,
+          scheduleDay: editForm.scheduleType === 'none' ? 1 : parseInt(editForm.scheduleDay, 10) || 0,
+          scheduleHour: editForm.scheduleType === 'none' ? 12 : parseInt(editForm.scheduleHour, 10) || 0,
+          scheduleTimezone: editForm.scheduleTimezone,
+          autoCreateThread: editForm.autoCreateThread,
+          threadSpoiler: editForm.threadSpoiler,
+          threadNameTemplate: editForm.threadNameTemplate,
+          spinCount: Math.max(0, parseInt(editForm.spinCount, 10) || 0),
+        }),
+      });
+      setEditingListId(null);
+      setBanner('Watchlist settings & spin schedule updated.');
+      load();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSavingList(false);
+    }
+  };
+
+  const handleSetDefault = async (listId: number) => {
+    try {
+      await apiFetch(`/api/guilds/${guildId}/lists/${listId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isDefault: true }),
+      });
+      load();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteList = async (list: WatchlistList) => {
+    if (!confirm(`Delete list "${list.Name}" and all its items?`)) return;
+    try {
+      await apiFetch(`/api/guilds/${guildId}/lists/${list.ID}`, { method: 'DELETE' });
+      if (editingListId === list.ID) setEditingListId(null);
+      load();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  const renderListFields = (
+    form: ListFormState,
+    setForm: React.Dispatch<React.SetStateAction<ListFormState>>,
+    showChannelOverride: boolean
+  ) => (
+    <>
+      <div className={`grid grid-cols-1 ${showChannelOverride ? 'md:grid-cols-4' : 'md:grid-cols-3'} gap-3.5`}>
+        <div>
+          <label className="text-xs font-medium block mb-1">List Name</label>
+          <input
+            required
+            value={form.name}
+            onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+            placeholder="e.g., Movie Club"
+            className="pf-input w-full px-3 py-2 text-sm"
+          />
+          <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+            Name shown in Discord commands and the console.
+          </p>
+        </div>
+
+        <div>
+          <label className="text-xs font-medium block mb-1">Allowed Media Types</label>
+          <select
+            value={form.allowedMediaTypes}
+            onChange={(e) => setForm((f) => ({ ...f, allowedMediaTypes: e.target.value }))}
+            className="pf-input w-full px-3 py-2 text-sm"
+          >
+            <option value="movie,tv">Movies & TV Shows</option>
+            <option value="movie">Movies Only</option>
+            <option value="tv">TV Shows Only</option>
+          </select>
+          <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+            Restricts what members can add to this list.
+          </p>
+        </div>
+
+        <div>
+          <label className="text-xs font-medium block mb-1">Max Active Picks / User</label>
+          <input
+            type="number"
+            min={0}
+            value={form.maxItemsPerUser}
+            onChange={(e) => setForm((f) => ({ ...f, maxItemsPerUser: e.target.value }))}
+            className="pf-input w-full px-3 py-2 text-sm"
+          />
+          <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+            Max unwatched picks per member. Set to <code>0</code> for unlimited.
+          </p>
+        </div>
+
+        {showChannelOverride && data && (
+          <div>
+            <label className="text-xs font-medium block mb-1">Announcement Channel</label>
+            <select
+              value={form.channelId}
+              onChange={(e) => setForm((f) => ({ ...f, channelId: e.target.value }))}
+              className="pf-input w-full px-3 py-2 text-sm"
+            >
+              <option value="">Use Default Watchlist Channel</option>
+              {data.channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  #{ch.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+              Channel where this list&apos;s auto-spins post.
+            </p>
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5">
+        <div>
+          <label className="text-xs font-medium block mb-1">Wheel Spin Schedule</label>
+          <select
+            value={form.scheduleType}
+            onChange={(e) => setForm((f) => applyScheduleTypeChange(f, e.target.value as ScheduleType))}
+            className="pf-input w-full px-3 py-2 text-sm"
+          >
+            <option value="none">Manual Spin Only</option>
+            <option value="weekly">Weekly Auto-Spin</option>
+            <option value="monthly">Monthly Auto-Spin</option>
+          </select>
+          <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+            Automatically spin the wheel on a recurring cadence.
+          </p>
+        </div>
+
+        {form.scheduleType === 'none' ? (
+          <div className="sm:col-span-1 md:col-span-3 flex items-center text-xs text-[var(--pf-muted)] rounded-md border border-dashed border-[var(--pf-border)] px-3.5 py-2.5">
+            Manual mode — admins can spin this list anytime from the Polls &amp; Spins tab or via{' '}
+            <code className="ml-1">/watchlist spin</code>.
+          </div>
+        ) : (
+          <>
+            <div>
+              <label className="text-xs font-medium block mb-1">
+                {form.scheduleType === 'weekly' ? 'Day of Week' : 'Day of Month (1–28)'}
+              </label>
+              {form.scheduleType === 'weekly' ? (
+                <select
+                  value={form.scheduleDay}
+                  onChange={(e) => setForm((f) => ({ ...f, scheduleDay: e.target.value }))}
+                  className="pf-input w-full px-3 py-2 text-sm"
+                >
+                  {WEEKDAYS.map((d) => (
+                    <option key={d.value} value={d.value}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="number"
+                  min={1}
+                  max={28}
+                  value={form.scheduleDay}
+                  onChange={(e) => setForm((f) => ({ ...f, scheduleDay: e.target.value }))}
+                  className="pf-input w-full px-3 py-2 text-sm"
+                />
+              )}
+              <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                {form.scheduleType === 'weekly'
+                  ? 'Weekday when the wheel spins.'
+                  : 'Calendar day (1–28) each month.'}
+              </p>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium block mb-1">Spin Hour (24h)</label>
+              <input
+                type="number"
+                min={0}
+                max={23}
+                value={form.scheduleHour}
+                onChange={(e) => setForm((f) => ({ ...f, scheduleHour: e.target.value }))}
+                className="pf-input w-full px-3 py-2 text-sm"
+              />
+              <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                0–23 (e.g., 12 = noon, 19 = 7 PM).
+              </p>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium block mb-1">Timezone (IANA)</label>
+              <input
+                value={form.scheduleTimezone}
+                onChange={(e) => setForm((f) => ({ ...f, scheduleTimezone: e.target.value }))}
+                placeholder="America/New_York"
+                className="pf-input w-full px-3 py-2 text-sm"
+              />
+              <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                e.g., America/New_York, America/Chicago, UTC.
+              </p>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Discussion Thread Automation */}
+      <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-3">
+        <label className="flex items-start justify-between gap-3 cursor-pointer">
+          <div>
+            <div className="text-xs font-semibold">Auto-Create Discussion Thread on Wheel Spin</div>
+            <div className="text-[11px] text-[var(--pf-muted)]">
+              Automatically opens a public thread directly off the Wheel Spin Winner message for movie discussion.
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={form.autoCreateThread}
+            onChange={(e) => setForm((f) => ({ ...f, autoCreateThread: e.target.checked }))}
+          />
+        </label>
+
+        {form.autoCreateThread && (
+          <div className="pt-2 border-t border-[var(--pf-border)] space-y-3">
+            <label className="flex items-start justify-between gap-3 cursor-pointer">
+              <div>
+                <div className="text-xs font-medium">Mark as Spoiler Channel</div>
+                <div className="text-[11px] text-[var(--pf-muted)]">
+                  Sets Discord&apos;s Spoiler Channel flag so discussion stays hidden until members opt in (requires Manage Threads permission).
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={form.threadSpoiler}
+                onChange={(e) => setForm((f) => ({ ...f, threadSpoiler: e.target.checked }))}
+              />
+            </label>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-2">
+                <label className="text-xs font-medium block mb-1">Thread Name Template</label>
+                <input
+                  value={form.threadNameTemplate}
+                  onChange={(e) => setForm((f) => ({ ...f, threadNameTemplate: e.target.value }))}
+                  placeholder="DPF Movie Club #{num} -- {title}"
+                  className="pf-input w-full px-3 py-1.5 text-sm"
+                />
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Placeholders: <code>{'{list}'}</code>, <code>{'{num}'}</code>, <code>{'{title}'}</code>,{' '}
+                  <code>{'{year}'}</code> • Preview:{' '}
+                  <span className="font-medium text-[var(--pf-text)]">
+                    {(form.threadNameTemplate || '{list} #{num} -- {title}')
+                      .replace(/\{list\}/g, form.name || 'Watchlist')
+                      .replace(/\{num\}/g, String((parseInt(form.spinCount, 10) || 0) + 1))
+                      .replace(/\{title\}/g, 'Blade Runner 2049')
+                      .replace(/\{year\}/g, '2017')}
+                  </span>
+                </p>
+              </div>
+              <div>
+                <label className="text-xs font-medium block mb-1">Completed Spins</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={form.spinCount}
+                  onChange={(e) => setForm((f) => ({ ...f, spinCount: e.target.value }))}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
+                />
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Next spin will be <strong>#{(parseInt(form.spinCount, 10) || 0) + 1}</strong>.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+
+  if (!data) {
+    return error ? (
+      <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>
+    ) : (
+      <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading settings...</div>
+    );
+  }
+  const s = data.settings;
+
+  const paidExpansions = [
+    {
+      key: 'tarotExpansion',
+      label: 'Tarot Card Expansion',
+      desc: 'Unlocks the Tarot deck set in the server card pool.',
+      enabled: s.tarotExpansion,
+    },
+    {
+      key: 'collegiateExpansion',
+      label: 'Collegiate Card Expansion',
+      desc: 'Unlocks College Sports-themed modifier cards.',
+      enabled: s.collegiateExpansion,
+    },
+    {
+      key: 'syndicateExpansion',
+      label: 'Syndicate Card Expansion',
+      desc: 'Unlocks high-stakes Syndicate cards.',
+      enabled: s.syndicateExpansion,
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      {banner && <div className="rounded-md bg-pf-win/15 border border-pf-win/40 px-4 py-2.5 text-sm text-green-400">{banner}</div>}
+      {error && <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-4 py-2.5 text-sm text-red-400">{error}</div>}
+
+      <form onSubmit={handleSaveSettings} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Sticky Server Settings Action Bar */}
+        <div className="lg:col-span-2 sticky top-[72px] z-20 pf-card px-5 py-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="pf-display text-sm font-bold">Server Settings</h2>
+              {dirty && (
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-pf-heat/20 text-amber-600 dark:text-amber-300">
+                  Unsaved changes
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+              Watchlist config, economy, cards, and subscribed team settings save together.
+            </p>
+          </div>
+          <button
+            disabled={saving}
+            type="submit"
+            className="inline-flex items-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2 transition cursor-pointer shrink-0"
+          >
+            <Save className="w-4 h-4" /> {saving ? 'Saving...' : 'Save Server Settings'}
+          </button>
+        </div>
+
+        {/* Watchlist Settings Card */}
+        <div className="pf-card p-5 space-y-4">
+          <div className="pf-micro text-primary-400">Watchlist Configuration</div>
+          <label className="flex items-start justify-between gap-3 text-sm cursor-pointer">
+            <div>
+              <div className="font-medium">Enable Watchlist Module</div>
+              <div className="text-xs text-[var(--pf-muted)]">
+                Turns on shared server watchlists, wheel spins, polls, and title ratings.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={s.watchlistExpansion}
+              onChange={(e) => updateField('watchlistExpansion', e.target.checked)}
+            />
+          </label>
+          <div>
+            <label className="text-xs font-medium block mb-1">Streaming Region (2-letter ISO)</label>
+            <input
+              maxLength={2}
+              value={s.watchlistRegion}
+              onChange={(e) => updateField('watchlistRegion', e.target.value.toUpperCase())}
+              className="pf-input w-24 px-3 py-1.5 text-sm font-mono uppercase"
+            />
+            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+              Country code (e.g., US, CA, GB) used for TMDB &quot;Where to Watch&quot; streaming availability.
+            </p>
+          </div>
+          <div>
+            <label className="text-xs font-medium block mb-1">Default Watchlist Channel</label>
+            <select
+              value={s.watchlistChannelId}
+              onChange={(e) => updateField('watchlistChannelId', e.target.value)}
+              className="pf-input w-full px-3 py-1.5 text-sm"
+            >
+              <option value="">Not set</option>
+              {data.channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  #{ch.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+              Channel where scheduled wheel spins, polls, and watchlist announcements are posted.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium">Participation Point Rewards</div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Add Title</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={s.watchlistRewardAdd}
+                  onChange={(e) => updateField('watchlistRewardAdd', parseFloat(e.target.value) || 0)}
+                  className="pf-input w-full px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Poll Vote</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={s.watchlistRewardVote}
+                  onChange={(e) => updateField('watchlistRewardVote', parseFloat(e.target.value) || 0)}
+                  className="pf-input w-full px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Rate Title</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  value={s.watchlistRewardRate}
+                  onChange={(e) => updateField('watchlistRewardRate', parseFloat(e.target.value) || 0)}
+                  className="pf-input w-full px-2.5 py-1.5 text-sm"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] text-[var(--pf-muted)]">
+              Points awarded to members for contributing titles, voting in polls, and rating watched picks.
+            </p>
+          </div>
+        </div>
+
+        {/* PerfectOddsBot Economy & Cards */}
+        <div className="pf-card p-5 space-y-4">
+          <div className="pf-micro text-secondary-400">Economy &amp; Cards</div>
+          <div>
+            <label className="text-xs font-medium block mb-1">Betting Payout Channel</label>
+            <select
+              value={s.betChannelId}
+              onChange={(e) => updateField('betChannelId', e.target.value)}
+              className="pf-input w-full px-3 py-1.5 text-sm"
+            >
+              <option value="">Not set</option>
+              {data.channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  #{ch.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+              Channel where new server bets and resolved payout summaries are posted.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium block mb-1">Points / Message</label>
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                value={s.pointsPerMessage}
+                onChange={(e) => updateField('pointsPerMessage', parseFloat(e.target.value) || 0)}
+                className="pf-input w-full px-3 py-1.5 text-sm"
+              />
+              <p className="text-[11px] text-[var(--pf-muted)] mt-1">Base points earned per chat message.</p>
+            </div>
+            <div>
+              <label className="text-xs font-medium block mb-1">Starting Points</label>
+              <input
+                type="number"
+                step="10"
+                min="0"
+                value={s.startingPoints}
+                onChange={(e) => updateField('startingPoints', parseFloat(e.target.value) || 0)}
+                className="pf-input w-full px-3 py-1.5 text-sm"
+              />
+              <p className="text-[11px] text-[var(--pf-muted)] mt-1">Initial balance for new members.</p>
+            </div>
+          </div>
+
+          <label className="flex items-start justify-between gap-3 pt-1 text-sm cursor-pointer">
+            <div>
+              <div className="font-medium leading-tight">Card Drawing Enabled</div>
+              <div className="text-[11px] text-[var(--pf-muted)]">
+                Allows members to draw and play collectible modifier cards.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={s.cardDrawingEnabled}
+              onChange={(e) => updateField('cardDrawingEnabled', e.target.checked)}
+            />
+          </label>
+
+          {/* Read-only Paid Expansions Status */}
+          <div className="pt-3 border-t border-[var(--pf-border)] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="pf-micro text-[var(--pf-muted)] inline-flex items-center gap-1.5">
+                <Lock className="w-3 h-3" /> Paid Card Expansions
+              </div>
+              <span className="text-[11px] text-[var(--pf-muted)]">Managed by bot owner</span>
+            </div>
+            <div className="space-y-2">
+              {paidExpansions.map((exp) => (
+                <div key={exp.key} className="flex items-center justify-between gap-3 text-sm">
+                  <div>
+                    <div className="font-medium leading-tight">{exp.label}</div>
+                    <div className="text-[11px] text-[var(--pf-muted)]">{exp.desc}</div>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                      exp.enabled
+                        ? 'bg-pf-win/20 text-green-400'
+                        : 'bg-tertiary-700/60 text-[var(--pf-muted)]'
+                    }`}
+                  >
+                    {exp.enabled ? 'Unlocked' : 'Locked'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Subscribed Team (Auto-Bets) Card */}
+        <div className="pf-card p-5 lg:col-span-2 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="pf-micro text-primary-400">Sports Auto-Betting</div>
+              <h3 className="pf-display text-base font-bold mt-0.5">Subscribed Team</h3>
+              <p className="text-xs text-[var(--pf-muted)] mt-1">
+                Automatically creates CFB and Men&apos;s CBB spread bets in your Betting Payout Channel whenever your subscribed school has an upcoming game with posted odds.
+              </p>
+            </div>
+            <span
+              className={`shrink-0 text-[10px] font-bold uppercase px-2.5 py-1 rounded inline-flex items-center gap-1 ${
+                s.premiumEnabled
+                  ? 'bg-pf-win/20 text-green-400'
+                  : 'bg-tertiary-700/60 text-[var(--pf-muted)]'
+              }`}
+            >
+              {!s.premiumEnabled && <Lock className="w-3 h-3" />}
+              {s.premiumEnabled ? 'Premium Active' : 'Premium Required'}
+            </span>
+          </div>
+
+          {/* Current Subscription Summary */}
+          <div className="rounded-md border border-[var(--pf-border)] p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {selectedTeamInfo?.logoUrl ? (
+                <img
+                  src={selectedTeamInfo.logoUrl}
+                  alt={selectedTeamInfo.name}
+                  className="w-10 h-10 rounded-md object-contain bg-white/5 p-1 shrink-0"
+                />
+              ) : (
+                <div className="w-10 h-10 rounded-md bg-primary-500/15 border border-primary-500/30 text-primary-400 flex items-center justify-center shrink-0">
+                  <Trophy className="w-5 h-5" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-xs text-[var(--pf-muted)]">Current Subscribed Team</div>
+                <div className="font-semibold text-sm truncate">
+                  {s.subscribedTeam ? (
+                    <>
+                      {s.subscribedTeam}
+                      {selectedTeamInfo?.mascot ? ` ${selectedTeamInfo.mascot}` : ''}
+                    </>
+                  ) : (
+                    <span className="text-[var(--pf-muted)] font-normal">None (auto-bets disabled)</span>
+                  )}
+                </div>
+                {selectedTeamInfo?.conference && (
+                  <div className="text-[11px] text-[var(--pf-muted)]">{selectedTeamInfo.conference}</div>
+                )}
+              </div>
+            </div>
+
+            {s.subscribedTeam && (
+              <button
+                type="button"
+                onClick={() => updateField('subscribedTeam', '')}
+                className="text-xs text-red-400 border border-red-500/30 hover:bg-red-500/10 rounded px-2.5 py-1.5 cursor-pointer"
+              >
+                Unsubscribe
+              </button>
+            )}
+          </div>
+
+          {!s.premiumEnabled ? (
+            <div className="text-xs text-[var(--pf-muted)] flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Premium is managed by the bot owner and is required to subscribe a server to automated CFB &amp; CBB bets.
+              </span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div>
+                <label className="text-xs font-medium block mb-1">Filter Teams</label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--pf-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    value={teamQuery}
+                    onChange={(e) => setTeamQuery(e.target.value)}
+                    placeholder="Search by school, mascot, or conference..."
+                    className="pf-input w-full pl-9 pr-3 py-2 text-sm"
+                  />
+                </div>
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  {teamsError
+                    ? `Could not load school list: ${teamsError}`
+                    : `Showing ${filteredTeams.length} of ${teams.length} schools.`}
+                </p>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium block mb-1">Select School</label>
+                <select
+                  value={s.subscribedTeam}
+                  onChange={(e) => updateField('subscribedTeam', e.target.value)}
+                  className="pf-input w-full px-3 py-2 text-sm"
+                >
+                  <option value="">None (Unsubscribed)</option>
+                  {s.subscribedTeam &&
+                    !filteredTeams.some((t) => t.name.toLowerCase() === s.subscribedTeam.toLowerCase()) && (
+                      <option value={s.subscribedTeam}>{s.subscribedTeam} (Current)</option>
+                    )}
+                  {filteredTeams.map((t) => (
+                    <option key={t.name} value={t.name}>
+                      {t.name}
+                      {t.mascot ? ` ${t.mascot}` : ''}
+                      {t.conference ? ` (${t.conference})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Click <strong>Save Server Settings</strong> at the top to apply your change.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </form>
+
+      {/* Named Lists Manager */}
+      <div className="pf-card p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="pf-micro text-primary-400">Named Server Lists &amp; Wheel Schedules</div>
+            <h3 className="pf-display text-base font-bold mt-0.5">Manage Lists</h3>
+            <p className="text-xs text-[var(--pf-muted)] mt-1">
+              Click <strong>Edit / Schedule</strong> on any list below (including your default Watchlist) to configure automated wheel spins, spoiler discussion threads, caps, and media types.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setShowCreateList((v) => !v);
+              setEditingListId(null);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 cursor-pointer shrink-0"
+          >
+            {showCreateList ? (
+              <>
+                <X className="w-3.5 h-3.5" /> Close
+              </>
+            ) : (
+              <>
+                <Plus className="w-3.5 h-3.5" /> New Named List
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="divide-y divide-[var(--pf-border)] border border-[var(--pf-border)] rounded-md">
+          {lists.map((l) => {
+            const isEditing = editingListId === l.ID;
+            return (
+              <div key={l.ID} className="p-3.5 space-y-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold">
+                      {l.Name}{' '}
+                      {l.IsDefault && (
+                        <span className="ml-1.5 text-[10px] uppercase bg-primary-500/20 text-primary-400 px-2 py-0.5 rounded">
+                          Default
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-[var(--pf-muted)]">
+                      Types: {l.AllowedMediaTypes} • Cap: {l.MaxItemsPerUser > 0 ? `${l.MaxItemsPerUser}/user` : 'Unlimited'} •{' '}
+                      Schedule: {formatScheduleSummary(l)}
+                      {l.NextSpinAt ? ` • Next: ${new Date(l.NextSpinAt).toLocaleString()}` : ''}
+                      {l.AutoCreateThread ? ` • Thread: Auto${l.ThreadSpoiler ? ' (Spoiler)' : ''}` : ''}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => (isEditing ? setEditingListId(null) : startEditingList(l))}
+                      className="inline-flex items-center gap-1 text-xs border border-[var(--pf-border)] hover:border-primary-500 rounded px-2.5 py-1 cursor-pointer"
+                    >
+                      {isEditing ? (
+                        <>
+                          <X className="w-3.5 h-3.5" /> Close
+                        </>
+                      ) : (
+                        <>
+                          <Pencil className="w-3.5 h-3.5" /> Edit / Schedule
+                        </>
+                      )}
+                    </button>
+                    {!l.IsDefault && (
+                      <button
+                        type="button"
+                        onClick={() => handleSetDefault(l.ID)}
+                        className="text-xs border border-[var(--pf-border)] hover:border-primary-500 rounded px-2.5 py-1 cursor-pointer"
+                      >
+                        Set Default
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteList(l)}
+                      className="p-1.5 text-red-400 hover:text-red-300 cursor-pointer"
+                      title="Delete list"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {isEditing && (
+                  <form
+                    onSubmit={(e) => handleSaveListEdit(e, l.ID)}
+                    className="pt-3 border-t border-[var(--pf-border)] space-y-4"
+                  >
+                    {renderListFields(editForm, setEditForm, true)}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingListId(null)}
+                        className="text-xs border border-[var(--pf-border)] hover:border-primary-500 rounded-md px-3.5 py-2 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingList}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" /> {savingList ? 'Saving...' : 'Save List Changes'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {showCreateList && (
+          <form onSubmit={handleCreateList} className="pt-4 space-y-4 border-t border-[var(--pf-border)]">
+            <div className="pf-micro text-[var(--pf-muted)]">Create New Named List</div>
+            {renderListFields(createForm, setCreateForm, false)}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateList(false)}
+                className="text-xs border border-[var(--pf-border)] hover:border-primary-500 rounded-md px-3.5 py-2 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingList}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-4 h-4" /> {creatingList ? 'Creating...' : 'Create List'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};

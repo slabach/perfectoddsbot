@@ -1,6 +1,7 @@
 package betService
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -103,32 +104,55 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 	return
 }
 
-func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID int, winningOption int, db *gorm.DB) {
-	var bet models.Bet
-	winnersList := ""
-	loserList := ""
-	result := db.First(&bet, "id = ? AND guild_id = ?", betID, i.GuildID)
-	if result.Error != nil || bet.ID == 0 {
-		response := "Bet not found or already resolved."
-		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: response,
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
+var ErrBetAlreadyResolved = errors.New("bet not found or already resolved")
+
+type SettlementResult struct {
+	Bet               models.Bet
+	WinningOptionName string
+	TotalPayout       float64
+	WinnersList       string
+	LosersList        string
+}
+
+// SettleBetByID atomically claims an unpaid bet, runs all active PerfectOddsBot card effects,
+// updates user balances & guild pool, clears bet card attachments, and updates parlays.
+// Shared across Discord resolution, web portal resolution, and wheel-spin auto-resolve.
+func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint, winningOption int) (*SettlementResult, error) {
+	claim := db.Model(&models.Bet{}).
+		Where("id = ? AND guild_id = ? AND paid = ?", betID, guildID, false).
+		Updates(map[string]interface{}{
+			"paid":   true,
+			"active": false,
 		})
-		if err != nil {
-			common.SendError(s, i, err, db)
-			return
-		}
-		return
+	if claim.Error != nil {
+		return nil, claim.Error
+	}
+	if claim.RowsAffected == 0 {
+		return nil, ErrBetAlreadyResolved
 	}
 
-	guild, err := guildService.GetGuildInfo(s, db, bet.GuildID, bet.ChannelID)
-	if err != nil {
-		common.SendError(s, i, err, db)
-		return
+	var bet models.Bet
+	if err := db.First(&bet, "id = ? AND guild_id = ?", betID, guildID).Error; err != nil {
+		return nil, err
 	}
+
+	var guild *models.Guild
+	if s != nil {
+		var err error
+		guild, err = guildService.GetGuildInfo(s, db, bet.GuildID, bet.ChannelID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var g models.Guild
+		if err := db.Where("guild_id = ?", bet.GuildID).First(&g).Error; err != nil {
+			return nil, err
+		}
+		guild = &g
+	}
+
+	winnersList := ""
+	loserList := ""
 
 	var entries []models.BetEntry
 	db.Where("bet_id = ? AND deleted_at IS NULL", bet.ID).Find(&entries)
@@ -138,6 +162,11 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 	totalWinningPayouts := 0.0
 	lostPoolAmount := 0.0
 	winnerDiscordIDs := make(map[string]float64)
+
+	consumer := func(db *gorm.DB, user models.User, cardID uint) error {
+		return cardService.PlayCardFromInventory(s, db, user, cardID)
+	}
+
 	for _, entry := range entries {
 		var user models.User
 		db.First(&user, "id = ?", entry.UserID)
@@ -153,14 +182,14 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 
 			unoApplied, isWinAfterUno, err := cardService.ApplyUnoReverseIfApplicable(db, user, bet.ID, true)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Uno Reverse: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Uno Reverse: %w", err)
 			}
 
 			if unoApplied && !isWinAfterUno {
-				user.TotalBetsLost++
-				user.TotalPointsLost += float64(entry.Amount)
-				db.Save(&user)
+				db.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]interface{}{
+					"total_bets_lost":   gorm.Expr("total_bets_lost + 1"),
+					"total_points_lost": gorm.Expr("total_points_lost + ?", float64(entry.Amount)),
+				})
 				lostPoolAmount += float64(entry.Amount)
 				cardService.FinishSyndicateLoss(db, user, entry, float64(entry.Amount))
 				continue
@@ -168,65 +197,53 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 
 			_, _, antiAntiBetLosers, antiAntiBetApplied, err := cardService.ApplyAntiAntiBetIfApplicable(db, user, true)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Anti-Anti-Bet: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Anti-Anti-Bet: %w", err)
 			}
 			if antiAntiBetApplied {
-				if len(antiAntiBetLosers) > 0 {
-					for _, loser := range antiAntiBetLosers {
-						cardHolderUsername := common.GetUsernameWithDB(db, s, user.GuildID, loser.DiscordID)
-						loserList += fmt.Sprintf("%s - **Lost $%.1f** (Anti-Anti-Bet!)\n", cardHolderUsername, loser.Payout)
-					}
+				for _, loser := range antiAntiBetLosers {
+					cardHolderUsername := common.GetUsernameWithDB(db, s, user.GuildID, loser.DiscordID)
+					loserList += fmt.Sprintf("%s - **Lost $%.1f** (Anti-Anti-Bet!)\n", cardHolderUsername, loser.Payout)
 				}
-			}
-
-			consumer := func(db *gorm.DB, user models.User, cardID uint) error {
-				return cardService.PlayCardFromInventory(s, db, user, cardID)
 			}
 
 			modifiedPayout, hasDoubleDown, err := cardService.ApplyDoubleDownIfAvailable(db, consumer, user, payout)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Double Down: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Double Down: %w", err)
 			}
 
 			payoutAfterDoubleDown := modifiedPayout
 
 			modifiedPayout, hasGambler, err := cardService.ApplyGamblerIfAvailable(db, consumer, user, modifiedPayout, true)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Gambler: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Gambler: %w", err)
 			}
 
 			modifiedPayout, hasHomeFieldAdvantage, err := cardService.ApplyHomeFieldAdvantageIfApplicable(db, user, modifiedPayout)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Home Field Advantage: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Home Field Advantage: %w", err)
 			}
 
 			modifiedPayout, hasRoughingTheKicker, err := cardService.ApplyRoughingTheKickerIfApplicable(db, user, modifiedPayout)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Roughing the Kicker: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Roughing the Kicker: %w", err)
 			}
 
 			modifiedPayout, hasHeismanCampaign, err := cardService.ApplyHeismanCampaignIfApplicable(db, user, modifiedPayout)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Heisman Campaign: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Heisman Campaign: %w", err)
 			}
 
 			_, insuranceApplied, err := cardService.ApplyBetInsuranceIfApplicable(db, consumer, user, 0, true)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Bet Insurance: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Bet Insurance: %w", err)
 			}
 
 			modifiedPayout, knuckleSteal := cardService.FinishSyndicateWin(db, user, entry, modifiedPayout)
-			user.Points += modifiedPayout + knuckleSteal
-			user.TotalBetsWon++
-			user.TotalPointsWon += modifiedPayout
-			db.Save(&user)
+			db.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]interface{}{
+				"points":           gorm.Expr("points + ?", modifiedPayout+knuckleSteal),
+				"total_bets_won":   gorm.Expr("total_bets_won + 1"),
+				"total_points_won": gorm.Expr("total_points_won + ?", modifiedPayout),
+			})
 			totalPayout += modifiedPayout
 			totalWinningPayouts += modifiedPayout
 			winnerDiscordIDs[user.DiscordID] += modifiedPayout
@@ -266,8 +283,7 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 		} else {
 			unoApplied, isWinAfterUno, err := cardService.ApplyUnoReverseIfApplicable(db, user, bet.ID, false)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Uno Reverse: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Uno Reverse: %w", err)
 			}
 
 			if unoApplied && isWinAfterUno {
@@ -276,64 +292,53 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 					payout = diced
 				}
 
-				consumer := func(db *gorm.DB, user models.User, cardID uint) error {
-					return cardService.PlayCardFromInventory(s, db, user, cardID)
-				}
-
 				modifiedPayout, hasDoubleDown, err := cardService.ApplyDoubleDownIfAvailable(db, consumer, user, payout)
 				if err != nil {
-					common.SendError(s, i, fmt.Errorf("error checking Double Down: %v", err), db)
-					return
+					return nil, fmt.Errorf("error checking Double Down: %w", err)
 				}
 
 				payoutAfterDoubleDown := modifiedPayout
 
 				modifiedPayout, hasGambler, err := cardService.ApplyGamblerIfAvailable(db, consumer, user, modifiedPayout, true)
 				if err != nil {
-					common.SendError(s, i, fmt.Errorf("error checking Gambler: %v", err), db)
-					return
+					return nil, fmt.Errorf("error checking Gambler: %w", err)
 				}
 
 				modifiedPayout, hasHomeFieldAdvantage, err := cardService.ApplyHomeFieldAdvantageIfApplicable(db, user, modifiedPayout)
 				if err != nil {
-					common.SendError(s, i, fmt.Errorf("error checking Home Field Advantage: %v", err), db)
-					return
+					return nil, fmt.Errorf("error checking Home Field Advantage: %w", err)
 				}
 
 				modifiedPayout, hasRoughingTheKicker, err := cardService.ApplyRoughingTheKickerIfApplicable(db, user, modifiedPayout)
 				if err != nil {
-					common.SendError(s, i, fmt.Errorf("error checking Roughing the Kicker: %v", err), db)
-					return
+					return nil, fmt.Errorf("error checking Roughing the Kicker: %w", err)
 				}
 
 				modifiedPayout, hasHeismanCampaign, err := cardService.ApplyHeismanCampaignIfApplicable(db, user, modifiedPayout)
 				if err != nil {
-					common.SendError(s, i, fmt.Errorf("error checking Heisman Campaign: %v", err), db)
-					return
+					return nil, fmt.Errorf("error checking Heisman Campaign: %w", err)
 				}
 
 				hedgeRefund, hedgeApplied, err := cardService.ApplyEmotionalHedgeIfApplicable(db, consumer, user, bet, entry.Option, float64(entry.Amount), 0)
 				if err != nil {
-					common.SendError(s, i, fmt.Errorf("error checking Emotional Hedge: %v", err), db)
-					return
+					return nil, fmt.Errorf("error checking Emotional Hedge: %w", err)
 				}
 
 				_, insuranceApplied, err := cardService.ApplyBetInsuranceIfApplicable(db, consumer, user, 0, true)
 				if err != nil {
-					common.SendError(s, i, fmt.Errorf("error checking Bet Insurance: %v", err), db)
-					return
+					return nil, fmt.Errorf("error checking Bet Insurance: %w", err)
 				}
 
 				modifiedPayout, knuckleSteal := cardService.FinishSyndicateWin(db, user, entry, modifiedPayout)
-				user.Points += modifiedPayout + knuckleSteal
-				user.TotalBetsWon++
-				user.TotalPointsWon += modifiedPayout
-
+				pointsCredit := modifiedPayout + knuckleSteal
 				if hedgeApplied && hedgeRefund > 0 {
-					user.Points += hedgeRefund
+					pointsCredit += hedgeRefund
 				}
-
-				db.Save(&user)
+				db.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]interface{}{
+					"points":           gorm.Expr("points + ?", pointsCredit),
+					"total_bets_won":   gorm.Expr("total_bets_won + 1"),
+					"total_points_won": gorm.Expr("total_points_won + ?", modifiedPayout),
+				})
 				totalPayout += modifiedPayout + hedgeRefund
 				totalWinningPayouts += modifiedPayout + hedgeRefund
 				winnerDiscordIDs[user.DiscordID] += modifiedPayout + hedgeRefund
@@ -381,33 +386,23 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 
 			antiAntiBetPayout, antiAntiBetWinners, _, antiAntiBetApplied, err := cardService.ApplyAntiAntiBetIfApplicable(db, user, false)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Anti-Anti-Bet: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Anti-Anti-Bet: %w", err)
 			}
 			if antiAntiBetApplied && antiAntiBetPayout > 0 {
 				totalPayout += antiAntiBetPayout
-
-				if len(antiAntiBetWinners) > 0 {
-					for _, winner := range antiAntiBetWinners {
-						username := common.GetUsernameWithDB(db, s, user.GuildID, winner.DiscordID)
-						winnersList += fmt.Sprintf("%s - Won $%.1f (Anti-Anti-Bet!)\n", username, winner.Payout)
-					}
+				for _, winner := range antiAntiBetWinners {
+					username := common.GetUsernameWithDB(db, s, user.GuildID, winner.DiscordID)
+					winnersList += fmt.Sprintf("%s - Won $%.1f (Anti-Anti-Bet!)\n", username, winner.Payout)
 				}
-			}
-
-			consumer := func(db *gorm.DB, user models.User, cardID uint) error {
-				return cardService.PlayCardFromInventory(s, db, user, cardID)
 			}
 
 			jailRefund, jailApplied, err := cardService.ApplyGetOutOfJailIfApplicable(db, consumer, user, float64(entry.Amount))
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Get Out of Jail Free: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Get Out of Jail Free: %w", err)
 			}
 
 			if jailApplied && jailRefund > 0 {
-				user.Points += jailRefund
-				db.Save(&user)
+				db.Model(&models.User{}).Where("id = ?", user.ID).UpdateColumn("points", gorm.Expr("points + ?", jailRefund))
 				cardService.FinishSyndicateLoss(db, user, entry, 0)
 				username := common.GetUsernameWithDB(db, s, user.GuildID, user.DiscordID)
 				loserList += fmt.Sprintf("%s - **Lost $%.1f** (Get Out of Jail Free: Full refund!)\n", username, float64(entry.Amount))
@@ -416,15 +411,13 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 
 			insuranceRefund, insuranceApplied, err := cardService.ApplyBetInsuranceIfApplicable(db, consumer, user, float64(entry.Amount), false)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Bet Insurance: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Bet Insurance: %w", err)
 			}
 
 			lossAmount := float64(entry.Amount)
 			modifiedLoss, hasGambler, err := cardService.ApplyGamblerIfAvailable(db, consumer, user, -lossAmount, false)
 			if err != nil {
-				common.SendError(s, i, fmt.Errorf("error checking Gambler: %v", err), db)
-				return
+				return nil, fmt.Errorf("error checking Gambler: %w", err)
 			}
 
 			actualLoss := lossAmount
@@ -432,16 +425,24 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 				actualLoss = -modifiedLoss
 			}
 
-			user.TotalBetsLost++
-			user.TotalPointsLost += actualLoss
-
+			userUpdates := map[string]interface{}{
+				"total_bets_lost":   gorm.Expr("total_bets_lost + 1"),
+				"total_points_lost": gorm.Expr("total_points_lost + ?", actualLoss),
+			}
 			if insuranceApplied && insuranceRefund > 0 {
-				user.Points += insuranceRefund
+				userUpdates["points"] = gorm.Expr("points + ?", insuranceRefund)
 				lostPoolAmount -= insuranceRefund
 			}
-
-			db.Save(&user)
+			db.Model(&models.User{}).Where("id = ?", user.ID).Updates(userUpdates)
 			lostPoolAmount += actualLoss
+
+			username := common.GetUsernameWithDB(db, s, user.GuildID, user.DiscordID)
+			lossNote := ""
+			if insuranceApplied && insuranceRefund > 0 {
+				lossNote = fmt.Sprintf(" (Bet Insurance: refunded $%.1f)", insuranceRefund)
+			}
+			loserList += fmt.Sprintf("%s - **Lost $%.1f**%s\n", username, actualLoss, lossNote)
+
 			unreimbursed := lossAmount
 			if insuranceApplied && insuranceRefund > 0 {
 				unreimbursed -= insuranceRefund
@@ -456,83 +457,70 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 	if totalWinningPayouts > 0 {
 		vampirePayout, vampireWinners, vampireApplied, err := cardService.ApplyVampireIfApplicable(db, bet.GuildID, totalWinningPayouts, winnerDiscordIDs)
 		if err != nil {
-			common.SendError(s, i, fmt.Errorf("error checking Vampire: %v", err), db)
-			return
+			return nil, fmt.Errorf("error checking Vampire: %w", err)
 		}
 		if vampireApplied && vampirePayout > 0 {
 			totalPayout += vampirePayout
-			if len(vampireWinners) > 0 {
-				for _, winner := range vampireWinners {
-					username := common.GetUsernameWithDB(db, s, bet.GuildID, winner.DiscordID)
-					winnersList += fmt.Sprintf("%s - Won $%.1f (Vampire)\n", username, winner.Payout)
-				}
+			for _, winner := range vampireWinners {
+				username := common.GetUsernameWithDB(db, s, bet.GuildID, winner.DiscordID)
+				winnersList += fmt.Sprintf("%s - Won $%.1f (Vampire)\n", username, winner.Payout)
 			}
 		}
 
 		loversPayout, loversWinners, loversApplied, err := cardService.ApplyTheLoversIfApplicable(db, bet.GuildID, winnerDiscordIDs)
 		if err != nil {
-			common.SendError(s, i, fmt.Errorf("error checking The Lovers: %v", err), db)
-			return
+			return nil, fmt.Errorf("error checking The Lovers: %w", err)
 		}
 		if loversApplied && loversPayout > 0 {
 			totalPayout += loversPayout
-			if len(loversWinners) > 0 {
-				for _, winner := range loversWinners {
-					username := common.GetUsernameWithDB(db, s, bet.GuildID, winner.DiscordID)
-					winnersList += fmt.Sprintf("%s - Won $%.1f (The Lovers)\n", username, winner.Payout)
-				}
+			for _, winner := range loversWinners {
+				username := common.GetUsernameWithDB(db, s, bet.GuildID, winner.DiscordID)
+				winnersList += fmt.Sprintf("%s - Won $%.1f (The Lovers)\n", username, winner.Payout)
 			}
 		}
 
 		devilDiverted, devilDivertedList, devilApplied, err := cardService.ApplyTheDevilIfApplicable(db, bet.GuildID, winnerDiscordIDs)
 		if err != nil {
-			common.SendError(s, i, fmt.Errorf("error checking The Devil: %v", err), db)
-			return
+			return nil, fmt.Errorf("error checking The Devil: %w", err)
 		}
 		if devilApplied && devilDiverted > 0 {
 			totalPayout -= devilDiverted
-			if len(devilDivertedList) > 0 {
-				for _, diverted := range devilDivertedList {
-					username := common.GetUsernameWithDB(db, s, bet.GuildID, diverted.DiscordID)
-					netAmount := winnerDiscordIDs[diverted.DiscordID]
-					grossAmount := netAmount + diverted.Diverted
-					oldStr := fmt.Sprintf("%s - Won $%.1f", username, grossAmount)
-					newStr := fmt.Sprintf("%s - Won $%.1f ($%.1f diverted to pool via The Devil)", username, netAmount, diverted.Diverted)
-					winnersList = strings.Replace(winnersList, oldStr, newStr, 1)
-				}
+			for _, diverted := range devilDivertedList {
+				username := common.GetUsernameWithDB(db, s, bet.GuildID, diverted.DiscordID)
+				netAmount := winnerDiscordIDs[diverted.DiscordID]
+				grossAmount := netAmount + diverted.Diverted
+				oldStr := fmt.Sprintf("%s - Won $%.1f", username, grossAmount)
+				newStr := fmt.Sprintf("%s - Won $%.1f ($%.1f diverted to pool via The Devil)", username, netAmount, diverted.Diverted)
+				winnersList = strings.Replace(winnersList, oldStr, newStr, 1)
 			}
 		}
 
 		emperorDiverted, emperorDivertedList, emperorApplied, err := cardService.ApplyTheEmperorIfApplicable(db, bet.GuildID, winnerDiscordIDs)
 		if err != nil {
-			common.SendError(s, i, fmt.Errorf("error checking The Emperor: %v", err), db)
-			return
+			return nil, fmt.Errorf("error checking The Emperor: %w", err)
 		}
 		if emperorApplied && emperorDiverted > 0 {
 			totalPayout -= emperorDiverted
-			if len(emperorDivertedList) > 0 {
-				for _, diverted := range emperorDivertedList {
-					username := common.GetUsernameWithDB(db, s, bet.GuildID, diverted.DiscordID)
-					netAmount := winnerDiscordIDs[diverted.DiscordID]
-					grossAmount := netAmount + diverted.Diverted
-					oldStr := fmt.Sprintf("%s - Won $%.1f", username, grossAmount)
-					newStr := fmt.Sprintf("%s - Won $%.1f ($%.1f diverted to pool via The Emperor)", username, netAmount, diverted.Diverted)
-					winnersList = strings.Replace(winnersList, oldStr, newStr, 1)
-				}
+			for _, diverted := range emperorDivertedList {
+				username := common.GetUsernameWithDB(db, s, bet.GuildID, diverted.DiscordID)
+				netAmount := winnerDiscordIDs[diverted.DiscordID]
+				grossAmount := netAmount + diverted.Diverted
+				oldStr := fmt.Sprintf("%s - Won $%.1f", username, grossAmount)
+				newStr := fmt.Sprintf("%s - Won $%.1f ($%.1f diverted to pool via The Emperor)", username, netAmount, diverted.Diverted)
+				winnersList = strings.Replace(winnersList, oldStr, newStr, 1)
 			}
 		}
 	}
 
-	if lostPoolAmount > 0 {
+	if lostPoolAmount > 0 && guild != nil {
 		db.Model(&models.Guild{}).Where("id = ?", guild.ID).UpdateColumn("pool", gorm.Expr("pool + ?", lostPoolAmount))
 	}
 
 	bet.Active = false
+	bet.Paid = true
 	_ = cardService.ClearBetAttachments(db, bet.ID)
-	db.Model(&bet).UpdateColumn("paid", true).UpdateColumn("active", false)
 
-	err = UpdateParlaysOnBetResolution(s, db, bet.ID, winningOption, 0)
-	if err != nil {
+	if err := UpdateParlaysOnBetResolution(s, db, bet.ID, winningOption, 0); err != nil {
 		fmt.Printf("Error updating parlays for bet %d: %v\n", bet.ID, err)
 	}
 
@@ -541,22 +529,47 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 		winningOptionName = bet.Option2
 	}
 
-	winnersText := strings.TrimSpace(winnersList)
-	losersText := strings.TrimSpace(loserList)
+	return &SettlementResult{
+		Bet:               bet,
+		WinningOptionName: winningOptionName,
+		TotalPayout:       totalPayout,
+		WinnersList:       strings.TrimSpace(winnersList),
+		LosersList:        strings.TrimSpace(loserList),
+	}, nil
+}
+
+func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID int, winningOption int, db *gorm.DB) {
+	res, err := SettleBetByID(s, db, i.GuildID, uint(betID), winningOption)
+	if err != nil {
+		if errors.Is(err, ErrBetAlreadyResolved) {
+			if respErr := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Content: "Bet not found or already resolved.",
+					Flags:   discordgo.MessageFlagsEphemeral,
+				},
+			}); respErr != nil {
+				common.SendError(s, i, respErr, db)
+			}
+			return
+		}
+		common.SendError(s, i, err, db)
+		return
+	}
+
 	embed := messageService.BuildBetResolutionEmbed(
-		bet.Description,
-		fmt.Sprintf("Winning option: **%s**", winningOptionName),
-		totalPayout,
-		winnersText,
-		losersText,
+		res.Bet.Description,
+		fmt.Sprintf("Winning option: **%s**", res.WinningOptionName),
+		res.TotalPayout,
+		res.WinnersList,
+		res.LosersList,
 	)
-	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Embeds: []*discordgo.MessageEmbed{embed},
 		},
-	})
-	if err != nil {
+	}); err != nil {
 		common.SendError(s, i, err, db)
 		return
 	}

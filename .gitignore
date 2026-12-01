@@ -9,3 +9,7 @@ perfectOddsBot
 /.gocache
 todo.md
 temp.md
+docs/*
+web/node_modules/
+api/dist/*
+!api/dist/.keep
