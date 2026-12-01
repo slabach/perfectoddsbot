@@ -91,6 +91,7 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 			"iconUrl":            gCtx.Mutual.IconURL,
 			"isAdmin":            gCtx.Mutual.IsAdmin,
 			"isOwner":            gCtx.Mutual.IsOwner,
+			"premiumEnabled":     gCtx.Guild.PremiumEnabled,
 			"watchlistExpansion": gCtx.Guild.WatchlistExpansion,
 			"shareUrl":           shareURL,
 		},

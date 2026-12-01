@@ -123,13 +123,16 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		scheduler_jobs.CleanupWatchlistActivity(s, db)
 	})
 
-	// Watchlist scheduled wheel spins & poll expirations (checks every minute)
+	// Watchlist scheduled wheel spins, poll expirations, and Rating O/U betting auto-close (checks every minute)
 	_, err = cronService.AddFunc("0 * * * * *", func() {
 		if spinErr := scheduler_jobs.CheckWatchlistSpins(s, db); spinErr != nil {
 			fmt.Println(spinErr)
 		}
 		if pollErr := scheduler_jobs.CheckWatchlistPolls(s, db); pollErr != nil {
 			fmt.Println(pollErr)
+		}
+		if betErr := scheduler_jobs.CheckWatchlistRatingBets(s, db); betErr != nil {
+			fmt.Println(betErr)
 		}
 	})
 

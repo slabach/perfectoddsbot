@@ -481,7 +481,13 @@ const ConsoleApp: React.FC = () => {
                   {tab === 'insights' && <InsightsTab guildId={selectedGuildId} />}
                   {tab === 'polls' && <PollsTab guildId={selectedGuildId} isAdmin={overview.guild.isAdmin} />}
                   {tab === 'activity' && <ActivityTab guildId={selectedGuildId} />}
-                  {tab === 'betting' && <BettingTab guildId={selectedGuildId} isAdmin={overview.guild.isAdmin} />}
+                  {tab === 'betting' && (
+                    <BettingTab
+                      guildId={selectedGuildId}
+                      isAdmin={overview.guild.isAdmin}
+                      premiumEnabled={overview.guild.premiumEnabled}
+                    />
+                  )}
                   {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}
                   {tab === 'cards' && <CardsTab guildId={selectedGuildId} />}
                   {tab === 'settings' && overview.guild.isAdmin && <SettingsTab guildId={selectedGuildId} />}

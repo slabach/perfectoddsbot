@@ -4,6 +4,9 @@ import (
 	"perfectOddsBot/models"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 func TestComputeParimutuelPayouts(t *testing.T) {
@@ -87,5 +90,57 @@ func TestBuildSpinPoolEmbedAndComponents(t *testing.T) {
 	}
 	if resolvedRows := BuildSpinPoolComponents(pool, candidates); len(resolvedRows) != 0 {
 		t.Errorf("expected 0 component rows for resolved pool, got %d", len(resolvedRows))
+	}
+}
+
+func TestRatingOUBetEmbedAndComponents(t *testing.T) {
+	item := &models.WatchlistItem{
+		ID:                   42,
+		Title:                "The Big Lebowski",
+		ExternalRating:       8.1,
+		ExternalRatingSource: "imdb",
+		PosterURL:            "https://example.com/poster.jpg",
+	}
+	closesAt := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+
+	openEmbed := BuildRatingOUBetEmbed(item, "Watchlist", 8.1, -110, -110, &closesAt, false)
+	if !strings.Contains(openEmbed.Description, "Server Avg Rating for The Big Lebowski — Over or Under 8.1?") {
+		t.Errorf("unexpected open embed description: %q", openEmbed.Description)
+	}
+	if !strings.Contains(openEmbed.Description, "(IMDb: 8.1)") {
+		t.Errorf("expected IMDb reference in open embed description: %q", openEmbed.Description)
+	}
+	if len(openEmbed.Fields) != 3 || !strings.Contains(openEmbed.Fields[2].Name, "Betting Closes") {
+		t.Fatalf("expected 3 fields including Betting Closes, got %d", len(openEmbed.Fields))
+	}
+
+	openRows := GetRatingOUBetComponents("Over 8.1", "Under 8.1", 99, false)
+	if len(openRows) != 1 {
+		t.Fatalf("expected single component row for open Rating O/U bet, got %d", len(openRows))
+	}
+	row := openRows[0].(discordgo.ActionsRow)
+	if len(row.Components) != 3 {
+		t.Fatalf("expected 3 buttons (Over, Under, Resolve Bet) with no Close Betting button, got %d", len(row.Components))
+	}
+	resolveBtn := row.Components[2].(discordgo.Button)
+	if resolveBtn.Label != "Resolve Bet" || resolveBtn.CustomID != "wl_bet_autoresolve_99" {
+		t.Errorf("unexpected resolve button: label=%q customID=%q", resolveBtn.Label, resolveBtn.CustomID)
+	}
+
+	closedEmbed := BuildRatingOUBetEmbed(item, "Watchlist", 8.1, -110, -110, &closesAt, true)
+	if !strings.Contains(closedEmbed.Title, "Betting Closed") {
+		t.Errorf("expected closed title, got %q", closedEmbed.Title)
+	}
+	closedRows := GetRatingOUBetComponents("Over 8.1", "Under 8.1", 99, true)
+	if len(closedRows) != 1 {
+		t.Fatalf("expected 1 component row for closed Rating O/U bet, got %d", len(closedRows))
+	}
+	closedRow := closedRows[0].(discordgo.ActionsRow)
+	if len(closedRow.Components) != 1 {
+		t.Fatalf("expected only Resolve Bet button after wagering closes, got %d", len(closedRow.Components))
+	}
+	closedResolveBtn := closedRow.Components[0].(discordgo.Button)
+	if closedResolveBtn.CustomID != "wl_bet_autoresolve_99" {
+		t.Errorf("unexpected closed resolve button CustomID: %q", closedResolveBtn.CustomID)
 	}
 }

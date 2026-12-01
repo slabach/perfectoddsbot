@@ -1,0 +1,198 @@
+package betService
+
+import (
+	"perfectOddsBot/models/external"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+)
+
+func TestAdjustHalfPointSpread(t *testing.T) {
+	cases := []struct {
+		in   float64
+		want float64
+	}{
+		{-3.0, -2.5},
+		{3.0, 3.5},
+		{0.0, 0.5},
+		{-7.5, -7.5},
+		{4.5, 4.5},
+	}
+	for _, tc := range cases {
+		if got := adjustHalfPointSpread(tc.in); got != tc.want {
+			t.Errorf("adjustHalfPointSpread(%.1f) = %.1f, want %.1f", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBuildCFBGameOption(t *testing.T) {
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	future := now.Add(24 * time.Hour)
+	past := now.Add(-1 * time.Hour)
+
+	spread := -7.0
+	hml := -280
+	aml := 230
+
+	game := external.CFBD_BettingLines{
+		ID:             401628001,
+		StartDate:      future,
+		HomeTeam:       "Indiana",
+		HomeConference: "Big Ten",
+		AwayTeam:       "Purdue",
+		AwayConference: "Big Ten",
+		Lines: []external.CFBD_Line{
+			{
+				Provider:      "DraftKings",
+				Spread:        &spread,
+				HomeMoneyline: &hml,
+				AwayMoneyline: &aml,
+			},
+		},
+	}
+
+	opt, ok := buildCFBGameOption(game, now)
+	if !ok || opt == nil {
+		t.Fatalf("expected valid CFB option, got ok=%v opt=%+v", ok, opt)
+	}
+	if !opt.IsPowerConf {
+		t.Errorf("expected Big Ten game to have IsPowerConf=true")
+	}
+	if opt.Spread == nil || *opt.Spread != -6.5 {
+		t.Errorf("expected whole spread -7.0 to adjust to -6.5, got %v", opt.Spread)
+	}
+	if opt.HomeSpreadOption != "Indiana -6.5" || opt.AwaySpreadOption != "Purdue +6.5" {
+		t.Errorf("unexpected spread options: home=%q away=%q", opt.HomeSpreadOption, opt.AwaySpreadOption)
+	}
+	if opt.HomeMoneyline == nil || *opt.HomeMoneyline != -280 || opt.AwayMoneyline == nil || *opt.AwayMoneyline != 230 {
+		t.Errorf("unexpected moneylines: home=%v away=%v", opt.HomeMoneyline, opt.AwayMoneyline)
+	}
+
+	// Past game should be skipped
+	pastGame := game
+	pastGame.StartDate = past
+	if _, ok := buildCFBGameOption(pastGame, now); ok {
+		t.Errorf("expected past CFB game to be skipped")
+	}
+
+	// Non-power conference should still be returned with IsPowerConf=false
+	g5Game := game
+	g5Game.HomeConference = "MAC"
+	g5Game.AwayConference = "Sun Belt"
+	optG5, ok := buildCFBGameOption(g5Game, now)
+	if !ok || optG5.IsPowerConf {
+		t.Errorf("expected G5 game with IsPowerConf=false, got ok=%v power=%v", ok, optG5 != nil && optG5.IsPowerConf)
+	}
+}
+
+func TestBuildCBBGameOption(t *testing.T) {
+	now := time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)
+	futureStr := now.Add(3 * time.Hour).Format(time.RFC3339)
+
+	ev := external.ESPN_Event{
+		ID:   "401715001",
+		Date: futureStr,
+		Competitions: []external.ESPN_Comp{
+			{
+				Broadcast: "ESPN",
+				Competitors: []external.ESPN_Competitor{
+					{
+						ID:       "2509",
+						HomeAway: "home",
+						Team:     external.ESPN_Team{ShortDisplayName: "Purdue"},
+						CuratedRank: struct {
+							Current int `json:"current"`
+						}{Current: 4},
+					},
+					{
+						ID:       "84",
+						HomeAway: "away",
+						Team:     external.ESPN_Team{ShortDisplayName: "Indiana"},
+						CuratedRank: struct {
+							Current int `json:"current"`
+						}{Current: 99},
+					},
+				},
+			},
+		},
+	}
+
+	line := &external.ESPN_Line{
+		Spread: -5.5,
+		HomeTeamOdds: external.TeamOdds{
+			MoneyLine:  -220,
+			SpreadOdds: -108,
+		},
+		AwayTeamOdds: external.TeamOdds{
+			MoneyLine:  180,
+			SpreadOdds: -112,
+		},
+	}
+	line.Provider.Name = "DraftKings"
+
+	opt, ok := buildCBBGameOption(ev, line, now)
+	if !ok || opt == nil {
+		t.Fatalf("expected valid CBB option, got ok=%v", ok)
+	}
+	if opt.HomeRank != 4 || opt.AwayRank != 0 {
+		t.Errorf("expected HomeRank=4 AwayRank=0 (99 unranked), got %d/%d", opt.HomeRank, opt.AwayRank)
+	}
+	if opt.Broadcast != "ESPN" || opt.HomeSpreadOdds != -108 || opt.AwaySpreadOdds != -112 {
+		t.Errorf("unexpected CBB details: broadcast=%q odds=%d/%d", opt.Broadcast, opt.HomeSpreadOdds, opt.AwaySpreadOdds)
+	}
+	if opt.HomeMoneyline == nil || *opt.HomeMoneyline != -220 || opt.AwayMoneyline == nil || *opt.AwayMoneyline != 180 {
+		t.Errorf("unexpected CBB moneylines: %v/%v", opt.HomeMoneyline, opt.AwayMoneyline)
+	}
+
+	// Final game should be skipped
+	ev.Competitions[0].Status.Type.Name = "STATUS_FINAL"
+	if _, ok := buildCBBGameOption(ev, line, now); ok {
+		t.Errorf("expected STATUS_FINAL CBB game to be skipped")
+	}
+}
+
+func TestAttachExistingSportsBets(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock init: %v", err)
+	}
+	defer sqlDB.Close()
+
+	gdb, err := gorm.Open(mysql.New(mysql.Config{
+		Conn:                      sqlDB,
+		SkipInitializeWithVersion: true,
+	}), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("gorm open: %v", err)
+	}
+
+	rows := sqlmock.NewRows([]string{"id", "espn_id", "spread"}).
+		AddRow(101, "401715001", -5.5).
+		AddRow(102, "401715001", nil)
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `bets` WHERE (espn_id IS NOT NULL AND guild_id = ? AND paid = 0) AND `bets`.`deleted_at` IS NULL")).
+		WithArgs("guild-1").
+		WillReturnRows(rows)
+
+	base := []SportsGameOption{
+		{Sport: "cbb", GameID: "401715001", HomeTeam: "Purdue", AwayTeam: "Indiana"},
+		{Sport: "cbb", GameID: "401715002", HomeTeam: "Duke", AwayTeam: "UNC"},
+	}
+	res := attachExistingSportsBets(gdb, "guild-1", "cbb", base)
+	if res[0].ExistingATSBetID == nil || *res[0].ExistingATSBetID != 101 {
+		t.Errorf("expected game 0 ExistingATSBetID=101, got %v", res[0].ExistingATSBetID)
+	}
+	if res[0].ExistingMLBetID == nil || *res[0].ExistingMLBetID != 102 {
+		t.Errorf("expected game 0 ExistingMLBetID=102, got %v", res[0].ExistingMLBetID)
+	}
+	if res[1].ExistingATSBetID != nil || res[1].ExistingMLBetID != nil {
+		t.Errorf("expected game 1 to have no existing bet IDs")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet sqlmock expectations: %v", err)
+	}
+}

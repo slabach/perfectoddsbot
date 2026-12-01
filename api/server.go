@@ -111,8 +111,14 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/guilds/{id}/leaderboard", a.RequireGuildMember(h.HandleGuildLeaderboard))
 	mux.HandleFunc("GET /api/guilds/{id}/bets", a.RequireGuildMember(h.HandleGuildBets))
 	mux.HandleFunc("POST /api/guilds/{id}/bets", a.RequireGuildAdmin(h.HandleCreateWebBet))
+	mux.HandleFunc("POST /api/guilds/{id}/bets/rating-ou", a.RequireGuildAdmin(h.HandleCreateRatingOUBet))
+	mux.HandleFunc("GET /api/guilds/{id}/sports/cfb/games", a.RequireGuildMember(h.HandleListCFBGames))
+	mux.HandleFunc("GET /api/guilds/{id}/sports/cbb/games", a.RequireGuildMember(h.HandleListCBBGames))
+	mux.HandleFunc("POST /api/guilds/{id}/bets/cfb", a.RequireGuildMember(h.HandleCreateCFBBet))
+	mux.HandleFunc("POST /api/guilds/{id}/bets/cbb", a.RequireGuildMember(h.HandleCreateCBBBet))
 	mux.HandleFunc("POST /api/guilds/{id}/bets/{betId}/wager", a.RequireGuildMember(h.HandlePlaceWebBetWager))
 	mux.HandleFunc("POST /api/guilds/{id}/bets/{betId}/resolve", a.RequireGuildAdmin(h.HandleResolveWebBet))
+	mux.HandleFunc("POST /api/guilds/{id}/bets/{betId}/auto-resolve", a.RequireGuildAdmin(h.HandleAutoResolveRatingBet))
 	mux.HandleFunc("GET /api/guilds/{id}/cards", a.RequireGuildMember(h.HandleGuildCards))
 
 	// Embedded React SPA fallback

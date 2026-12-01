@@ -7,6 +7,7 @@ import (
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
 	"strconv"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
@@ -79,7 +80,7 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 
 	var bet models.Bet
 	result = db.First(&bet, "id = ? AND guild_id = ? AND active = ?", betID, guildID, true)
-	if result.Error != nil || bet.ID == 0 {
+	if result.Error != nil || bet.ID == 0 || (bet.WatchlistItemID != nil && bet.GameStartDate != nil && time.Now().UTC().After(*bet.GameStartDate)) {
 		response := "This bet is closed."
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,

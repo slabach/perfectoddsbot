@@ -12,10 +12,13 @@ import (
 	"perfectOddsBot/services/messageService"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
+
+var ErrNoRatingsSubmitted = errors.New("no server ratings have been submitted for this title yet")
 
 func init() {
 	// Register fair-safe spin pool lock & auto-settlement hooks with Phase 2's ExecuteWheelSpin.
@@ -166,11 +169,17 @@ func handleCreateRatingOUBet(s *discordgo.Session, i *discordgo.InteractionCreat
 		oddsUnder = v
 	}
 
+	sourceLabel := item.ExternalRatingLabel()
 	opt1 := fmt.Sprintf("Over %.1f", line)
 	opt2 := fmt.Sprintf("Under %.1f", line)
-	description := fmt.Sprintf("🎬 %s — Server Rating Over/Under %.1f", item.Title, line)
+	refSuffix := ""
+	if item.ExternalRating > 0 {
+		refSuffix = fmt.Sprintf(" (%s: %.1f)", sourceLabel, item.ExternalRating)
+	}
+	description := fmt.Sprintf("Server Avg Rating for %s — Over or Under %.1f?%s", item.Title, line, refSuffix)
 	itemID := item.ID
 	lineCopy := line
+	closeAt := time.Now().UTC().Add(48 * time.Hour)
 
 	bet := models.Bet{
 		Description:     description,
@@ -181,6 +190,7 @@ func handleCreateRatingOUBet(s *discordgo.Session, i *discordgo.InteractionCreat
 		Active:          true,
 		GuildID:         guild.GuildID,
 		ChannelID:       i.ChannelID,
+		GameStartDate:   &closeAt,
 		AdminCreated:    true,
 		WatchlistItemID: &itemID,
 		RatingOverUnder: &lineCopy,
@@ -190,36 +200,8 @@ func handleCreateRatingOUBet(s *discordgo.Session, i *discordgo.InteractionCreat
 		return
 	}
 
-	embed := &discordgo.MessageEmbed{
-		Title:       "📢 Watchlist Rating Over/Under Bet",
-		Description: fmt.Sprintf("**%s**\nWill the server's average `/watchlist rate` score finish **Over** or **Under %.1f / 10**?\n*(Exact %.1f tie pushes and refunds all wagers.)*", item.Title, line, line),
-		Fields: []*discordgo.MessageEmbedField{
-			{Name: fmt.Sprintf("1️⃣ %s", opt1), Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(oddsOver))), Inline: true},
-			{Name: fmt.Sprintf("2️⃣ %s", opt2), Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(oddsUnder))), Inline: true},
-		},
-		Color: ColorPerfectFallOrange,
-		Footer: &discordgo.MessageEmbedFooter{
-			Text: fmt.Sprintf("%s • Fair-safe bet (zero effect on wheel RNG)", list.Name),
-		},
-	}
-	if item.PosterURL != "" {
-		embed.Thumbnail = &discordgo.MessageEmbedThumbnail{URL: item.PosterURL}
-	}
-
-	betButtons := messageService.GetAllButtonList(s, i, opt1, opt2, bet.ID)
-	components := []discordgo.MessageComponent{
-		discordgo.ActionsRow{Components: betButtons},
-		discordgo.ActionsRow{
-			Components: []discordgo.MessageComponent{
-				discordgo.Button{
-					Label:    "Auto-Resolve from Server Ratings (Admin)",
-					Style:    discordgo.PrimaryButton,
-					CustomID: fmt.Sprintf("wl_bet_autoresolve_%d", bet.ID),
-					Emoji:    &discordgo.ComponentEmoji{Name: "📊"},
-				},
-			},
-		},
-	}
+	embed := BuildRatingOUBetEmbed(item, list.Name, line, oddsOver, oddsUnder, &closeAt, false)
+	components := GetRatingOUBetComponents(opt1, opt2, bet.ID, false)
 
 	if err := respondWithEmbed(s, i, embed, components, false); err != nil {
 		common.SendError(s, i, err, db)
@@ -235,6 +217,403 @@ func handleCreateRatingOUBet(s *discordgo.Session, i *discordgo.InteractionCreat
 
 	LogActivity(db, guild.GuildID, &list.ID, userID, username, models.ActivityCategoryBet, "create_rating_bet", item.Title,
 		fmt.Sprintf("Opened Rating Over/Under %.1f bet (#%d)", line, bet.ID))
+}
+
+// BuildRatingOUBetEmbed builds the Discord embed for a Movie Rating Over/Under bet (open or wagering-closed).
+func BuildRatingOUBetEmbed(item *models.WatchlistItem, listName string, line float64, oddsOver, oddsUnder int, closesAt *time.Time, wageringClosed bool) *discordgo.MessageEmbed {
+	opt1 := fmt.Sprintf("Over %.1f", line)
+	opt2 := fmt.Sprintf("Under %.1f", line)
+
+	titleText := "Watchlist Title"
+	refSuffix := ""
+	posterURL := ""
+	if item != nil {
+		titleText = item.Title
+		posterURL = item.PosterURL
+		if item.ExternalRating > 0 {
+			refSuffix = fmt.Sprintf(" (%s: %.1f)", item.ExternalRatingLabel(), item.ExternalRating)
+		}
+	}
+	if listName == "" {
+		listName = "Watchlist"
+	}
+
+	fields := []*discordgo.MessageEmbedField{
+		{Name: fmt.Sprintf("1️⃣ %s", opt1), Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(oddsOver))), Inline: true},
+		{Name: fmt.Sprintf("2️⃣ %s", opt2), Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(oddsUnder))), Inline: true},
+	}
+
+	var embedTitle, embedDesc, footerText string
+	var color int
+	if wageringClosed {
+		embedTitle = "🔒 Movie Rating O/U — Betting Closed"
+		embedDesc = fmt.Sprintf("**Server Avg Rating for %s — Over or Under %.1f?**%s\nBetting is now closed. Admins can click **Resolve Bet** below to settle from current server ratings — otherwise it will auto-resolve on the next wheel spin.",
+			titleText, line, refSuffix)
+		footerText = fmt.Sprintf("%s • Rate via /watchlist rate or the web portal", listName)
+		color = 0x3498db
+	} else {
+		embedTitle = "📢 Movie Rating Over/Under Bet"
+		embedDesc = fmt.Sprintf("**Server Avg Rating for %s — Over or Under %.1f?**%s\n*(Exact %.1f tie pushes and refunds all wagers.)*",
+			titleText, line, refSuffix, line)
+		if closesAt != nil {
+			unix := closesAt.UTC().Unix()
+			fields = append(fields, &discordgo.MessageEmbedField{
+				Name:   "⏱️ Betting Closes",
+				Value:  fmt.Sprintf("<t:%d:R> (<t:%d:f>)", unix, unix),
+				Inline: false,
+			})
+		}
+		footerText = fmt.Sprintf("%s • Auto-resolves on next wheel spin if still open • Rate via /watchlist rate or the web portal", listName)
+		color = ColorPerfectFallOrange
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title:       embedTitle,
+		Description: embedDesc,
+		Fields:      fields,
+		Color:       color,
+		Footer:      &discordgo.MessageEmbedFooter{Text: footerText},
+	}
+	if posterURL != "" {
+		embed.Thumbnail = &discordgo.MessageEmbedThumbnail{URL: posterURL}
+	}
+	return embed
+}
+
+// GetRatingOUBetComponents builds a single clean ActionsRow for Rating O/U bets:
+// - While open: [Over] [Under] [✅ Resolve Bet] (no Close Betting button, no wordy second row)
+// - Once wagering closes: [✅ Resolve Bet] only (admin-only auto-resolve from server ratings)
+func GetRatingOUBetComponents(opt1, opt2 string, betID uint, wageringClosed bool) []discordgo.MessageComponent {
+	resolveBtn := discordgo.Button{
+		Label:    "Resolve Bet",
+		Style:    discordgo.SecondaryButton,
+		CustomID: fmt.Sprintf("wl_bet_autoresolve_%d", betID),
+		Emoji:    &discordgo.ComponentEmoji{Name: "✅"},
+	}
+	if wageringClosed {
+		return []discordgo.MessageComponent{
+			discordgo.ActionsRow{Components: []discordgo.MessageComponent{resolveBtn}},
+		}
+	}
+
+	var row []discordgo.MessageComponent
+	for _, b := range messageService.GetBetButtons(opt1, opt2, betID) {
+		row = append(row, b)
+	}
+	row = append(row, resolveBtn)
+	return []discordgo.MessageComponent{
+		discordgo.ActionsRow{Components: row},
+	}
+}
+
+// CloseRatingOUBetWagering locks wagering on a Rating O/U bet and updates its Discord message(s)
+// to remove the Over/Under buttons while keeping the admin Resolve Bet button.
+func CloseRatingOUBetWagering(s *discordgo.Session, db *gorm.DB, bet *models.Bet) error {
+	if bet == nil || bet.Paid {
+		return nil
+	}
+	bet.Active = false
+	if err := db.Model(bet).Update("active", false).Error; err != nil {
+		return err
+	}
+
+	var item *models.WatchlistItem
+	listName := "Watchlist"
+	var listID *uint
+	if bet.WatchlistItemID != nil {
+		var loaded models.WatchlistItem
+		if err := db.Preload("List").First(&loaded, *bet.WatchlistItemID).Error; err == nil {
+			item = &loaded
+			if loaded.List.Name != "" {
+				listName = loaded.List.Name
+			}
+			lid := loaded.ListID
+			listID = &lid
+		}
+	}
+
+	line := 0.0
+	if bet.RatingOverUnder != nil {
+		line = *bet.RatingOverUnder
+	}
+
+	if s != nil {
+		embed := BuildRatingOUBetEmbed(item, listName, line, bet.Odds1, bet.Odds2, bet.GameStartDate, true)
+		components := GetRatingOUBetComponents(bet.Option1, bet.Option2, bet.ID, true)
+		if bet.MessageID != nil && bet.ChannelID != "" {
+			if _, err := s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+				ID:         *bet.MessageID,
+				Channel:    bet.ChannelID,
+				Embeds:     &[]*discordgo.MessageEmbed{embed},
+				Components: &components,
+			}); err != nil {
+				log.Printf("Error auto-closing Rating O/U Discord message for bet %d: %v", bet.ID, err)
+			}
+		}
+
+		var secondaryMsgs []models.BetMessage
+		if err := db.Where("active = 1 AND bet_id = ?", bet.ID).Find(&secondaryMsgs).Error; err == nil {
+			for _, msg := range secondaryMsgs {
+				if msg.MessageID == nil {
+					continue
+				}
+				if _, err := s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+					ID:         *msg.MessageID,
+					Channel:    msg.ChannelID,
+					Embeds:     &[]*discordgo.MessageEmbed{embed},
+					Components: &components,
+				}); err != nil {
+					log.Printf("Error auto-closing secondary Rating O/U Discord message for bet %d: %v", bet.ID, err)
+				}
+			}
+		}
+	}
+
+	targetTitle := bet.Description
+	if item != nil && item.Title != "" {
+		targetTitle = item.Title
+	}
+	LogActivity(db, bet.GuildID, listID, "scheduler", "Auto-Close", models.ActivityCategoryBet, "auto_close_rating_bet", targetTitle,
+		fmt.Sprintf("Auto-closed wagering on Rating O/U bet #%d (awaiting resolution)", bet.ID))
+	return nil
+}
+
+type RatingBetResolution struct {
+	Pushed        bool
+	NoRatings     bool
+	WinningOption int
+	WinnerLabel   string
+	AverageRating float64
+	RatingCount   int
+	TotalPayout   float64
+}
+
+// AutoResolveRatingBet resolves a Movie Rating Over/Under bet strictly from current server ratings.
+// Used by the web portal API and by the automatic wheel-spin resolver.
+func AutoResolveRatingBet(
+	s *discordgo.Session,
+	db *gorm.DB,
+	bet *models.Bet,
+	fallbackChannelID string,
+	actorID string,
+	actorName string,
+	triggerNote string,
+	refundIfNoRatings bool,
+) (*RatingBetResolution, error) {
+	if bet == nil {
+		return nil, errors.New("bet is required")
+	}
+	if bet.Paid {
+		return nil, errors.New("bet is already resolved")
+	}
+	if bet.WatchlistItemID == nil || bet.RatingOverUnder == nil {
+		return nil, errors.New("this bet is not linked to a Watchlist Rating Over/Under")
+	}
+
+	targetChan := bet.ChannelID
+	if targetChan == "" {
+		targetChan = fallbackChannelID
+	}
+
+	var listID *uint
+	var item models.WatchlistItem
+	if err := db.First(&item, *bet.WatchlistItemID).Error; err == nil {
+		lid := item.ListID
+		listID = &lid
+	}
+
+	var ratings []models.WatchlistRating
+	db.Where("watchlist_item_id = ?", *bet.WatchlistItemID).Find(&ratings)
+	if len(ratings) == 0 {
+		if !refundIfNoRatings {
+			return nil, ErrNoRatingsSubmitted
+		}
+		if err := RefundBinaryBetPush(db, bet); err != nil {
+			return nil, err
+		}
+		if s != nil {
+			messageService.CloseBetMessages(s, db, *bet, "🤝 Bet Auto-Closed (No Ratings Submitted) — Wagers Refunded")
+			if targetChan != "" {
+				desc := fmt.Sprintf("**%s**\nNo server ratings were submitted before the next wheel spin — all wagers have been refunded.", bet.Description)
+				if triggerNote != "" {
+					desc = fmt.Sprintf("**%s**\nNo server ratings were submitted (%s) — all wagers have been refunded.", bet.Description, triggerNote)
+				}
+				_, _ = s.ChannelMessageSendEmbed(targetChan, &discordgo.MessageEmbed{
+					Title:       "🤝 Rating O/U Bet Refunded",
+					Description: desc,
+					Color:       0x3498db,
+				})
+			}
+		}
+		LogActivity(db, bet.GuildID, listID, actorID, actorName, models.ActivityCategoryBet, "auto_resolve_rating_bet", bet.Description,
+			fmt.Sprintf("Auto-closed bet #%d with 0 ratings — refunded all wagers", bet.ID))
+		return &RatingBetResolution{Pushed: true, NoRatings: true}, nil
+	}
+
+	sum := 0.0
+	for _, r := range ratings {
+		sum += r.Score
+	}
+	avg := math.Round((sum/float64(len(ratings)))*10) / 10
+	outcome := EvaluateRatingOverUnder(avg, *bet.RatingOverUnder)
+
+	if outcome == 0 {
+		if err := RefundBinaryBetPush(db, bet); err != nil {
+			return nil, err
+		}
+		if s != nil {
+			messageService.CloseBetMessages(s, db, *bet, fmt.Sprintf("🤝 Bet Pushed (Avg %.1f == %.1f) — Wagers Refunded", avg, *bet.RatingOverUnder))
+			if targetChan != "" {
+				desc := fmt.Sprintf("**%s**\nServer average was **%.1f / 10** (%d ratings) — exact push against **%.1f**! All wagers have been refunded.",
+					bet.Description, avg, len(ratings), *bet.RatingOverUnder)
+				if triggerNote != "" {
+					desc += fmt.Sprintf("\n*(%s)*", triggerNote)
+				}
+				_, _ = s.ChannelMessageSendEmbed(targetChan, &discordgo.MessageEmbed{
+					Title:       "🤝 Rating O/U Bet Pushed",
+					Description: desc,
+					Color:       0x3498db,
+				})
+			}
+		}
+		LogActivity(db, bet.GuildID, listID, actorID, actorName, models.ActivityCategoryBet, "auto_resolve_rating_bet", bet.Description,
+			fmt.Sprintf("Pushed bet #%d (avg %.1f == %.1f, %d ratings) — refunded wagers", bet.ID, avg, *bet.RatingOverUnder, len(ratings)))
+		return &RatingBetResolution{
+			Pushed:        true,
+			AverageRating: avg,
+			RatingCount:   len(ratings),
+		}, nil
+	}
+
+	totalPayout := 0.0
+	lostPoolAmount := 0.0
+	var winnersLines, losersLines []string
+
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var entries []models.BetEntry
+		if err := tx.Where("bet_id = ?", bet.ID).Find(&entries).Error; err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			var user models.User
+			if err := tx.First(&user, entry.UserID).Error; err != nil {
+				continue
+			}
+			uname := user.DiscordID
+			if user.Username != nil && *user.Username != "" {
+				uname = *user.Username
+			}
+			if entry.Option == outcome {
+				payout := common.CalculatePayout(entry.Amount, entry.Option, *bet)
+				user.Points += payout
+				user.TotalBetsWon++
+				user.TotalPointsWon += payout
+				totalPayout += payout
+				winnersLines = append(winnersLines, fmt.Sprintf("%s — Won **%.1f** pts", uname, payout))
+			} else {
+				user.TotalBetsLost++
+				user.TotalPointsLost += float64(entry.Amount)
+				lostPoolAmount += float64(entry.Amount)
+				losersLines = append(losersLines, fmt.Sprintf("%s — Lost **%d** pts", uname, entry.Amount))
+			}
+			if err := tx.Save(&user).Error; err != nil {
+				return err
+			}
+		}
+		if lostPoolAmount > 0 {
+			if err := tx.Model(&models.Guild{}).Where("guild_id = ?", bet.GuildID).
+				UpdateColumn("pool", gorm.Expr("pool + ?", lostPoolAmount)).Error; err != nil {
+				return err
+			}
+		}
+		bet.Active = false
+		bet.Paid = true
+		return tx.Save(bet).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if parlayErr := betService.UpdateParlaysOnBetResolution(s, db, bet.ID, outcome, 0); parlayErr != nil {
+		log.Printf("Error updating parlays for Rating O/U bet %d: %v", bet.ID, parlayErr)
+	}
+
+	winLabel := bet.Option1
+	if outcome == 2 {
+		winLabel = bet.Option2
+	}
+
+	summary := fmt.Sprintf("Server avg: **%.1f / 10** (%d ratings) vs **%.1f** line → Winner: **%s**",
+		avg, len(ratings), *bet.RatingOverUnder, winLabel)
+	if triggerNote != "" {
+		summary += fmt.Sprintf("\n*(%s)*", triggerNote)
+	}
+
+	if s != nil {
+		messageService.CloseBetMessages(s, db, *bet, fmt.Sprintf("🏁 Bet Resolved — Winner: %s (Avg %.1f)", winLabel, avg))
+		if targetChan != "" {
+			resEmbed := messageService.BuildBetResolutionEmbed(
+				bet.Description,
+				summary,
+				totalPayout,
+				strings.Join(winnersLines, "\n"),
+				strings.Join(losersLines, "\n"),
+			)
+			_, _ = s.ChannelMessageSendEmbed(targetChan, resEmbed)
+		}
+	}
+
+	LogActivity(db, bet.GuildID, listID, actorID, actorName, models.ActivityCategoryBet, "auto_resolve_rating_bet", bet.Description,
+		fmt.Sprintf("Resolved bet #%d: avg %.1f (%d ratings) -> %s (payout %.1f pts)", bet.ID, avg, len(ratings), winLabel, totalPayout))
+
+	return &RatingBetResolution{
+		Pushed:        false,
+		WinningOption: outcome,
+		WinnerLabel:   winLabel,
+		AverageRating: avg,
+		RatingCount:   len(ratings),
+		TotalPayout:   math.Round(totalPayout*10) / 10,
+	}, nil
+}
+
+// AutoResolvePendingRatingBetsForList automatically resolves any unresolved Rating O/U bets
+// on prior titles for a list when the next wheel spin runs.
+func AutoResolvePendingRatingBetsForList(s *discordgo.Session, db *gorm.DB, list *models.WatchlistList, winner *models.WatchlistItem) {
+	if db == nil || list == nil {
+		return
+	}
+
+	var pendingBets []models.Bet
+	q := db.Joins("JOIN watchlist_items ON watchlist_items.id = bets.watchlist_item_id").
+		Where("bets.guild_id = ? AND bets.paid = ? AND bets.rating_over_under IS NOT NULL AND watchlist_items.list_id = ?",
+			list.GuildID, false, list.ID)
+	if winner != nil && winner.ID > 0 {
+		q = q.Where("bets.watchlist_item_id <> ?", winner.ID)
+	}
+	if err := q.Find(&pendingBets).Error; err != nil {
+		log.Printf("Error querying pending Rating O/U bets on spin for list %d: %v", list.ID, err)
+		return
+	}
+	if len(pendingBets) == 0 {
+		return
+	}
+
+	fallbackChan := list.ChannelID
+	var guild models.Guild
+	if err := db.Where("guild_id = ?", list.GuildID).First(&guild).Error; err == nil {
+		if guild.BetChannelID != "" {
+			fallbackChan = guild.BetChannelID
+		} else if fallbackChan == "" {
+			fallbackChan = guild.WatchlistChannelID
+		}
+	}
+
+	for idx := range pendingBets {
+		b := &pendingBets[idx]
+		if _, err := AutoResolveRatingBet(s, db, b, fallbackChan, "scheduler", "Wheel Spin Auto-Resolve", "Auto-resolved on next wheel spin", true); err != nil {
+			log.Printf("Error auto-resolving pending Rating O/U bet %d on wheel spin: %v", b.ID, err)
+		}
+	}
 }
 
 func handleAutoResolveRatingBetButton(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
@@ -278,7 +657,7 @@ func handleAutoResolveRatingBetButton(s *discordgo.Session, i *discordgo.Interac
 
 	if outcome == 0 {
 		// Exact push: refund all bet entries cleanly
-		if err := refundBinaryBetPush(db, &bet); err != nil {
+		if err := RefundBinaryBetPush(db, &bet); err != nil {
 			return err
 		}
 		messageService.CloseBetMessages(s, db, bet, fmt.Sprintf("🤝 Bet Pushed (Avg %.1f == %.1f) — Wagers Refunded", avg, *bet.RatingOverUnder))
@@ -287,17 +666,15 @@ func handleAutoResolveRatingBetButton(s *discordgo.Session, i *discordgo.Interac
 	}
 
 	betService.ResolveBetByID(s, i, betID, outcome, db)
-	if i.Message != nil {
-		_, _ = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
-			ID:         i.Message.ID,
-			Channel:    i.ChannelID,
-			Components: &[]discordgo.MessageComponent{},
-		})
+	winLabel := bet.Option1
+	if outcome == 2 {
+		winLabel = bet.Option2
 	}
+	messageService.CloseBetMessages(s, db, bet, fmt.Sprintf("🏁 Bet Resolved — Winner: %s (Avg %.1f)", winLabel, avg))
 	return nil
 }
 
-func refundBinaryBetPush(db *gorm.DB, bet *models.Bet) error {
+func RefundBinaryBetPush(db *gorm.DB, bet *models.Bet) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var entries []models.BetEntry
 		if err := tx.Where("bet_id = ?", bet.ID).Find(&entries).Error; err != nil {
@@ -842,4 +1219,7 @@ func SettleSpinPoolsForList(s *discordgo.Session, db *gorm.DB, list *models.Watc
 			})
 		}
 	}
+
+	// Auto-resolve any unresolved Rating Over/Under bets from prior picks on this list.
+	AutoResolvePendingRatingBetsForList(s, db, list, winner)
 }

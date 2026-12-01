@@ -26,6 +26,7 @@ export interface GuildOverview {
     iconUrl: string;
     isAdmin: boolean;
     isOwner: boolean;
+    premiumEnabled: boolean;
     watchlistExpansion: boolean;
     shareUrl: string;
   };
@@ -257,8 +258,36 @@ export interface BetDTO {
   betsOption2: number;
   watchlistItemId?: number | null;
   ratingOverUnder?: number | null;
+  cfbdId?: string | null;
+  espnId?: string | null;
+  closesAt?: string | null;
   createdAt: string;
   myEntries: Array<{ id: number; option: number; amount: number }>;
+}
+
+export interface SportsGameOption {
+  sport: 'cfb' | 'cbb';
+  gameId: string;
+  homeTeam: string;
+  awayTeam: string;
+  homeConference?: string;
+  awayConference?: string;
+  isPowerConf?: boolean;
+  homeRank?: number;
+  awayRank?: number;
+  startTime: string;
+  broadcast?: string;
+  provider?: string;
+  spread?: number | null;
+  formattedSpread?: string;
+  homeSpreadOption?: string;
+  awaySpreadOption?: string;
+  homeSpreadOdds: number;
+  awaySpreadOdds: number;
+  homeMoneyline?: number | null;
+  awayMoneyline?: number | null;
+  existingAtsBetId?: number | null;
+  existingMlBetId?: number | null;
 }
 
 export interface CardInventoryItem {

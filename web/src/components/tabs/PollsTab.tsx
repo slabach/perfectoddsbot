@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Calendar, Dices, Lock, Plus, Sparkles } from 'lucide-react';
+import { BarChart3, Calendar, Coins, Dices, Lock, Plus, Sparkles } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { ActivityEvent, WatchlistItem, WatchlistList, WatchlistPoll } from '../../types';
 
@@ -33,6 +33,8 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
 
   // Spin state
   const [spinningListId, setSpinningListId] = useState<number | null>(null);
+  const [creatingBet, setCreatingBet] = useState(false);
+  const [quickBetCloseHours, setQuickBetCloseHours] = useState('48');
   const [lastWinner, setLastWinner] = useState<{ listName: string; item: WatchlistItem } | null>(null);
 
   // Poll form state
@@ -95,6 +97,27 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
       setError(err.message);
     } finally {
       setSpinningListId(null);
+    }
+  };
+
+  const handleOpenRatingBet = async (item: WatchlistItem) => {
+    setCreatingBet(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const closeInHours = parseFloat(quickBetCloseHours) || 48;
+      const res = await apiFetch<{ line: number }>(`/api/guilds/${guildId}/bets/rating-ou`, {
+        method: 'POST',
+        body: JSON.stringify({ itemId: item.ID, closeInHours }),
+      });
+      const src = item.ExternalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB';
+      setBanner(
+        `Opened Rating Over/Under ${res.line.toFixed(1)} (${src}) bet for "${item.Title}" (closes in ${closeInHours}h) and posted to Discord!`
+      );
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setCreatingBet(false);
     }
   };
 
@@ -167,24 +190,56 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
         </div>
 
         {lastWinner && (
-          <div className="rounded-lg border border-primary-500/40 bg-primary-500/10 p-3.5 flex items-center gap-3.5">
-            {lastWinner.item.PosterURL && (
-              <img
-                src={lastWinner.item.PosterURL}
-                alt={lastWinner.item.Title}
-                className="w-11 h-16 rounded object-cover shrink-0"
-              />
-            )}
-            <div className="min-w-0">
-              <div className="pf-micro text-primary-400">Latest Spin Winner • {lastWinner.listName}</div>
-              <div className="font-semibold text-sm truncate">
-                {lastWinner.item.Title}
-                {lastWinner.item.ReleaseYear > 0 ? ` (${lastWinner.item.ReleaseYear})` : ''}
-              </div>
-              {lastWinner.item.AddedByUsername && (
-                <div className="text-xs text-[var(--pf-muted)]">Nominated by {lastWinner.item.AddedByUsername}</div>
+          <div className="rounded-lg border border-primary-500/40 bg-primary-500/10 p-3.5 flex flex-wrap items-center justify-between gap-3.5">
+            <div className="flex items-center gap-3.5 min-w-0">
+              {lastWinner.item.PosterURL && (
+                <img
+                  src={lastWinner.item.PosterURL}
+                  alt={lastWinner.item.Title}
+                  className="w-11 h-16 rounded object-cover shrink-0"
+                />
               )}
+              <div className="min-w-0">
+                <div className="pf-micro text-primary-400">Latest Spin Winner • {lastWinner.listName}</div>
+                <div className="font-semibold text-sm truncate">
+                  {lastWinner.item.Title}
+                  {lastWinner.item.ReleaseYear > 0 ? ` (${lastWinner.item.ReleaseYear})` : ''}
+                </div>
+                {lastWinner.item.AddedByUsername && (
+                  <div className="text-xs text-[var(--pf-muted)]">Nominated by {lastWinner.item.AddedByUsername}</div>
+                )}
+              </div>
             </div>
+            {isAdmin && lastWinner.item.ExternalRating > 0 && (
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  aria-label="Betting closes in"
+                  value={quickBetCloseHours}
+                  onChange={(e) => setQuickBetCloseHours(e.target.value)}
+                  className="pf-input px-2.5 py-2 text-xs"
+                >
+                  <option value="12">Closes in 12h</option>
+                  <option value="24">Closes in 24h</option>
+                  <option value="48">Closes in 48h</option>
+                  <option value="72">Closes in 3d</option>
+                  <option value="120">Closes in 5d</option>
+                  <option value="168">Closes in 7d</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={creatingBet}
+                  onClick={() => handleOpenRatingBet(lastWinner.item)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Coins className="w-3.5 h-3.5" />
+                  {creatingBet
+                    ? 'Posting Bet...'
+                    : `Open Rating O/U (${
+                        lastWinner.item.ExternalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB'
+                      } ${lastWinner.item.ExternalRating.toFixed(1)})`}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
