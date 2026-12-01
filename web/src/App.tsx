@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   Coins,
+  ExternalLink,
   Eye,
   EyeOff,
   Film,
@@ -15,6 +16,7 @@ import {
   LogIn,
   LogOut,
   Moon,
+  Plus,
   RefreshCw,
   Server,
   Settings,
@@ -49,6 +51,8 @@ type TabKey =
   | 'settings';
 
 type BackendStatus = 'loading' | 'ready' | 'unreachable';
+
+const BOT_INVITE_URL = 'https://discord.com/oauth2/authorize?client_id=1277792972418711632';
 
 const LANDING_FEATURES = [
   {
@@ -596,46 +600,65 @@ const ConsoleApp: React.FC = () => {
                 Showing mutual servers where PerfectOddsBot is installed.
               </p>
             </div>
-            {guilds.length === 0 ? (
-              <div className="pf-card p-10 text-center text-sm text-[var(--pf-muted)]">
-                No mutual servers found yet. Invite PerfectOddsBot to your server and refresh.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {guilds.map((g) => (
-                  <button
-                    key={g.id}
-                    onClick={() => {
-                      setSelectedGuildId(g.id);
-                      setTab('overview');
-                    }}
-                    className="pf-card p-4 text-left hover:border-primary-500 transition flex items-center gap-3.5 cursor-pointer"
-                  >
-                    {g.iconUrl ? (
-                      <img src={g.iconUrl} alt={g.name} className="w-12 h-12 rounded-lg object-cover shrink-0" />
-                    ) : (
-                      <div className="w-12 h-12 rounded-lg bg-tertiary-700 flex items-center justify-center font-bold text-white shrink-0">
-                        {g.name.slice(0, 2).toUpperCase()}
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="font-semibold truncate">{g.name}</div>
-                      <span
-                        className={`inline-block mt-1 text-[10px] uppercase font-bold px-2 py-0.5 rounded ${
-                          g.isOwner
-                            ? 'bg-primary-500/20 text-primary-400'
-                            : g.isAdmin
-                            ? 'bg-secondary-500/20 text-secondary-300'
-                            : 'bg-tertiary-700 text-tertiary-200'
-                        }`}
-                      >
-                        {g.isOwner ? 'Owner' : g.isAdmin ? 'Admin' : 'Member'}
-                      </span>
-                    </div>
-                  </button>
-                ))}
+            {guilds.length === 0 && (
+              <div className="text-sm text-[var(--pf-muted)]">
+                No mutual servers found yet. Invite PerfectOddsBot to your server below, then refresh this page.
               </div>
             )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {guilds.map((g) => (
+                <button
+                  key={g.id}
+                  onClick={() => {
+                    setSelectedGuildId(g.id);
+                    setTab('overview');
+                  }}
+                  className="pf-card p-4 text-left hover:border-primary-500 transition flex items-center gap-3.5 cursor-pointer"
+                >
+                  {g.iconUrl ? (
+                    <img src={g.iconUrl} alt={g.name} className="w-12 h-12 rounded-lg object-cover shrink-0" />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg bg-tertiary-700 flex items-center justify-center font-bold text-white shrink-0">
+                      {g.name.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">{g.name}</div>
+                    <span
+                      className={`inline-block mt-1 text-[10px] uppercase font-bold px-2 py-0.5 rounded ${
+                        g.isOwner
+                          ? 'bg-primary-500/20 text-primary-600 dark:text-primary-400'
+                          : g.isAdmin
+                          ? 'bg-secondary-500/20 text-secondary-600 dark:text-secondary-300'
+                          : 'bg-tertiary-700 text-tertiary-200'
+                      }`}
+                    >
+                      {g.isOwner ? 'Owner' : g.isAdmin ? 'Admin' : 'Member'}
+                    </span>
+                  </div>
+                </button>
+              ))}
+
+              <a
+                href={BOT_INVITE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg bg-primary-500 hover:bg-primary-600 text-white p-4 text-left shadow-md shadow-primary-500/20 transition flex items-center gap-3.5 cursor-pointer"
+              >
+                <div className="w-12 h-12 rounded-lg bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <Plus className="w-6 h-6" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <span>Add Bot to Server</span>
+                    <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                  </div>
+                  <div className="text-xs text-white/85 mt-0.5">
+                    Invite PerfectOddsBot to a Discord server
+                  </div>
+                </div>
+              </a>
+            </div>
           </main>
         ) : (
           <>
