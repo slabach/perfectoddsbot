@@ -67,8 +67,9 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /auth/logout", a.HandleLogout)
 	mux.HandleFunc("GET /api/me", a.HandleMe)
 
-	// Public read-only share endpoint (opt-in per server)
+	// Public read-only share endpoint (opt-in per server) & public Contact form
 	mux.HandleFunc("GET /api/share/{token}", h.HandlePublicShare)
+	mux.HandleFunc("POST /api/contact", h.HandleSubmitContact)
 
 	// Authenticated user routes
 	mux.HandleFunc("GET /api/guilds", a.RequireAuth(h.HandleListGuilds))
@@ -134,6 +135,10 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/bot-admin/broadcast/send", a.RequireBotAdmin(h.HandleBotAdminBroadcastSend))
 	mux.HandleFunc("GET /api/bot-admin/broadcast/jobs/{jobId}", a.RequireBotAdmin(h.HandleBotAdminBroadcastJobStatus))
 	mux.HandleFunc("GET /api/bot-admin/broadcast/history", a.RequireBotAdmin(h.HandleBotAdminBroadcastHistory))
+	mux.HandleFunc("GET /api/bot-admin/contact", a.RequireBotAdmin(h.HandleBotAdminListContact))
+	mux.HandleFunc("PATCH /api/bot-admin/contact/{id}", a.RequireBotAdmin(h.HandleBotAdminUpdateContact))
+	mux.HandleFunc("POST /api/bot-admin/contact/{id}/reply-dm", a.RequireBotAdmin(h.HandleBotAdminReplyContactDM))
+	mux.HandleFunc("DELETE /api/bot-admin/contact/{id}", a.RequireBotAdmin(h.HandleBotAdminDeleteContact))
 
 	// Embedded React SPA fallback
 	mux.Handle("/", spaHandler())

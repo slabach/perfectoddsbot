@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Check,
   Clock,
   Coins,
+  Copy,
   ExternalLink,
   Film,
+  Mail,
   Plus,
   Search,
   Shield,
@@ -12,9 +15,11 @@ import {
   Trophy,
 } from 'lucide-react';
 import { GuildOverview } from '../../types';
+import { SUPPORT_EMAIL } from '../ContactModal';
 
 interface Props {
   overview: GuildOverview;
+  onOpenContact?: () => void;
 }
 
 type CommandCategory = 'betting' | 'cards' | 'watchlist' | 'admin';
@@ -277,7 +282,7 @@ function formatNum(val: number): string {
   return Number.isInteger(val) ? val.toLocaleString() : val.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
-export const BotInfoTab: React.FC<Props> = ({ overview }) => {
+export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
   const { guild } = overview;
   const isAdmin = Boolean(guild.isAdmin);
   const premiumOn = Boolean(guild.premiumEnabled);
@@ -286,6 +291,17 @@ export const BotInfoTab: React.FC<Props> = ({ overview }) => {
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'all' | CommandCategory>('all');
+  const [copiedEmail, setCopiedEmail] = useState(false);
+
+  const handleCopyEmail = async () => {
+    try {
+      await navigator.clipboard.writeText(SUPPORT_EMAIL);
+      setCopiedEmail(true);
+      window.setTimeout(() => setCopiedEmail(false), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
 
   const activeDecks = [
     guild.tarotExpansion ? 'Tarot' : null,
@@ -633,6 +649,52 @@ export const BotInfoTab: React.FC<Props> = ({ overview }) => {
               <strong className="text-[var(--pf-text)]">Settings &rarr; Danger Zone</strong>.
             </p>
           </div>
+        </div>
+      </div>
+
+      {/* Support & Contact */}
+      <div className="pf-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Mail className="w-4 h-4 text-primary-500" />
+            <h3 className="pf-display text-sm font-bold">Support &amp; Contact</h3>
+          </div>
+          <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
+            Questions, bug reports, feature ideas, or data requests? Email{' '}
+            <a
+              href={`mailto:${SUPPORT_EMAIL}`}
+              className="font-semibold text-primary-600 dark:text-primary-400 hover:underline"
+            >
+              {SUPPORT_EMAIL}
+            </a>{' '}
+            or send a message directly to the bot admin.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleCopyEmail()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 text-xs font-semibold px-3 py-2 transition cursor-pointer"
+          >
+            {copiedEmail ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-500" /> Copied Email
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" /> Copy Email
+              </>
+            )}
+          </button>
+          {onOpenContact && (
+            <button
+              type="button"
+              onClick={onOpenContact}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5" /> Contact Us
+            </button>
+          )}
         </div>
       </div>
     </div>

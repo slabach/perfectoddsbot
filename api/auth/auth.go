@@ -407,6 +407,11 @@ func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if m.IsBotAdmin(sess.UserID) {
 		payload["isBotAdmin"] = true
+		var unread int64
+		if m.DB != nil {
+			m.DB.Model(&models.ContactMessage{}).Where("status = ?", models.ContactStatusNew).Count(&unread)
+		}
+		payload["unreadContactCount"] = unread
 	}
 	writeJSON(w, http.StatusOK, payload)
 }

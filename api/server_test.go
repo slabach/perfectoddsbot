@@ -1100,6 +1100,9 @@ func TestHandleBotAdminFeeds(t *testing.T) {
 			AddRow("g1", "Boilermakers").
 			AddRow("g2", "Movie Club"))
 
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `contact_messages` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+
 	req := httptest.NewRequest(http.MethodGet, "/api/bot-admin/feeds", nil)
 	rec := httptest.NewRecorder()
 	h.HandleBotAdminFeeds(rec, req)
@@ -1158,6 +1161,7 @@ func TestHandleBotAdminOverview_WindowAndMetrics(t *testing.T) {
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `card_draw_histories` WHERE .*created_at >=").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(12))
 	mock.ExpectQuery("SELECT COALESCE\\(SUM\\(total_card_draws\\), 0\\) AS total FROM `guilds`").WillReturnRows(sqlmock.NewRows([]string{"total"}).AddRow(500))
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `error_logs` WHERE .*created_at >=").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `contact_messages` WHERE").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 
 	// Active guilds across 6 sources (union = g1, g2 => 2/4 = 50%)
 	mock.ExpectQuery("SELECT DISTINCT .*guild_id.* FROM `users`").WillReturnRows(sqlmock.NewRows([]string{"guild_id"}).AddRow("g1"))
@@ -1405,4 +1409,153 @@ func TestBroadcastOptOutEnforcement(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}
+}
+
+func TestHandleSubmitContact_ValidationHoneypotAndRateLimit(t *testing.T) {
+	t.Run("rejects invalid subject, short message, and logged-out missing email", func(t *testing.T) {
+		h := handlers.New(nil, nil, nil, "https://bot.perfectfall.com")
+
+		cases := []struct {
+			name string
+			body string
+		}{
+			{"short subject", `{"subject":"a","message":"This is a valid message body.","contactEmail":"a@b.com"}`},
+			{"short message", `{"subject":"Help","message":"short","contactEmail":"a@b.com"}`},
+			{"missing email when logged out", `{"subject":"Help please","message":"This is a valid message body."}`},
+			{"invalid email", `{"subject":"Help please","message":"This is a valid message body.","contactEmail":"notanemail"}`},
+		}
+		for _, tc := range cases {
+			req := httptest.NewRequest(http.MethodPost, "/api/contact", bytes.NewBufferString(tc.body))
+			req.RemoteAddr = "198.51.100.10:1234"
+			rec := httptest.NewRecorder()
+			h.HandleSubmitContact(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s: expected 400, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("silently accepts honeypot submission with zero DB writes", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+		req := httptest.NewRequest(http.MethodPost, "/api/contact", bytes.NewBufferString(`{"subject":"Spam","message":"Buy cheap stuff now!!","contactEmail":"bot@spam.example","website":"http://spam.example"}`))
+		req.RemoteAddr = "198.51.100.11:1234"
+		rec := httptest.NewRecorder()
+		h.HandleSubmitContact(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201 for honeypot, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("expected zero DB calls on honeypot: %v", err)
+		}
+	})
+
+	t.Run("saves valid public submission and rate-limits after 5 requests per IP", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+		for i := 0; i < 5; i++ {
+			mock.ExpectExec("INSERT INTO `contact_messages`").WillReturnResult(sqlmock.NewResult(int64(i+1), 1))
+			req := httptest.NewRequest(http.MethodPost, "/api/contact", bytes.NewBufferString(`{"category":"bug","subject":"Bet button issue","message":"Clicking place bet does not respond on mobile.","contactEmail":"user@example.com"}`))
+			req.RemoteAddr = "203.0.113.55:4321"
+			rec := httptest.NewRecorder()
+			h.HandleSubmitContact(rec, req)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("request %d: expected 201, got %d body=%s", i+1, rec.Code, rec.Body.String())
+			}
+		}
+
+		// 6th request from the same IP must be rate-limited with 429
+		req6 := httptest.NewRequest(http.MethodPost, "/api/contact", bytes.NewBufferString(`{"category":"bug","subject":"Another message","message":"Rate limit should block this sixth request.","contactEmail":"user@example.com"}`))
+		req6.RemoteAddr = "203.0.113.55:4321"
+		rec6 := httptest.NewRecorder()
+		h.HandleSubmitContact(rec6, req6)
+		if rec6.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 on 6th request, got %d body=%s", rec6.Code, rec6.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestBotAdminContactInbox_AuthUpdateReplyAndDelete(t *testing.T) {
+	t.Run("inbox endpoints reject unauthenticated and non-owner requests", func(t *testing.T) {
+		mgr := &auth.Manager{
+			SessionSecret: []byte("test-secret-key"),
+			BotAdminIDs:   []string{"owner-1"},
+			BaseURL:       "https://bot.perfectfall.com",
+		}
+		srv := &Server{Auth: mgr, Handlers: handlers.New(nil, nil, mgr, mgr.BaseURL)}
+		handler := srv.Handler()
+
+		recUnauth := httptest.NewRecorder()
+		handler.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodGet, "/api/bot-admin/contact", nil))
+		if recUnauth.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 unauthenticated, got %d", recUnauth.Code)
+		}
+
+		otherTok, _ := mgr.SignSession(&auth.SessionData{UserID: "other-2", ExpiresAt: time.Now().Add(time.Hour).Unix()})
+		reqOther := httptest.NewRequest(http.MethodGet, "/api/bot-admin/contact", nil)
+		reqOther.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: otherTok})
+		recOther := httptest.NewRecorder()
+		handler.ServeHTTP(recOther, reqOther)
+		if recOther.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 non-owner, got %d", recOther.Code)
+		}
+	})
+
+	t.Run("updates status & notes, validates reply-dm without DiscordUserID, and soft-deletes", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+
+		// PATCH status + notes
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(7, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subject", "message", "contact_email"}).
+				AddRow(7, "new", "Need help", "Question body here", "a@b.com"))
+		mock.ExpectExec("UPDATE `contact_messages` SET").WillReturnResult(sqlmock.NewResult(0, 1))
+
+		reqPatch := httptest.NewRequest(http.MethodPatch, "/api/bot-admin/contact/7", bytes.NewBufferString(`{"status":"resolved","adminNotes":"Handled via email"}`))
+		reqPatch.SetPathValue("id", "7")
+		recPatch := httptest.NewRecorder()
+		h.HandleBotAdminUpdateContact(recPatch, reqPatch)
+		if recPatch.Code != http.StatusOK {
+			t.Fatalf("expected 200 PATCH, got %d body=%s", recPatch.Code, recPatch.Body.String())
+		}
+
+		// POST reply-dm rejects ticket with no DiscordUserID
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(7, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subject", "discord_user_id"}).
+				AddRow(7, "new", "Need help", ""))
+		reqReply := httptest.NewRequest(http.MethodPost, "/api/bot-admin/contact/7/reply-dm", bytes.NewBufferString(`{"reply":"Thanks!"}`))
+		reqReply.SetPathValue("id", "7")
+		recReply := httptest.NewRecorder()
+		h.HandleBotAdminReplyContactDM(recReply, reqReply)
+		if recReply.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 when ticket has no DiscordUserID, got %d body=%s", recReply.Code, recReply.Body.String())
+		}
+
+		// DELETE soft-deletes ticket
+		mock.ExpectExec("UPDATE `contact_messages` SET `deleted_at`=\\? WHERE `contact_messages`\\.`id` = \\?").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		reqDel := httptest.NewRequest(http.MethodDelete, "/api/bot-admin/contact/7", nil)
+		reqDel.SetPathValue("id", "7")
+		recDel := httptest.NewRecorder()
+		h.HandleBotAdminDeleteContact(recDel, reqDel)
+		if recDel.Code != http.StatusOK {
+			t.Fatalf("expected 200 DELETE, got %d body=%s", recDel.Code, recDel.Body.String())
+		}
+
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
 }

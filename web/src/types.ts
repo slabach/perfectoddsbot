@@ -9,6 +9,7 @@ export interface AuthState {
   authenticated: boolean;
   oauthConfigured: boolean;
   isBotAdmin?: boolean;
+  unreadContactCount?: number;
   user?: UserProfile;
 }
 
@@ -472,6 +473,7 @@ export interface BotAdminOverview {
   recentBets: BotAdminRecentBet[];
   recentCardDraws: BotAdminRecentCardDraw[];
   recentErrors: BotAdminErrorLog[];
+  unreadContactCount?: number;
   generatedAt: string;
 }
 
@@ -479,6 +481,7 @@ export interface BotAdminFeedsResponse {
   recentBets: BotAdminRecentBet[];
   recentCardDraws: BotAdminRecentCardDraw[];
   recentErrors: BotAdminErrorLog[];
+  unreadContactCount?: number;
   fetchedAt: string;
 }
 
@@ -579,4 +582,35 @@ export interface BroadcastHistoryItem {
   failedCount: number;
   skippedCount: number;
   createdAt: string;
+}
+
+export type ContactCategory = 'support' | 'bug' | 'feature' | 'billing' | 'privacy' | 'other';
+export type ContactStatus = 'new' | 'read' | 'resolved';
+
+export interface ContactMessageItem {
+  id: number;
+  category: ContactCategory;
+  subject: string;
+  message: string;
+  contactName: string;
+  contactEmail: string;
+  discordUserId: string;
+  discordUsername: string;
+  guildId: string;
+  guildName: string;
+  status: ContactStatus;
+  adminNotes: string;
+  lastReplyText: string;
+  lastRepliedAt?: string | null;
+  createdAt: string;
+}
+
+export interface BotAdminContactResponse {
+  messages: ContactMessageItem[];
+  counts: {
+    total: number;
+    unread: number;
+    open: number;
+    resolved: number;
+  };
 }

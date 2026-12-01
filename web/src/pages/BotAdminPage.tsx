@@ -12,7 +12,9 @@ import {
   Eye,
   Hash,
   Loader2,
+  Mail,
   Megaphone,
+  MessageSquare,
   Pause,
   Play,
   RefreshCw,
@@ -21,6 +23,8 @@ import {
   Server,
   Shield,
   Sparkles,
+  StickyNote,
+  Trash2,
   User,
   Users,
   X,
@@ -29,6 +33,7 @@ import {
 import { apiFetch } from '../api';
 import {
   AdminActivityWindow,
+  BotAdminContactResponse,
   BotAdminEntitlementUpdate,
   BotAdminErrorLog,
   BotAdminFeedsResponse,
@@ -41,14 +46,18 @@ import {
   BroadcastJobStatus,
   BroadcastTarget,
   BroadcastTargetsResponse,
+  ContactMessageItem,
+  ContactStatus,
 } from '../types';
 
 interface Props {
   onBack: () => void;
+  onUnreadCountChange?: (count: number) => void;
 }
 
-type AdminSection = 'feeds' | 'servers' | 'broadcast' | 'errors';
+type AdminSection = 'feeds' | 'servers' | 'broadcast' | 'inbox' | 'errors';
 type ServerFilter = 'all' | 'mine' | 'active' | 'premium' | 'non-premium';
+type InboxFilter = 'all' | 'unread' | 'open' | 'resolved';
 
 const FEED_POLL_SECONDS = 60;
 
@@ -201,7 +210,7 @@ const DiscordMessagePreview: React.FC<{
   );
 };
 
-export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
+export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) => {
   const [windowRange, setWindowRange] = useState<AdminActivityWindow>('7d');
   const [section, setSection] = useState<AdminSection>('feeds');
 
@@ -252,6 +261,28 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
   const [broadcastHistory, setBroadcastHistory] = useState<BroadcastHistoryItem[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
+  // Contact Inbox state
+  const [unreadContactCount, setUnreadContactCount] = useState(0);
+  const [inboxData, setInboxData] = useState<BotAdminContactResponse | null>(null);
+
+  const syncUnreadCount = useCallback(
+    (count: number) => {
+      setUnreadContactCount(count);
+      onUnreadCountChange?.(count);
+    },
+    [onUnreadCountChange]
+  );
+  const [loadingInbox, setLoadingInbox] = useState(false);
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all');
+  const [inboxQuery, setInboxQuery] = useState('');
+  const [inboxBusyId, setInboxBusyId] = useState<number | null>(null);
+  const [replyOpenId, setReplyOpenId] = useState<number | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replyMarkResolved, setReplyMarkResolved] = useState(true);
+  const [replyFeedback, setReplyFeedback] = useState<Record<number, { ok: boolean; text: string }>>({});
+  const [notesOpenId, setNotesOpenId] = useState<number | null>(null);
+  const [notesDraft, setNotesDraft] = useState('');
+
   const overviewReqId = useRef(0);
 
   const loadOverview = useCallback(async (win: AdminActivityWindow, forceRefresh = false) => {
@@ -266,6 +297,9 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
       setRecentBets(res.recentBets || []);
       setRecentCardDraws(res.recentCardDraws || []);
       setRecentErrors(res.recentErrors || []);
+      if (typeof res.unreadContactCount === 'number') {
+        syncUnreadCount(res.unreadContactCount);
+      }
       setFeedsUpdatedAt(res.generatedAt);
       setSecondsUntilPoll(FEED_POLL_SECONDS);
     } catch (e) {
@@ -285,6 +319,9 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
       setRecentBets(res.recentBets || []);
       setRecentCardDraws(res.recentCardDraws || []);
       setRecentErrors(res.recentErrors || []);
+      if (typeof res.unreadContactCount === 'number') {
+        syncUnreadCount(res.unreadContactCount);
+      }
       setFeedsUpdatedAt(res.fetchedAt);
       setSecondsUntilPoll(FEED_POLL_SECONDS);
     } catch {
@@ -293,6 +330,20 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
       setRefreshingFeeds(false);
     }
   }, []);
+
+  const loadInbox = useCallback(async (filter: InboxFilter = inboxFilter) => {
+    setLoadingInbox(true);
+    try {
+      const qs = filter === 'all' ? '' : `?status=${encodeURIComponent(filter)}`;
+      const res = await apiFetch<BotAdminContactResponse>(`/api/bot-admin/contact${qs}`);
+      setInboxData(res);
+      syncUnreadCount(res.counts.unread);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed loading contact inbox');
+    } finally {
+      setLoadingInbox(false);
+    }
+  }, [inboxFilter]);
 
   const loadServers = useCallback(async (win: AdminActivityWindow, forceRefresh = false) => {
     setLoadingServers(true);
@@ -359,8 +410,10 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
       if (broadcastHistory.length === 0 && !loadingHistory) {
         void loadBroadcastHistory();
       }
+    } else if (section === 'inbox' && !inboxData && !loadingInbox) {
+      void loadInbox(inboxFilter);
     }
-  }, [section, windowRange, serversData, loadingServers, targetsResp, loadingTargets, broadcastHistory.length, loadingHistory, loadServers, loadBroadcastTargets, loadBroadcastHistory]);
+  }, [section, windowRange, serversData, loadingServers, targetsResp, loadingTargets, broadcastHistory.length, loadingHistory, inboxData, loadingInbox, inboxFilter, loadServers, loadBroadcastTargets, loadBroadcastHistory, loadInbox]);
 
   // Track browser tab visibility so polling pauses automatically in background tabs
   useEffect(() => {
@@ -610,7 +663,85 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
       void loadBroadcastTargets(true);
       void loadBroadcastHistory();
     }
+    if (section === 'inbox' || inboxData) {
+      void loadInbox(inboxFilter);
+    }
   };
+
+  const handleUpdateContact = async (id: number, patch: { status?: ContactStatus; adminNotes?: string }) => {
+    setInboxBusyId(id);
+    try {
+      await apiFetch<{ message: ContactMessageItem }>(`/api/bot-admin/contact/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      await loadInbox(inboxFilter);
+      if (patch.adminNotes !== undefined) {
+        setNotesOpenId(null);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed updating message');
+    } finally {
+      setInboxBusyId(null);
+    }
+  };
+
+  const handleReplyContactDM = async (id: number) => {
+    const trimmed = replyText.trim();
+    if (!trimmed) return;
+    setInboxBusyId(id);
+    setReplyFeedback((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    try {
+      await apiFetch<{ ok: boolean; message: ContactMessageItem }>(`/api/bot-admin/contact/${id}/reply-dm`, {
+        method: 'POST',
+        body: JSON.stringify({ reply: trimmed, markResolved: replyMarkResolved }),
+      });
+      setReplyFeedback((prev) => ({ ...prev, [id]: { ok: true, text: 'Discord DM reply sent!' } }));
+      setReplyText('');
+      setReplyOpenId(null);
+      await loadInbox(inboxFilter);
+    } catch (e) {
+      setReplyFeedback((prev) => ({
+        ...prev,
+        [id]: { ok: false, text: e instanceof Error ? e.message : 'Failed sending Discord DM reply' },
+      }));
+    } finally {
+      setInboxBusyId(null);
+    }
+  };
+
+  const handleDeleteContact = async (id: number) => {
+    if (!window.confirm(`Delete contact ticket #${id}?`)) return;
+    setInboxBusyId(id);
+    try {
+      await apiFetch(`/api/bot-admin/contact/${id}`, { method: 'DELETE' });
+      await loadInbox(inboxFilter);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed deleting message');
+    } finally {
+      setInboxBusyId(null);
+    }
+  };
+
+  const filteredInboxMessages = useMemo(() => {
+    const list = inboxData?.messages || [];
+    const q = inboxQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (m) =>
+        m.subject.toLowerCase().includes(q) ||
+        m.message.toLowerCase().includes(q) ||
+        m.contactName.toLowerCase().includes(q) ||
+        m.contactEmail.toLowerCase().includes(q) ||
+        m.discordUsername.toLowerCase().includes(q) ||
+        m.guildName.toLowerCase().includes(q) ||
+        String(m.id).includes(q)
+    );
+  }, [inboxData, inboxQuery]);
 
   const completedCount = activeJob ? activeJob.sent + activeJob.failed + activeJob.skipped : 0;
   const jobProgressPct = activeJob && activeJob.total > 0 ? Math.min(100, Math.round((completedCount * 100) / activeJob.total)) : 0;
@@ -784,6 +915,12 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
               icon: <Server className="w-3.5 h-3.5" />,
             },
             { key: 'broadcast', label: 'Broadcast', icon: <Megaphone className="w-3.5 h-3.5" /> },
+            {
+              key: 'inbox',
+              label: 'Inbox',
+              icon: <Mail className="w-3.5 h-3.5" />,
+              badge: unreadContactCount,
+            },
             {
               key: 'errors',
               label: 'Recent Errors',
@@ -1812,7 +1949,375 @@ export const BotAdminPage: React.FC<Props> = ({ onBack }) => {
         </div>
       )}
 
-      {/* ==================== TAB 4: RECENT ERRORS ==================== */}
+      {/* ==================== TAB 4: CONTACT INBOX ==================== */}
+      {section === 'inbox' && (
+        <div className="pf-card p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Mail className="w-4 h-4 text-primary-500" />
+              <div>
+                <h2 className="pf-display text-sm font-bold">Contact Inbox</h2>
+                <p className="text-xs text-[var(--pf-muted)]">
+                  Submissions from the Contact Us form • Direct email: <code>admin@perfectfall.com</code>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-[var(--pf-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={inboxQuery}
+                  onChange={(e) => setInboxQuery(e.target.value)}
+                  placeholder="Search subject, sender, email..."
+                  className="pf-input w-full pl-8 pr-3 py-1.5 text-xs"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadInbox(inboxFilter)}
+                disabled={loadingInbox}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--pf-border)] px-2.5 py-1.5 text-xs font-semibold hover:border-primary-500 transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingInbox ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {/* Filter Pills */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: 'all', label: `All (${inboxData?.counts.total ?? 0})` },
+                  { key: 'unread', label: `Unread (${inboxData?.counts.unread ?? 0})` },
+                  { key: 'open', label: `Open (${inboxData?.counts.open ?? 0})` },
+                  { key: 'resolved', label: `Resolved (${inboxData?.counts.resolved ?? 0})` },
+                ] as Array<{ key: InboxFilter; label: string }>
+              ).map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => {
+                    setInboxFilter(f.key);
+                    void loadInbox(f.key);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                    inboxFilter === f.key
+                      ? 'bg-primary-500 text-white'
+                      : 'border border-[var(--pf-border)] bg-[var(--pf-card-alt)] text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {loadingInbox && !inboxData ? (
+            <div className="py-10 text-center text-xs text-[var(--pf-muted)] flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-primary-500" /> Loading inbox...
+            </div>
+          ) : filteredInboxMessages.length === 0 ? (
+            <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-8 text-center text-xs text-[var(--pf-muted)]">
+              No contact messages match this filter.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredInboxMessages.map((msg) => {
+                const busy = inboxBusyId === msg.id;
+                const fb = replyFeedback[msg.id];
+                const mailtoHref = msg.contactEmail
+                  ? `mailto:${encodeURIComponent(msg.contactEmail)}?subject=${encodeURIComponent(`Re: ${msg.subject} (Ticket #${msg.id})`)}`
+                  : '';
+                return (
+                  <div
+                    key={msg.id}
+                    className={`rounded-lg border p-4 space-y-3 transition ${
+                      msg.status === 'new'
+                        ? 'border-primary-500/50 bg-primary-500/[0.03]'
+                        : 'border-[var(--pf-border)] bg-[var(--pf-card-alt)]/40'
+                    }`}
+                  >
+                    {/* Top Metadata */}
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="font-mono font-bold text-[var(--pf-muted)]">#{msg.id}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              msg.status === 'new'
+                                ? 'bg-primary-500 text-white'
+                                : msg.status === 'resolved'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                : 'bg-[var(--pf-card)] border border-[var(--pf-border)] text-[var(--pf-muted)]'
+                            }`}
+                          >
+                            {msg.status === 'new' ? 'Unread' : msg.status}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--pf-card)] border border-[var(--pf-border)] text-[10px] font-semibold uppercase text-[var(--pf-muted)]">
+                            {msg.category}
+                          </span>
+                          {msg.guildName && (
+                            <span className="px-2 py-0.5 rounded bg-[var(--pf-card)] border border-[var(--pf-border)] font-semibold">
+                              {msg.guildName}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-sm font-bold leading-snug break-words">{msg.subject}</h3>
+                      </div>
+                      <span
+                        className="text-[11px] text-[var(--pf-muted)] shrink-0"
+                        title={new Date(msg.createdAt).toLocaleString()}
+                      >
+                        {formatRelativeTime(msg.createdAt)}
+                      </span>
+                    </div>
+
+                    {/* Sender Info */}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--pf-muted)]">
+                      {msg.discordUsername && (
+                        <span>
+                          Discord:{' '}
+                          <strong className="text-[var(--pf-text)] font-semibold">{msg.discordUsername}</strong>{' '}
+                          <span className="font-mono text-[10px]">({msg.discordUserId})</span>
+                        </span>
+                      )}
+                      {msg.contactName && (
+                        <span>
+                          Name: <strong className="text-[var(--pf-text)] font-semibold">{msg.contactName}</strong>
+                        </span>
+                      )}
+                      {msg.contactEmail && (
+                        <span>
+                          Email:{' '}
+                          <a
+                            href={mailtoHref}
+                            className="text-primary-600 dark:text-primary-400 font-semibold hover:underline"
+                          >
+                            {msg.contactEmail}
+                          </a>
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Message Body */}
+                    <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] p-3 text-xs leading-relaxed whitespace-pre-wrap break-words">
+                      {msg.message}
+                    </div>
+
+                    {/* Logged DM Reply */}
+                    {msg.lastReplyText && (
+                      <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          <span className="inline-flex items-center gap-1">
+                            <MessageSquare className="w-3 h-3" /> Last Discord DM Reply Sent
+                          </span>
+                          {msg.lastRepliedAt && <span>{formatRelativeTime(msg.lastRepliedAt)}</span>}
+                        </div>
+                        <div className="whitespace-pre-wrap break-words text-[var(--pf-text)]">{msg.lastReplyText}</div>
+                      </div>
+                    )}
+
+                    {/* Saved Admin Notes */}
+                    {msg.adminNotes && notesOpenId !== msg.id && (
+                      <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-3 py-2 text-xs text-[var(--pf-muted)]">
+                        <strong className="text-[var(--pf-text)]">Note:</strong> {msg.adminNotes}
+                      </div>
+                    )}
+
+                    {fb && (
+                      <div
+                        className={`rounded px-3 py-1.5 text-xs ${
+                          fb.ok
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-red-500/15 text-red-600 dark:text-red-300'
+                        }`}
+                      >
+                        {fb.text}
+                      </div>
+                    )}
+
+                    {/* Action Bar */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--pf-border)]">
+                      {msg.discordUserId && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            if (replyOpenId === msg.id) {
+                              setReplyOpenId(null);
+                            } else {
+                              setReplyOpenId(msg.id);
+                              setReplyText('');
+                              setReplyMarkResolved(true);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded bg-primary-500/15 hover:bg-primary-500 text-primary-600 dark:text-primary-400 hover:text-white px-2.5 py-1 text-xs font-semibold transition cursor-pointer"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" /> Reply via Discord DM
+                        </button>
+                      )}
+
+                      {mailtoHref && (
+                        <a
+                          href={mailtoHref}
+                          className="inline-flex items-center gap-1.5 rounded border border-[var(--pf-border)] bg-[var(--pf-card)] hover:border-primary-500 px-2.5 py-1 text-xs font-semibold transition"
+                        >
+                          <Mail className="w-3.5 h-3.5" /> Reply via Email
+                        </a>
+                      )}
+
+                      {msg.status === 'new' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleUpdateContact(msg.id, { status: 'read' })}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--pf-border)] px-2.5 py-1 text-xs font-semibold hover:border-primary-500 transition cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Mark Read
+                        </button>
+                      )}
+
+                      {msg.status !== 'resolved' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleUpdateContact(msg.id, { status: 'resolved' })}
+                          className="inline-flex items-center gap-1 rounded border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Resolve
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleUpdateContact(msg.id, { status: 'read' })}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--pf-border)] px-2.5 py-1 text-xs font-semibold hover:border-primary-500 transition cursor-pointer disabled:opacity-50"
+                        >
+                          Reopen
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          if (notesOpenId === msg.id) {
+                            setNotesOpenId(null);
+                          } else {
+                            setNotesOpenId(msg.id);
+                            setNotesDraft(msg.adminNotes || '');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-[var(--pf-border)] px-2.5 py-1 text-xs font-semibold hover:border-primary-500 transition cursor-pointer"
+                      >
+                        <StickyNote className="w-3.5 h-3.5" /> {msg.adminNotes ? 'Edit Note' : 'Add Note'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleDeleteContact(msg.id)}
+                        className="ml-auto inline-flex items-center gap-1 rounded border border-red-400/40 text-red-600 dark:text-red-400 hover:bg-red-500/15 px-2.5 py-1 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
+                      </button>
+                    </div>
+
+                    {/* Inline Discord DM Reply Composer */}
+                    {replyOpenId === msg.id && (
+                      <div className="rounded-md border border-primary-500/40 bg-[var(--pf-card)] p-3 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold">
+                            Send Discord DM reply to {msg.discordUsername}
+                          </span>
+                          <span className="font-mono text-[11px] text-[var(--pf-muted)]">
+                            {replyText.length} / 2000
+                          </span>
+                        </div>
+                        <textarea
+                          rows={3}
+                          maxLength={2000}
+                          value={replyText}
+                          onChange={(e) => setReplyText(e.target.value)}
+                          placeholder="Write your reply — PerfectOddsBot will DM this directly to the user..."
+                          className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 text-xs text-[var(--pf-muted)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={replyMarkResolved}
+                              onChange={(e) => setReplyMarkResolved(e.target.checked)}
+                              className="rounded border-[var(--pf-border)] accent-primary-500"
+                            />
+                            Mark ticket resolved after sending
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setReplyOpenId(null)}
+                              className="rounded border border-[var(--pf-border)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--pf-card-alt)] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!replyText.trim() || busy}
+                              onClick={() => void handleReplyContactDM(msg.id)}
+                              className="inline-flex items-center gap-1.5 rounded bg-primary-500 hover:bg-primary-600 text-white px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer disabled:opacity-40"
+                            >
+                              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                              Send DM Reply
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Private Admin Notes Editor */}
+                    {notesOpenId === msg.id && (
+                      <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] p-3 space-y-2">
+                        <label className="block text-xs font-semibold">Private Admin Notes</label>
+                        <textarea
+                          rows={2}
+                          maxLength={2000}
+                          value={notesDraft}
+                          onChange={(e) => setNotesDraft(e.target.value)}
+                          placeholder="Internal notes (only visible to you)..."
+                          className="pf-input w-full px-3 py-2 text-xs resize-y"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setNotesOpenId(null)}
+                            className="rounded border border-[var(--pf-border)] px-3 py-1 text-xs font-semibold hover:bg-[var(--pf-card-alt)] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUpdateContact(msg.id, { adminNotes: notesDraft })}
+                            className="rounded bg-primary-500 hover:bg-primary-600 text-white px-3 py-1 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Save Note
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 5: RECENT ERRORS ==================== */}
       {section === 'errors' && (
         <div className="pf-card p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between">

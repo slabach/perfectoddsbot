@@ -16,6 +16,7 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Mail,
   Moon,
   Plus,
   RefreshCw,
@@ -32,6 +33,7 @@ import { useTheme } from './theme';
 import { AuthState, GuildOverview, MutualGuild } from './types';
 import { PublicShareView } from './pages/PublicShareView';
 import { BotAdminPage } from './pages/BotAdminPage';
+import { ContactModal, SUPPORT_EMAIL } from './components/ContactModal';
 import { OverviewTab } from './components/tabs/OverviewTab';
 import { WatchlistTab } from './components/tabs/WatchlistTab';
 import { InsightsTab } from './components/tabs/InsightsTab';
@@ -95,10 +97,36 @@ const ConsoleApp: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [viewAsMember, setViewAsMember] = useState(false);
   const [showBotAdmin, setShowBotAdmin] = useState(() => window.location.pathname === '/admin');
+  const [unreadContactCount, setUnreadContactCount] = useState(0);
+  const [contactModalOpen, setContactModalOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isBotAdmin = Boolean(auth?.authenticated && auth.isBotAdmin);
+
+  useEffect(() => {
+    if (isBotAdmin && typeof auth?.unreadContactCount === 'number') {
+      setUnreadContactCount(auth.unreadContactCount);
+    } else if (!isBotAdmin) {
+      setUnreadContactCount(0);
+    }
+  }, [isBotAdmin, auth?.unreadContactCount]);
+
+  // Periodically refresh unread inbox count for the bot admin while browsing outside /admin.
+  useEffect(() => {
+    if (!isBotAdmin || showBotAdmin) return;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      apiFetch<AuthState>('/api/me')
+        .then((res) => {
+          if (typeof res.unreadContactCount === 'number') {
+            setUnreadContactCount(res.unreadContactCount);
+          }
+        })
+        .catch(() => {});
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [isBotAdmin, showBotAdmin]);
 
   const openBotAdmin = useCallback(() => {
     setSelectedGuildId(null);
@@ -342,15 +370,30 @@ const ConsoleApp: React.FC = () => {
             <button
               type="button"
               onClick={() => (showBotAdmin ? closeBotAdmin() : openBotAdmin())}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-md border px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              className={`relative min-h-[36px] inline-flex items-center gap-1.5 rounded-md border px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                 showBotAdmin
                   ? 'bg-primary-500 border-primary-500 text-white'
                   : 'border-primary-500/50 bg-primary-500/10 text-primary-600 dark:text-primary-400 hover:bg-primary-500 hover:text-white'
               }`}
-              title="Open owner-only Bot Admin Dashboard"
+              title={
+                unreadContactCount > 0
+                  ? `Open Bot Admin Dashboard (${unreadContactCount} unread inbox ${unreadContactCount === 1 ? 'message' : 'messages'})`
+                  : 'Open owner-only Bot Admin Dashboard'
+              }
             >
               <Shield className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Bot Admin</span>
+              {unreadContactCount > 0 && (
+                <span
+                  className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold leading-none ${
+                    showBotAdmin
+                      ? 'bg-white text-primary-600'
+                      : 'bg-secondary-500 text-white'
+                  }`}
+                >
+                  {unreadContactCount > 99 ? '99+' : unreadContactCount}
+                </span>
+              )}
             </button>
           )}
           <button
@@ -510,13 +553,20 @@ const ConsoleApp: React.FC = () => {
                         type="button"
                         role="menuitem"
                         onClick={openBotAdmin}
-                        className={`w-full px-3.5 py-2 text-left text-xs flex items-center gap-2 transition cursor-pointer ${
+                        className={`w-full px-3.5 py-2 text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
                           showBotAdmin
                             ? 'bg-primary-500/15 text-primary-500 dark:text-primary-400 font-semibold'
                             : 'text-primary-600 dark:text-primary-400 hover:bg-[var(--pf-card-alt)] font-medium'
                         }`}
                       >
-                        <Shield className="w-3.5 h-3.5" /> Bot Admin Dashboard
+                        <span className="inline-flex items-center gap-2">
+                          <Shield className="w-3.5 h-3.5" /> Bot Admin Dashboard
+                        </span>
+                        {unreadContactCount > 0 && (
+                          <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-secondary-500 text-white text-[10px] font-bold leading-none">
+                            {unreadContactCount > 99 ? '99+' : unreadContactCount}
+                          </span>
+                        )}
                       </button>
                     )}
                     {(selectedGuildId || showBotAdmin) && (
@@ -533,6 +583,17 @@ const ConsoleApp: React.FC = () => {
                         <Server className="w-3.5 h-3.5" /> All Servers
                       </button>
                     )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setContactModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs text-[var(--pf-muted)] hover:text-[var(--pf-text)] hover:bg-[var(--pf-card-alt)] flex items-center gap-2 transition cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5" /> Contact Us
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
@@ -740,7 +801,7 @@ const ConsoleApp: React.FC = () => {
             </div>
           </main>
         ) : isBotAdmin && showBotAdmin ? (
-          <BotAdminPage onBack={closeBotAdmin} />
+          <BotAdminPage onBack={closeBotAdmin} onUnreadCountChange={setUnreadContactCount} />
         ) : !selectedGuildId ? (
           <main className="flex-1 p-5 sm:p-8 space-y-5">
             {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
@@ -971,7 +1032,9 @@ const ConsoleApp: React.FC = () => {
                       onSettingsSaved={() => loadOverview(selectedGuildId)}
                     />
                   )}
-                  {tab === 'bot-info' && <BotInfoTab overview={effectiveOverview} />}
+                  {tab === 'bot-info' && (
+                    <BotInfoTab overview={effectiveOverview} onOpenContact={() => setContactModalOpen(true)} />
+                  )}
                 </div>
               ) : null}
             </main>
@@ -981,15 +1044,39 @@ const ConsoleApp: React.FC = () => {
 
       {/* Signature PerfectFall Crimson Footer */}
       <footer className="bg-secondary-500 text-white mt-auto">
-        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="pf-display font-bold tracking-widest text-primary-300">
             PERFECTFALL • PERFECTODDSBOT
           </div>
-          <div className="text-white/80">
-            &copy; {new Date().getFullYear()} PerfectFall — Watchlists, Movie Club, Card games & Discord Betting for your server. All rights reserved.
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-white/85">
+            <button
+              type="button"
+              onClick={() => setContactModalOpen(true)}
+              className="inline-flex items-center gap-1.5 font-semibold text-white hover:text-primary-200 underline underline-offset-2 transition cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5" /> Contact Us
+            </button>
+            <a
+              href={`mailto:${SUPPORT_EMAIL}`}
+              className="text-white/85 hover:text-white underline underline-offset-2 transition"
+            >
+              {SUPPORT_EMAIL}
+            </a>
+            <span className="text-white/75">
+              &copy; {new Date().getFullYear()} PerfectFall. All rights reserved.
+            </span>
           </div>
         </div>
       </footer>
+
+      <ContactModal
+        open={contactModalOpen}
+        onClose={() => setContactModalOpen(false)}
+        user={auth?.authenticated ? auth.user : undefined}
+        guilds={guilds}
+        defaultGuildId={selectedGuildId}
+        defaultGuildName={overview?.guild.name}
+      />
     </div>
   );
 };

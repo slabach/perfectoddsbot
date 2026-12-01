@@ -63,15 +63,19 @@ type botAdminState struct {
 	cachedLiveGuilds []botLiveGuild
 	guildCacheExpiry time.Time
 
-	jobMu        sync.RWMutex
-	activeJobID  string
-	jobs         map[string]*broadcastJobSnapshot
-	jobOrder     []string
+	jobMu       sync.RWMutex
+	activeJobID string
+	jobs        map[string]*broadcastJobSnapshot
+	jobOrder    []string
+
+	contactMu   sync.Mutex
+	contactHits map[string][]time.Time
 }
 
 func newBotAdminState() *botAdminState {
 	return &botAdminState{
-		jobs: make(map[string]*broadcastJobSnapshot),
+		jobs:        make(map[string]*broadcastJobSnapshot),
+		contactHits: make(map[string][]time.Time),
 	}
 }
 
@@ -494,6 +498,7 @@ func (h *Handler) HandleBotAdminOverview(w http.ResponseWriter, r *http.Request)
 	var cardsDrawnInWindow int64
 	var cardsDrawnAllTime int64
 	var errorsInWindow int64
+	var unreadContactCount int64
 
 	if h.DB != nil {
 		h.DB.Model(&models.Guild{}).Count(&dbGuildCount)
@@ -512,6 +517,7 @@ func (h *Handler) HandleBotAdminOverview(w http.ResponseWriter, r *http.Request)
 		cardsDrawnAllTime = sumRow.Total
 
 		h.DB.Model(&models.ErrorLog{}).Where("created_at >= ?", cutoff).Count(&errorsInWindow)
+		h.DB.Model(&models.ContactMessage{}).Where("status = ?", models.ContactStatusNew).Count(&unreadContactCount)
 	}
 
 	activeGuildIDs := h.computeActiveGuildIDs(cutoff)
@@ -571,10 +577,11 @@ func (h *Handler) HandleBotAdminOverview(w http.ResponseWriter, r *http.Request)
 		"errors": map[string]interface{}{
 			"inWindow": errorsInWindow,
 		},
-		"recentBets":      recentBets,
-		"recentCardDraws": recentDraws,
-		"recentErrors":    recentErrors,
-		"generatedAt":     now,
+		"recentBets":         recentBets,
+		"recentCardDraws":    recentDraws,
+		"recentErrors":       recentErrors,
+		"unreadContactCount": unreadContactCount,
+		"generatedAt":        now,
 	})
 }
 
@@ -586,11 +593,17 @@ func (h *Handler) HandleBotAdminFeeds(w http.ResponseWriter, r *http.Request) {
 	}
 	recentBets, recentDraws, recentErrors := h.loadRecentAdminFeeds(liveMap)
 
+	var unreadContactCount int64
+	if h.DB != nil {
+		h.DB.Model(&models.ContactMessage{}).Where("status = ?", models.ContactStatusNew).Count(&unreadContactCount)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"recentBets":      recentBets,
-		"recentCardDraws": recentDraws,
-		"recentErrors":    recentErrors,
-		"fetchedAt":       time.Now().UTC(),
+		"recentBets":         recentBets,
+		"recentCardDraws":    recentDraws,
+		"recentErrors":       recentErrors,
+		"unreadContactCount": unreadContactCount,
+		"fetchedAt":          time.Now().UTC(),
 	})
 }
 

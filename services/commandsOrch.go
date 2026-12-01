@@ -132,6 +132,9 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 		Description: "Use `/config` to open the web portal for server settings, watchlists, and dashboards, or browse slash commands below:",
 		Fields:      fields,
 		Color:       0x3498db,
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Support: admin@perfectfall.com • https://bot.perfectfall.com",
+		},
 	}
 
 	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
