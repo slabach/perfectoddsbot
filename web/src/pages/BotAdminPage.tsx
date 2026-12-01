@@ -50,7 +50,7 @@ interface Props {
 type AdminSection = 'feeds' | 'servers' | 'broadcast' | 'errors';
 type ServerFilter = 'all' | 'mine' | 'active' | 'premium' | 'non-premium';
 
-const FEED_POLL_SECONDS = 15;
+const FEED_POLL_SECONDS = 60;
 
 const EMBED_COLOR_PRESETS = [
   { label: 'PerfectFall Orange', hex: '#ff7346' },
