@@ -396,19 +396,13 @@ func handleRate(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 	m := optionMap(opts)
 	userID, _ := interactionUser(i)
 
-	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
+	list, item, err := resolveListAndItem(db, guild, userID, getStringOpt(m, "list"), getStringOpt(m, "item"))
 	if err != nil {
 		respondEphemeral(s, i, err.Error())
 		return
 	}
 	if list.IsPersonal {
 		respondEphemeral(s, i, "Ratings are only available for shared server watchlists.")
-		return
-	}
-
-	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
-	if err != nil {
-		respondEphemeral(s, i, err.Error())
 		return
 	}
 

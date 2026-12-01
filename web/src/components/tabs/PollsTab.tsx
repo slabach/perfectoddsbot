@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { BarChart3, Calendar, Coins, Dices, Lock, Plus, Sparkles } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { ActivityEvent, WatchlistItem, WatchlistList, WatchlistPoll } from '../../types';
+import { useConfirm } from '../ConfirmDialog';
 
 interface Props {
   guildId: string;
@@ -24,6 +25,7 @@ function formatSchedule(list: WatchlistList): string {
 }
 
 export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
+  const confirmDialog = useConfirm();
   const [polls, setPolls] = useState<WatchlistPoll[]>([]);
   const [lists, setLists] = useState<WatchlistList[]>([]);
   const [spinHistory, setSpinHistory] = useState<ActivityEvent[]>([]);
@@ -69,9 +71,14 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
   }, [guildId]);
 
   const handleSpin = async (targetList: WatchlistList) => {
-    if (!confirm(`Run wheel spin on "${targetList.Name}"? This will announce the winner in Discord.`)) {
-      return;
-    }
+    const ok = await confirmDialog({
+      eyebrow: 'Movie Club Wheel Spin',
+      title: `Spin "${targetList.Name}"?`,
+      message: `Pick a random unwatched title from "${targetList.Name}", mark it as Now Watching, and announce the winner in Discord.`,
+      confirmLabel: 'Spin Wheel',
+      tone: 'secondary',
+    });
+    if (!ok) return;
     setSpinningListId(targetList.ID);
     setError(null);
     setBanner(null);
@@ -174,15 +181,14 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
 
   return (
     <div className="space-y-6">
-      {banner && <div className="rounded-md bg-pf-win/15 border border-pf-win/40 px-4 py-2.5 text-sm text-green-400">{banner}</div>}
-      {error && <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-4 py-2.5 text-sm text-red-400">{error}</div>}
+      {banner && <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">{banner}</div>}
+      {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
 
       {/* Wheel Spins Section */}
       <section className="pf-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="pf-micro text-primary-400">Fair Random Picker</div>
-            <h3 className="pf-display text-base font-bold mt-0.5">Movie Club Wheel Spins</h3>
+            <h3 className="pf-display text-base font-bold mt-0.5">Movie Club Wheel Spin</h3>
             <p className="text-xs text-[var(--pf-muted)] mt-1">
               Picks a random unwatched title with equal odds, marks it as Now Watching, and announces the winner in Discord.
             </p>
@@ -211,7 +217,7 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
               </div>
             </div>
             {isAdmin && lastWinner.item.ExternalRating > 0 && (
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <select
                   aria-label="Betting closes in"
                   value={quickBetCloseHours}
@@ -229,7 +235,7 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
                   type="button"
                   disabled={creatingBet}
                   onClick={() => handleOpenRatingBet(lastWinner.item)}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer disabled:opacity-50"
+                  className="flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer disabled:opacity-50"
                 >
                   <Coins className="w-3.5 h-3.5" />
                   {creatingBet
@@ -328,7 +334,6 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
       {isAdmin && (
         <form onSubmit={handleCreate} className="pf-card p-5 space-y-4">
           <div>
-            <div className="pf-micro text-primary-400">Admin Controls</div>
             <h3 className="pf-display text-base font-bold mt-0.5">Start New Watchlist Poll</h3>
             <p className="text-xs text-[var(--pf-muted)] mt-1">
               Randomly draws unwatched titles from a server list and posts an interactive voting poll to Discord.
@@ -416,7 +421,7 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
                 <div>
                   <span
                     className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                      poll.closed ? 'bg-tertiary-700 text-tertiary-200' : 'bg-pf-win/20 text-green-400'
+                      poll.closed ? 'bg-tertiary-700 text-tertiary-200' : 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
                     }`}
                   >
                     {poll.closed ? 'Closed' : 'Active'}

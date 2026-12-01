@@ -151,13 +151,7 @@ func handleDetails(s *discordgo.Session, i *discordgo.InteractionCreate, db *gor
 	m := optionMap(opts)
 	userID, _ := interactionUser(i)
 
-	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
-	if err != nil {
-		respondEphemeral(s, i, err.Error())
-		return
-	}
-
-	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
+	list, item, err := resolveListAndItem(db, guild, userID, getStringOpt(m, "list"), getStringOpt(m, "item"))
 	if err != nil {
 		respondEphemeral(s, i, err.Error())
 		return

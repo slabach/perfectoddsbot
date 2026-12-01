@@ -3,6 +3,7 @@ import { Plus, Search, Star, Trash2, ExternalLink, Film, Tv, Sparkles, X, Pencil
 import { apiFetch } from '../../api';
 import { GuildMemberOption, MediaSearchHit, WatchlistItem, WatchlistList } from '../../types';
 import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
+import { useConfirm } from '../ConfirmDialog';
 
 interface Props {
   guildId: string;
@@ -21,6 +22,7 @@ export const WatchlistTab: React.FC<Props> = ({
   initialLists,
   initialItems,
 }) => {
+  const confirmDialog = useConfirm();
   const [lists, setLists] = useState<WatchlistList[]>(initialLists || []);
   const [selectedListId, setSelectedListId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('unwatched');
@@ -173,7 +175,14 @@ export const WatchlistTab: React.FC<Props> = ({
   };
 
   const handleDelete = async (item: WatchlistItem) => {
-    if (!confirm(`Remove "${item.Title}" from the watchlist?`)) return;
+    const ok = await confirmDialog({
+      eyebrow: 'Remove Title',
+      title: `Remove "${item.Title}"?`,
+      message: `Remove "${item.Title}" from the watchlist?`,
+      confirmLabel: 'Remove',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await apiFetch(`/api/guilds/${guildId}/items/${item.ID}`, { method: 'DELETE' });
       loadData();
@@ -285,9 +294,14 @@ export const WatchlistTab: React.FC<Props> = ({
         ? lists.find((l) => String(l.ID) === selectedListId)
         : lists.find((l) => l.IsDefault) || lists[0];
     if (!targetList) return;
-    if (!confirm(`Run a wheel spin on "${targetList.Name}"? This will announce the winner in Discord.`)) {
-      return;
-    }
+    const ok = await confirmDialog({
+      eyebrow: 'Movie Club Wheel Spin',
+      title: `Spin "${targetList.Name}"?`,
+      message: `Pick a random unwatched title from "${targetList.Name}", mark it as Now Watching, and announce the winner in Discord.`,
+      confirmLabel: 'Spin Wheel',
+      tone: 'secondary',
+    });
+    if (!ok) return;
     setSpinning(true);
     setError(null);
     setBanner(null);
@@ -316,133 +330,153 @@ export const WatchlistTab: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       {banner && (
-        <div className="rounded-md bg-pf-win/15 border border-pf-win/40 px-4 py-2.5 text-sm text-green-400">
+        <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">
           {banner}
         </div>
       )}
       {error && (
-        <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-4 py-2.5 text-sm text-red-400">
+        <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">
           {error}
         </div>
       )}
 
-      {/* List Switcher + Actions (hidden in readOnly mode where list selector lives in the filter bar) */}
-      {!readOnly && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {lists.length > 1 && (
-              <>
-                <button
-                  onClick={() => setSelectedListId('all')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                    selectedListId === 'all'
-                      ? 'bg-primary-500 text-white'
-                      : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-                  }`}
-                >
-                  All Lists
-                </button>
-                {lists.map((l) => (
+      {/* Unified Toolbar Card (List switcher + Actions + Filters) */}
+      <div className="pf-card p-3 sm:p-3.5 space-y-3">
+        {!readOnly && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-[var(--pf-border)]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {lists.length > 1 && (
+                <>
                   <button
-                    key={l.ID}
-                    onClick={() => setSelectedListId(String(l.ID))}
+                    onClick={() => setSelectedListId('all')}
                     className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                      selectedListId === String(l.ID)
+                      selectedListId === 'all'
                         ? 'bg-primary-500 text-white'
-                        : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                        : 'bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
                     }`}
                   >
-                    {l.Name}
-                    {l.MaxItemsPerUser > 0 ? ` (cap ${l.MaxItemsPerUser})` : ''}
+                    All Lists
                   </button>
-                ))}
-              </>
-            )}
-            {lists.length === 1 && (
-              <div className="text-sm font-semibold">
-                {lists[0].Name}
-                {lists[0].MaxItemsPerUser > 0 && (
-                  <span className="ml-2 text-xs font-normal text-[var(--pf-muted)]">
-                    Cap: {lists[0].MaxItemsPerUser}/user
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
+                  {lists.map((l) => (
+                    <button
+                      key={l.ID}
+                      onClick={() => setSelectedListId(String(l.ID))}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                        selectedListId === String(l.ID)
+                          ? 'bg-primary-500 text-white'
+                          : 'bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                      }`}
+                    >
+                      {l.Name}
+                      {l.MaxItemsPerUser > 0 ? ` (cap ${l.MaxItemsPerUser})` : ''}
+                    </button>
+                  ))}
+                </>
+              )}
+              {lists.length === 1 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold">{lists[0].Name}</span>
+                  {lists[0].MaxItemsPerUser > 0 && (
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)]">
+                      Cap {lists[0].MaxItemsPerUser}/user
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {isAdmin && (
-              <>
-                <button
-                  onClick={() => setShowImport(true)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
-                >
-                  <Upload className="w-4 h-4" /> Import JSON
-                </button>
-                <button
-                  disabled={spinning || lists.length === 0}
-                  onClick={handleSpinWheel}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-secondary-500 hover:bg-secondary-600 disabled:opacity-50 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
-                >
-                  <Sparkles className="w-4 h-4" /> {spinning ? 'Spinning...' : 'Spin Wheel'}
-                </button>
-              </>
-            )}
-            <button
-              onClick={() => setShowAdd(true)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
+            <div
+              className={
+                isAdmin
+                  ? 'grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-2 w-full sm:w-auto'
+                  : 'flex items-center w-full sm:w-auto'
+              }
             >
-              <Plus className="w-4 h-4" /> Add Title
-            </button>
+              {isAdmin && (
+                <>
+                  <button
+                    onClick={() => setShowImport(true)}
+                    className="h-9 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--pf-border)] hover:border-primary-500 text-xs font-semibold px-2.5 sm:px-3.5 transition cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Import<span className="hidden sm:inline"> JSON</span>
+                    </span>
+                  </button>
+                  <button
+                    disabled={spinning || lists.length === 0}
+                    onClick={handleSpinWheel}
+                    className="h-9 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-secondary-500 hover:bg-secondary-600 disabled:opacity-50 text-white text-xs font-semibold px-2.5 sm:px-3.5 transition cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {spinning ? 'Spinning...' : (
+                        <>
+                          Spin<span className="hidden sm:inline"> Wheel</span>
+                        </>
+                      )}
+                    </span>
+                  </button>
+                </>
+              )}
+              <button
+                onClick={() => setShowAdd(true)}
+                className="h-9 w-full sm:w-auto inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-2.5 sm:px-3.5 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" /> Add Title
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Filters row */}
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5">
+          <div className="relative w-full sm:flex-1 sm:min-w-[200px]">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--pf-muted)]" />
+            <input
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && loadData()}
+              placeholder="Filter titles..."
+              className="pf-input w-full pl-9 pr-3 py-1.5 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
+            {readOnly && lists.length > 1 && (
+              <select
+                value={selectedListId}
+                onChange={(e) => setSelectedListId(e.target.value)}
+                className="pf-input col-span-2 sm:col-span-1 px-3 py-1.5 text-sm"
+              >
+                <option value="all">All Lists</option>
+                {lists.map((l) => (
+                  <option key={l.ID} value={String(l.ID)}>
+                    {l.Name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="pf-input w-full sm:w-auto px-2.5 sm:px-3 py-1.5 text-sm"
+            >
+              <option value="unwatched">Unwatched (Queued)</option>
+              <option value="watching">Now Watching</option>
+              <option value="watched">Watched</option>
+              <option value="all">All Statuses</option>
+            </select>
+            <select
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              className="pf-input w-full sm:w-auto px-2.5 sm:px-3 py-1.5 text-sm"
+            >
+              <option value="all">Movies & TV</option>
+              <option value="movie">Movies Only</option>
+              <option value="tv">TV Shows Only</option>
+            </select>
           </div>
         </div>
-      )}
-
-      {/* Filters bar */}
-      <div className="pf-card p-3 flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 absolute left-3 top-2.5 text-[var(--pf-muted)]" />
-          <input
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && loadData()}
-            placeholder="Filter titles..."
-            className="pf-input w-full pl-9 pr-3 py-1.5 text-sm"
-          />
-        </div>
-        {readOnly && lists.length > 1 && (
-          <select
-            value={selectedListId}
-            onChange={(e) => setSelectedListId(e.target.value)}
-            className="pf-input px-3 py-1.5 text-sm"
-          >
-            <option value="all">All Lists</option>
-            {lists.map((l) => (
-              <option key={l.ID} value={String(l.ID)}>
-                {l.Name}
-              </option>
-            ))}
-          </select>
-        )}
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="pf-input px-3 py-1.5 text-sm"
-        >
-          <option value="unwatched">Unwatched (Queued)</option>
-          <option value="watching">Now Watching</option>
-          <option value="watched">Watched</option>
-          <option value="all">All Statuses</option>
-        </select>
-        <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}
-          className="pf-input px-3 py-1.5 text-sm"
-        >
-          <option value="all">Movies & TV</option>
-          <option value="movie">Movies Only</option>
-          <option value="tv">TV Shows Only</option>
-        </select>
       </div>
 
       {/* Poster Grid */}
@@ -484,7 +518,7 @@ export const WatchlistTab: React.FC<Props> = ({
                           item.Status === 'watching'
                             ? 'bg-primary-500/20 text-primary-400'
                             : item.Status === 'watched'
-                            ? 'bg-pf-win/20 text-green-400'
+                            ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
                             : 'bg-tertiary-700/60 text-tertiary-200'
                         }`}
                       >
@@ -568,26 +602,26 @@ export const WatchlistTab: React.FC<Props> = ({
                 </div>
 
                 {!readOnly && (
-                  <div className="border-t border-[var(--pf-border)] px-3.5 py-2 bg-[var(--pf-card-alt)] flex items-center justify-between gap-2">
+                  <div className="border-t border-[var(--pf-border)] px-3.5 py-2 bg-[var(--pf-card-alt)] flex flex-wrap items-center justify-between gap-2">
                     <button
                       onClick={() => {
                         setRatingItem(item);
                         setRateScore(item.userRating ? String(item.userRating) : '8.0');
                         setRateReview(item.userReview || '');
                       }}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-primary-400 hover:text-primary-300 cursor-pointer"
+                      className="inline-flex items-center gap-1 py-1 text-xs font-medium text-primary-400 hover:text-primary-300 cursor-pointer"
                     >
                       <Star className="w-3.5 h-3.5" />
                       {item.userRating ? `Rated ${item.userRating}/10` : 'Rate'}
                     </button>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2">
                       {isAdmin && (
                         <>
                           <button
                             type="button"
                             onClick={() => openEditModal(item)}
-                            className="p-1 text-[var(--pf-muted)] hover:text-primary-400 cursor-pointer"
+                            className="p-1.5 rounded text-[var(--pf-muted)] hover:text-primary-400 cursor-pointer"
                             title="Edit entry (user, status, list, tags)"
                           >
                             <Pencil className="w-3.5 h-3.5" />
@@ -606,7 +640,7 @@ export const WatchlistTab: React.FC<Props> = ({
                       {canRemove && (
                         <button
                           onClick={() => handleDelete(item)}
-                          className="p-1 text-red-400 hover:text-red-300 cursor-pointer"
+                          className="p-1.5 rounded text-red-400 hover:text-red-300 cursor-pointer"
                           title="Remove title"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -623,23 +657,24 @@ export const WatchlistTab: React.FC<Props> = ({
 
       {/* Add Title Modal */}
       {showAdd && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="pf-card w-full max-w-lg p-5 space-y-4">
-            <div className="flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4">
+          <div className="pf-card w-full max-w-lg max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="pf-display text-base font-bold">Add Title to Watchlist</h3>
               <button
                 onClick={() => {
                   setShowAdd(false);
                   setAddError(null);
                 }}
-                className="cursor-pointer text-[var(--pf-muted)]"
+                aria-label="Close modal"
+                className="p-1.5 -mr-1.5 rounded-md cursor-pointer text-[var(--pf-muted)] hover:text-[var(--pf-text)] shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {addError && (
-              <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-3.5 py-2 text-xs text-red-400">
+              <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3.5 py-2 text-xs text-red-800 dark:text-red-400">
                 {addError}
               </div>
             )}
@@ -662,7 +697,7 @@ export const WatchlistTab: React.FC<Props> = ({
 
               <div>
                 <label className="pf-micro text-[var(--pf-muted)] block mb-1">
-                  Search Title or Paste IMDb / TMDB Link
+                  Search Title or Paste IMDb Link
                 </label>
                 <input
                   value={addQuery}
@@ -690,15 +725,15 @@ export const WatchlistTab: React.FC<Props> = ({
                     <button
                       key={hit.token}
                       onClick={() => handleAddHit(hit)}
-                      className="w-full text-left px-3 py-2.5 hover:bg-primary-500/15 flex items-center justify-between text-sm transition cursor-pointer"
+                      className="w-full text-left px-3 py-2.5 hover:bg-primary-500/15 flex items-center justify-between gap-2 text-sm transition cursor-pointer"
                     >
-                      <span>
+                      <span className="min-w-0">
                         <span className="font-medium">{hit.title}</span>
                         {hit.releaseYear > 0 && (
                           <span className="text-[var(--pf-muted)] ml-1.5">({hit.releaseYear})</span>
                         )}
                       </span>
-                      <span className="text-xs uppercase font-semibold text-primary-400">{hit.mediaType}</span>
+                      <span className="text-xs uppercase font-semibold text-primary-400 shrink-0">{hit.mediaType}</span>
                     </button>
                   ))}
                 </div>
@@ -729,9 +764,9 @@ export const WatchlistTab: React.FC<Props> = ({
       )}
 
       {/* Edit Watchlist Entry Modal */}
-      {editingItem && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <form onSubmit={handleSaveEdit} className="pf-card w-full max-w-md p-5 space-y-4">
+      {isAdmin && editingItem && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4">
+          <form onSubmit={handleSaveEdit} className="pf-card w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="pf-micro text-primary-400">Edit Watchlist Entry</div>
@@ -740,7 +775,8 @@ export const WatchlistTab: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setEditingItem(null)}
-                className="cursor-pointer text-[var(--pf-muted)] hover:text-[var(--pf-text)]"
+                aria-label="Close modal"
+                className="p-1.5 -mr-1.5 rounded-md cursor-pointer text-[var(--pf-muted)] hover:text-[var(--pf-text)] shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -794,7 +830,7 @@ export const WatchlistTab: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium block mb-1">Status</label>
                   <select
@@ -857,14 +893,15 @@ export const WatchlistTab: React.FC<Props> = ({
 
       {/* Rating Modal */}
       {ratingItem && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <form onSubmit={handleSubmitRating} className="pf-card w-full max-w-md p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="pf-display text-base font-bold">Rate: {ratingItem.Title}</h3>
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4">
+          <form onSubmit={handleSubmitRating} className="pf-card w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="pf-display text-base font-bold truncate">Rate: {ratingItem.Title}</h3>
               <button
                 type="button"
                 onClick={() => setRatingItem(null)}
-                className="cursor-pointer text-[var(--pf-muted)]"
+                aria-label="Close modal"
+                className="p-1.5 -mr-1.5 rounded-md cursor-pointer text-[var(--pf-muted)] hover:text-[var(--pf-text)] shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>

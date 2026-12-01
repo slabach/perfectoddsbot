@@ -104,17 +104,18 @@ export const ImportWatchlistModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-      <form onSubmit={handleSubmit} className="pf-card w-full max-w-xl p-5 space-y-4">
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4">
+      <form onSubmit={handleSubmit} className="pf-card w-full max-w-xl max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <div className="pf-micro text-primary-400">Watchlist Migration</div>
             <h3 className="pf-display text-base font-bold mt-0.5">Import Watchlist JSON</h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer text-[var(--pf-muted)] hover:text-[var(--pf-text)]"
+            aria-label="Close modal"
+            className="p-1.5 -mr-1.5 rounded-md cursor-pointer text-[var(--pf-muted)] hover:text-[var(--pf-text)] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -125,7 +126,7 @@ export const ImportWatchlistModal: React.FC<Props> = ({
         </p>
 
         {error && (
-          <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-3.5 py-2 text-xs text-red-400">
+          <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3.5 py-2 text-xs text-red-800 dark:text-red-400">
             {error}
           </div>
         )}

@@ -5,7 +5,6 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
-	"strconv"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -136,21 +135,48 @@ func autocompleteItems(db *gorm.DB, guildID string, userID string, listArg strin
 	guild.GuildID = guildID
 	_ = db.Where("guild_id = ?", guildID).First(&guild)
 
-	list, err := ResolveTargetList(db, &guild, userID, listArg)
-	if err != nil || list == nil {
-		return nil
-	}
-
-	q := db.Model(&models.WatchlistItem{}).Where("list_id = ?", list.ID)
-	if ownOnly && !list.IsPersonal {
-		q = q.Where("added_by_discord_id = ?", userID)
-	}
-	if typed != "" {
-		q = q.Where("LOWER(title) LIKE LOWER(?)", "%"+typed+"%")
-	}
-
 	var items []models.WatchlistItem
-	q.Order("created_at DESC").Limit(25).Find(&items)
+	showListName := false
+
+	if strings.TrimSpace(listArg) != "" {
+		list, err := ResolveTargetList(db, &guild, userID, listArg)
+		if err != nil || list == nil {
+			return nil
+		}
+		q := db.Model(&models.WatchlistItem{}).Where("list_id = ?", list.ID)
+		if ownOnly && !list.IsPersonal {
+			q = q.Where("added_by_discord_id = ?", userID)
+		}
+		if typed != "" {
+			q = q.Where("LOWER(title) LIKE LOWER(?)", "%"+typed+"%")
+		}
+		q.Order("created_at DESC").Limit(25).Find(&items)
+	} else {
+		// When `list` hasn't been filled in yet (common because `item` is the required first option),
+		// search across all shared lists in the guild so users can pick any title directly.
+		var serverLists []models.WatchlistList
+		db.Where("guild_id = ? AND is_personal = ?", guildID, false).Find(&serverLists)
+		if len(serverLists) == 0 {
+			list, err := ResolveTargetList(db, &guild, userID, "")
+			if err != nil || list == nil {
+				return nil
+			}
+			serverLists = []models.WatchlistList{*list}
+		}
+		showListName = len(serverLists) > 1
+		listIDs := make([]uint, 0, len(serverLists))
+		for _, l := range serverLists {
+			listIDs = append(listIDs, l.ID)
+		}
+		q := db.Model(&models.WatchlistItem{}).Preload("List").Where("list_id IN ?", listIDs)
+		if ownOnly {
+			q = q.Where("added_by_discord_id = ?", userID)
+		}
+		if typed != "" {
+			q = q.Where("LOWER(title) LIKE LOWER(?)", "%"+typed+"%")
+		}
+		q.Order("created_at DESC").Limit(25).Find(&items)
+	}
 
 	choices := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(items))
 	for _, it := range items {
@@ -159,9 +185,12 @@ func autocompleteItems(db *gorm.DB, guildID string, userID string, listArg strin
 			name = fmt.Sprintf("%s (%d)", name, it.ReleaseYear)
 		}
 		name = fmt.Sprintf("%s [%s]", name, it.Status)
+		if showListName && it.List.Name != "" {
+			name = fmt.Sprintf("%s • %s", name, it.List.Name)
+		}
 		choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
 			Name:  truncate(name, 100),
-			Value: strconv.FormatUint(uint64(it.ID), 10),
+			Value: fmt.Sprintf("id:%d", it.ID),
 		})
 	}
 	return choices

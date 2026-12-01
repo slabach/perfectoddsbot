@@ -37,15 +37,15 @@ export const PublicShareView: React.FC<{ token: string }> = ({ token }) => {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-[var(--pf-border)] bg-[var(--pf-card)] px-4 sm:px-6 min-h-16 py-2 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="sticky top-0 z-30 border-b border-[var(--pf-border)] bg-[var(--pf-card)] px-3 sm:px-6 min-h-14 sm:min-h-16 py-2 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
           <img
             src="/logo.jpg"
             alt="PerfectOddsBot"
-            className="w-9 h-9 rounded-full object-cover ring-1 ring-primary-500/40 shrink-0"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover ring-1 ring-primary-500/40 shrink-0"
           />
           <div className="min-w-0">
-            <div className="pf-display text-sm font-bold leading-none truncate">
+            <div className="pf-display text-xs sm:text-sm font-bold leading-none truncate">
               {data ? data.guildName : 'Shared Watchlist'}
             </div>
             <div className="text-[11px] text-[var(--pf-muted)] mt-0.5 truncate">
@@ -55,43 +55,42 @@ export const PublicShareView: React.FC<{ token: string }> = ({ token }) => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          {data && (
-            <nav
-              aria-label="View switch"
-              className="inline-flex items-center rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5"
-            >
-              <button
-                onClick={() => setTab('watchlist')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                  tab === 'watchlist'
-                    ? 'bg-primary-500 text-white shadow-sm'
-                    : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-                }`}
-              >
-                <Film className="w-3.5 h-3.5" /> Watchlist
-              </button>
-              <button
-                onClick={() => setTab('insights')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
-                  tab === 'insights'
-                    ? 'bg-primary-500 text-white shadow-sm'
-                    : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-                }`}
-              >
-                <BarChart3 className="w-3.5 h-3.5" /> Insights
-              </button>
-            </nav>
-          )}
+        <button
+          onClick={toggle}
+          className="sm:order-3 min-w-[36px] min-h-[36px] p-2 rounded-md border border-[var(--pf-border)] hover:border-primary-500 transition cursor-pointer shrink-0 flex items-center justify-center"
+          title="Toggle Light / Dark theme"
+          aria-label="Toggle Light / Dark theme"
+        >
+          {mode === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
 
-          <button
-            onClick={toggle}
-            className="p-2 rounded-md border border-[var(--pf-border)] hover:border-primary-500 transition cursor-pointer"
-            title="Toggle Light / Dark theme"
+        {data && (
+          <nav
+            aria-label="View switch"
+            className="sm:order-2 w-full sm:w-auto inline-flex items-center rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5"
           >
-            {mode === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
-        </div>
+            <button
+              onClick={() => setTab('watchlist')}
+              className={`flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                tab === 'watchlist'
+                  ? 'bg-primary-500 text-white shadow-sm'
+                  : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5" /> Watchlist
+            </button>
+            <button
+              onClick={() => setTab('insights')}
+              className={`flex-1 sm:flex-none justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer ${
+                tab === 'insights'
+                  ? 'bg-primary-500 text-white shadow-sm'
+                  : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" /> Insights
+            </button>
+          </nav>
+        )}
       </header>
 
       <main className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-6 py-5">

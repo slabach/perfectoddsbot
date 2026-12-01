@@ -31,7 +31,7 @@ export const ActivityTab: React.FC<Props> = ({ guildId }) => {
       .finally(() => setLoading(false));
   }, [guildId, category]);
 
-  if (error) return <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>;
+  if (error) return <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400">{error}</div>;
 
   // Group chronologically by day
   const grouped = events.reduce<Record<string, ActivityEvent[]>>((acc, ev) => {
@@ -78,19 +78,22 @@ export const ActivityTab: React.FC<Props> = ({ guildId }) => {
               <div className="pf-micro text-[var(--pf-muted)] px-1">{day}</div>
               <div className="pf-card divide-y divide-[var(--pf-border)]">
                 {list.map((ev) => (
-                  <div key={ev.ID} className="px-4 py-2.5 flex items-center justify-between gap-4 text-sm">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-2 h-2 rounded-full bg-primary-500 shrink-0" />
-                      <div className="truncate">
+                  <div key={ev.ID} className="px-3.5 sm:px-4 py-2.5 flex items-start justify-between gap-3 sm:gap-4 text-sm">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-primary-500 shrink-0 mt-1.5" />
+                      <div className="min-w-0 break-words leading-snug">
                         <span className="font-semibold">{ev.ActorName || ev.ActorDiscordID}</span>{' '}
                         <span className="text-[var(--pf-muted)]">{ev.Action.replace(/_/g, ' ')}</span>{' '}
                         {ev.TargetTitle && <span className="font-medium">{ev.TargetTitle}</span>}
                         {ev.Details && (
-                          <span className="text-xs text-[var(--pf-muted)] ml-2 hidden sm:inline">— {ev.Details}</span>
+                          <span className="text-xs text-[var(--pf-muted)] block sm:inline sm:ml-2 mt-0.5 sm:mt-0">
+                            <span className="hidden sm:inline">— </span>
+                            {ev.Details}
+                          </span>
                         )}
                       </div>
                     </div>
-                    <span className="text-xs font-mono text-[var(--pf-muted)] shrink-0">
+                    <span className="text-xs font-mono text-[var(--pf-muted)] shrink-0 pt-0.5">
                       {new Date(ev.CreatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
                     </span>
                   </div>

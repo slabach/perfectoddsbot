@@ -134,7 +134,7 @@ func handleCreateRatingOUBet(s *discordgo.Session, i *discordgo.InteractionCreat
 	m := optionMap(opts)
 	userID, username := interactionUser(i)
 
-	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
+	list, item, err := resolveListAndItem(db, guild, userID, getStringOpt(m, "list"), getStringOpt(m, "item"))
 	if err != nil {
 		respondEphemeral(s, i, err.Error())
 		return
@@ -145,12 +145,6 @@ func handleCreateRatingOUBet(s *discordgo.Session, i *discordgo.InteractionCreat
 	}
 	if !list.BettingEnabled {
 		respondEphemeral(s, i, fmt.Sprintf("Betting is disabled on **%s**. Enable it via `/watchlist lists config`.", list.Name))
-		return
-	}
-
-	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
-	if err != nil {
-		respondEphemeral(s, i, err.Error())
 		return
 	}
 

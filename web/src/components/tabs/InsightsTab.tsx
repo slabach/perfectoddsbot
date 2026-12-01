@@ -133,7 +133,7 @@ export const InsightsTab: React.FC<Props> = ({ guildId, initialInsights }) => {
   }, [guildId, initialInsights]);
 
   if (loading) return <div className="text-center py-12 text-sm text-[var(--pf-muted)]">Loading insights...</div>;
-  if (error) return <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>;
+  if (error) return <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400">{error}</div>;
   if (!insights) return <div className="pf-card p-8 text-center text-sm text-[var(--pf-muted)]">No insights available.</div>;
 
   const activeDistBars =
@@ -169,7 +169,7 @@ export const InsightsTab: React.FC<Props> = ({ guildId, initialInsights }) => {
             {insights.externalAverageRating ? insights.externalAverageRating.toFixed(1) : '—'}
           </div>
           <div className="text-xs text-[var(--pf-muted)]">
-            IMDb / TMDB Avg ({insights.externalRatedTitlesCount})
+            IMDb Avg ({insights.externalRatedTitlesCount})
           </div>
         </div>
         <div className="pf-card p-4 border-l-4 border-l-pf-heat">
@@ -192,7 +192,7 @@ export const InsightsTab: React.FC<Props> = ({ guildId, initialInsights }) => {
           emptyText="No member ratings yet — rate titles to rank your server's favorites."
         />
         <PosterRankCard
-          title="Top IMDb / TMDB Rated"
+          title="Top IMDb Rated"
           subtitle="Ranked by external critic/audience score"
           items={insights.highestExternalRated || []}
           mode="external-rating"
@@ -204,7 +204,7 @@ export const InsightsTab: React.FC<Props> = ({ guildId, initialInsights }) => {
             subtitle={
               distMode === 'server'
                 ? `${insights.serverRatedTitlesCount} server-rated titles`
-                : `${insights.externalRatedTitlesCount} IMDb / TMDB scores`
+                : `${insights.externalRatedTitlesCount} IMDb scores`
             }
             bars={activeDistBars}
             emptyText={distMode === 'server' ? 'No server ratings yet' : 'No external scores yet'}

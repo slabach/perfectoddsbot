@@ -30,7 +30,7 @@ export const LeaderboardTab: React.FC<Props> = ({ guildId }) => {
   }, [guildId]);
 
   if (loading) return <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading leaderboard...</div>;
-  if (error) return <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>;
+  if (error) return <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400">{error}</div>;
 
   return (
     <div className="space-y-4">
@@ -64,12 +64,12 @@ export const LeaderboardTab: React.FC<Props> = ({ guildId }) => {
         <table className="w-full text-sm text-left">
           <thead className="border-b border-[var(--pf-border)] pf-micro text-[var(--pf-muted)] bg-[var(--pf-card-alt)]">
             <tr>
-              <th className="px-4 py-3">Rank</th>
-              <th className="px-4 py-3">Member</th>
-              <th className="px-4 py-3 text-right">Points</th>
-              <th className="px-4 py-3 text-right">W – L</th>
-              <th className="px-4 py-3 text-right">Win %</th>
-              <th className="px-4 py-3 text-right">Cards</th>
+              <th className="px-2.5 sm:px-4 py-3">Rank</th>
+              <th className="px-2.5 sm:px-4 py-3">Member</th>
+              <th className="px-2.5 sm:px-4 py-3 text-right">Points</th>
+              <th className="px-2.5 sm:px-4 py-3 text-right whitespace-nowrap">W – L</th>
+              <th className="hidden sm:table-cell px-4 py-3 text-right">Win %</th>
+              <th className="hidden sm:table-cell px-4 py-3 text-right">Cards</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--pf-border)]">
@@ -78,19 +78,19 @@ export const LeaderboardTab: React.FC<Props> = ({ guildId }) => {
               const pct = total > 0 ? Math.round((r.totalBetsWon / total) * 100) : 0;
               return (
                 <tr key={r.discordId} className={r.isCurrentUser ? 'bg-primary-500/10 font-semibold' : ''}>
-                  <td className="px-4 py-2.5 font-mono text-[var(--pf-muted)]">#{r.rank}</td>
-                  <td className="px-4 py-2.5">{r.username}</td>
-                  <td className="px-4 py-2.5 text-right font-mono text-primary-400 font-semibold">
+                  <td className="px-2.5 sm:px-4 py-2.5 font-mono text-[var(--pf-muted)]">#{r.rank}</td>
+                  <td className="px-2.5 sm:px-4 py-2.5 max-w-[140px] sm:max-w-none truncate">{r.username}</td>
+                  <td className="px-2.5 sm:px-4 py-2.5 text-right font-mono text-primary-400 font-semibold">
                     {r.points.toFixed(1)}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono">
+                  <td className="px-2.5 sm:px-4 py-2.5 text-right font-mono whitespace-nowrap">
                     <span className="text-green-400">{r.totalBetsWon}</span> –{' '}
                     <span className="text-red-400">{r.totalBetsLost}</span>
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono text-[var(--pf-muted)]">
+                  <td className="hidden sm:table-cell px-4 py-2.5 text-right font-mono text-[var(--pf-muted)]">
                     {total > 0 ? `${pct}%` : '—'}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono text-[var(--pf-muted)]">{r.totalCardsDrawn}</td>
+                  <td className="hidden sm:table-cell px-4 py-2.5 text-right font-mono text-[var(--pf-muted)]">{r.totalCardsDrawn}</td>
                 </tr>
               );
             })}

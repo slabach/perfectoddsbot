@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Clock, Coins, Film, Lock, Plus, RefreshCw, Search, Trophy } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { BetDTO, SportsGameOption, WatchlistItem } from '../../types';
+import { useConfirm } from '../ConfirmDialog';
 
 const CLOSE_DURATION_OPTIONS = [
   { value: '1', label: '1 hour' },
@@ -41,6 +42,7 @@ function formatShortGameTime(iso: string): string {
 }
 
 export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, watchlistExpansion }) => {
+  const confirmDialog = useConfirm();
   const [bets, setBets] = useState<BetDTO[]>([]);
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>([]);
   const [userPoints, setUserPoints] = useState<number>(0);
@@ -335,7 +337,14 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
 
   const handleResolve = async (bet: BetDTO, winningOption: 1 | 2) => {
     const label = winningOption === 1 ? bet.option1 : bet.option2;
-    if (!confirm(`Resolve "${bet.description}" with winner "${label}"?`)) return;
+    const ok = await confirmDialog({
+      eyebrow: 'Resolve Bet',
+      title: `Pay Out "${label}"?`,
+      message: `Resolve "${bet.description}" with winner "${label}"? Winning bettors will be paid out immediately and the result will post to Discord.`,
+      confirmLabel: 'Resolve & Pay Out',
+      tone: 'primary',
+    });
+    if (!ok) return;
     setError(null);
     setBanner(null);
     try {
@@ -351,13 +360,14 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
   };
 
   const handleAutoResolveRating = async (bet: BetDTO) => {
-    if (
-      !confirm(
-        `Auto-resolve "${bet.description}" using this server's submitted /watchlist rate average? (Exact tie pushes & refunds wagers.)`
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmDialog({
+      eyebrow: 'Movie Rating O/U',
+      title: 'Resolve From Server Ratings?',
+      message: `Auto-resolve "${bet.description}" using this server's submitted /watchlist rate average? An exact tie pushes and refunds all wagers.`,
+      confirmLabel: 'Resolve Bet',
+      tone: 'primary',
+    });
+    if (!ok) return;
     setError(null);
     setBanner(null);
     try {
@@ -386,23 +396,35 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
   const formatOdds = (o: number) => (o > 0 ? `+${o}` : `${o}`);
   const ratingSourceLabel =
     selectedItem?.ExternalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB';
+  const openBetsCount = bets.filter((b) => b.active && !b.paid).length;
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="pf-micro text-[var(--pf-muted)]">PerfectOddsBot</div>
-          <h2 className="pf-display text-lg font-bold">Active &amp; Recent Bets</h2>
+      {/* Balance & status strip */}
+      <div className="pf-card px-3.5 sm:px-4 py-2.5 sm:py-3 border-l-4 border-l-primary-500 flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-primary-500/15 text-primary-500 flex items-center justify-center shrink-0">
+            <Coins className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="pf-micro text-[var(--pf-muted)]">Your Balance</div>
+            <div className="text-base sm:text-lg font-bold font-mono leading-tight truncate">
+              {userPoints.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} pts
+            </div>
+          </div>
         </div>
-        <div className="pf-card px-4 py-2 flex items-center gap-2 text-sm">
-          <Coins className="w-4 h-4 text-primary-500" />
-          <span className="text-[var(--pf-muted)]">Your Balance:</span>
-          <span className="font-bold font-mono">{userPoints.toFixed(1)} pts</span>
+        <div className="flex items-center gap-2 text-xs shrink-0">
+          <span className="whitespace-nowrap px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/15 text-green-800 dark:text-green-400 font-semibold">
+            {openBetsCount} Open
+          </span>
+          <span className="hidden sm:inline-flex whitespace-nowrap px-2.5 py-1 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)] font-medium">
+            {bets.length} Recent
+          </span>
         </div>
       </div>
 
-      {banner && <div className="rounded-md bg-pf-win/15 border border-pf-win/40 px-4 py-2.5 text-sm text-green-400">{banner}</div>}
-      {error && <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-4 py-2.5 text-sm text-red-400">{error}</div>}
+      {banner && <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">{banner}</div>}
+      {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
 
       {(isAdmin || premiumEnabled) && (
         <div className="pf-card p-5 space-y-4">
@@ -423,16 +445,16 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                   : 'Create Custom Bet'}
               </h3>
             </div>
-            <div className="inline-flex flex-wrap rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs gap-0.5">
+            <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs gap-0.5">
               {isAdmin && watchlistExpansion && (
                 <button
                   type="button"
                   onClick={() => setCreateMode('rating-ou')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
+                  className={`justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
                     createMode === 'rating-ou' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
                   }`}
                 >
-                  <Film className="w-3.5 h-3.5" /> Movie Rating O/U
+                  <Film className="w-3.5 h-3.5 shrink-0" /> Movie Rating O/U
                 </button>
               )}
               <button
@@ -441,11 +463,11 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                   setSportsSearch('');
                   setCreateMode('cfb');
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
+                className={`justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
                   createMode === 'cfb' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
                 }`}
               >
-                {!premiumEnabled ? <Lock className="w-3 h-3" /> : <Trophy className="w-3.5 h-3.5" />} CFB
+                {!premiumEnabled ? <Lock className="w-3 h-3 shrink-0" /> : <Trophy className="w-3.5 h-3.5 shrink-0" />} CFB
               </button>
               <button
                 type="button"
@@ -453,21 +475,21 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                   setSportsSearch('');
                   setCreateMode('cbb');
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
+                className={`justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
                   createMode === 'cbb' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
                 }`}
               >
-                {!premiumEnabled ? <Lock className="w-3 h-3" /> : <Trophy className="w-3.5 h-3.5" />} CBB
+                {!premiumEnabled ? <Lock className="w-3 h-3 shrink-0" /> : <Trophy className="w-3.5 h-3.5 shrink-0" />} CBB
               </button>
               {isAdmin && (
                 <button
                   type="button"
                   onClick={() => setCreateMode('custom')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
+                  className={`justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
                     createMode === 'custom' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
                   }`}
                 >
-                  <Plus className="w-3.5 h-3.5" /> Custom Bet
+                  <Plus className="w-3.5 h-3.5 shrink-0" /> Custom Bet
                 </button>
               )}
             </div>
@@ -491,7 +513,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="relative flex-1 min-w-[200px]">
+                  <div className="relative w-full sm:flex-1 sm:min-w-[200px]">
                     <Search className="w-3.5 h-3.5 text-[var(--pf-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       value={sportsSearch}
@@ -563,7 +585,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                 </div>
 
                 {sportsError && (
-                  <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-3.5 py-2 text-xs text-red-400">
+                  <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3.5 py-2 text-xs text-red-800 dark:text-red-400">
                     {sportsError}
                   </div>
                 )}
@@ -642,7 +664,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                                   ATS (Spread)
                                 </span>
                                 {selectedSportsGame.existingAtsBetId && (
-                                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-pf-win/20 text-green-400">
+                                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
                                     Live #{selectedSportsGame.existingAtsBetId}
                                   </span>
                                 )}
@@ -699,7 +721,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                                   Moneyline
                                 </span>
                                 {selectedSportsGame.existingMlBetId && (
-                                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-pf-win/20 text-green-400">
+                                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
                                     Live #{selectedSportsGame.existingMlBetId}
                                   </span>
                                 )}
@@ -884,7 +906,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                     <button
                       type="submit"
                       disabled={!Number.isFinite(parseFloat(ratingLine))}
-                      className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto justify-center shrink-0 inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       <Plus className="w-4 h-4" /> Post Rating O/U Bet
                     </button>
@@ -925,7 +947,9 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
       ) : bets.length === 0 ? (
         <div className="pf-card p-10 text-center text-sm text-[var(--pf-muted)]">No bets found for this server.</div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="space-y-2.5">
+          <div className="pf-micro text-[var(--pf-muted)] px-0.5">Active &amp; Recent Bets ({bets.length})</div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {bets.map((bet) => {
             const isRatingOU = Boolean(bet.watchlistItemId && bet.ratingOverUnder);
             const isCFB = Boolean(bet.cfbdId);
@@ -940,7 +964,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                       <span
                         className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
                           bet.active && !bet.paid
-                            ? 'bg-pf-win/20 text-green-400'
+                            ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
                             : 'bg-tertiary-700 text-tertiary-200'
                         }`}
                       >
@@ -965,7 +989,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                     <span className="text-xs text-[var(--pf-muted)] font-mono">#{bet.id}</span>
                   </div>
                   <h4 className="font-semibold text-base whitespace-pre-line">{bet.description}</h4>
-                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                     <div className="rounded border border-[var(--pf-border)] p-2.5 bg-[var(--pf-card-alt)]">
                       <div className="font-semibold">1. {bet.option1}</div>
                       <div className="text-[var(--pf-muted)] mt-0.5">
@@ -1010,27 +1034,29 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                 {!bet.paid && (bet.active || showAdminResolve) && (
                   <div className="space-y-2 pt-2 border-t border-[var(--pf-border)]">
                     {bet.active && (
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                         <input
                           type="number"
                           min={1}
                           value={wagerAmounts[bet.id] || ''}
                           onChange={(e) => setWagerAmounts((prev) => ({ ...prev, [bet.id]: e.target.value }))}
                           placeholder="Points"
-                          className="pf-input px-2.5 py-1.5 text-xs w-24"
+                          className="pf-input px-2.5 py-2 sm:py-1.5 text-xs w-full sm:w-28"
                         />
-                        <button
-                          onClick={() => handleWager(bet.id, 1)}
-                          className="flex-1 rounded bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold py-1.5 px-2.5 cursor-pointer"
-                        >
-                          Bet {bet.option1}
-                        </button>
-                        <button
-                          onClick={() => handleWager(bet.id, 2)}
-                          className="flex-1 rounded bg-pf-win hover:bg-green-700 text-white text-xs font-semibold py-1.5 px-2.5 cursor-pointer"
-                        >
-                          Bet {bet.option2}
-                        </button>
+                        <div className="grid grid-cols-2 gap-2 flex-1">
+                          <button
+                            onClick={() => handleWager(bet.id, 1)}
+                            className="rounded bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold py-2 sm:py-1.5 px-2.5 cursor-pointer truncate"
+                          >
+                            Bet {bet.option1}
+                          </button>
+                          <button
+                            onClick={() => handleWager(bet.id, 2)}
+                            className="rounded bg-pf-win hover:bg-green-700 text-white text-xs font-semibold py-2 sm:py-1.5 px-2.5 cursor-pointer truncate"
+                          >
+                            Bet {bet.option2}
+                          </button>
+                        </div>
                       </div>
                     )}
 
@@ -1047,15 +1073,15 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                           <>
                             <button
                               onClick={() => handleResolve(bet, 1)}
-                              className="inline-flex items-center gap-1 text-[11px] text-[var(--pf-muted)] hover:text-green-400 cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[var(--pf-border)] hover:border-green-500/50 text-xs text-[var(--pf-muted)] hover:text-green-400 cursor-pointer"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Win: {bet.option1}
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> Win: {bet.option1}
                             </button>
                             <button
                               onClick={() => handleResolve(bet, 2)}
-                              className="inline-flex items-center gap-1 text-[11px] text-[var(--pf-muted)] hover:text-green-400 cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[var(--pf-border)] hover:border-green-500/50 text-xs text-[var(--pf-muted)] hover:text-green-400 cursor-pointer"
                             >
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Win: {bet.option2}
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> Win: {bet.option2}
                             </button>
                           </>
                         )}
@@ -1066,6 +1092,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
               </div>
             );
           })}
+          </div>
         </div>
       )}
     </div>

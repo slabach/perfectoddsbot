@@ -1,10 +1,14 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Check,
+  ChevronDown,
   ChevronLeft,
   Coins,
+  Eye,
+  EyeOff,
   Film,
   LayoutDashboard,
   Loader2,
@@ -12,6 +16,7 @@ import {
   LogOut,
   Moon,
   RefreshCw,
+  Server,
   Settings,
   Sparkles,
   Sun,
@@ -78,6 +83,27 @@ const ConsoleApp: React.FC = () => {
   const [overview, setOverview] = useState<GuildOverview | null>(null);
   const [tab, setTab] = useState<TabKey>('overview');
   const [error, setError] = useState<string | null>(null);
+  const [viewAsMember, setViewAsMember] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   const authErrorParam = new URLSearchParams(window.location.search).get('auth_error');
 
@@ -136,6 +162,7 @@ const ConsoleApp: React.FC = () => {
   };
 
   useEffect(() => {
+    setViewAsMember(false);
     if (!selectedGuildId) {
       setOverview(null);
       setError(null);
@@ -145,17 +172,41 @@ const ConsoleApp: React.FC = () => {
     loadOverview(selectedGuildId);
   }, [selectedGuildId]);
 
+  const isRealAdmin = Boolean(overview?.guild.isAdmin);
+  const effectiveIsAdmin = isRealAdmin && !viewAsMember;
+  const effectiveOverview = useMemo(
+    () =>
+      overview
+        ? {
+            ...overview,
+            guild: {
+              ...overview.guild,
+              isAdmin: effectiveIsAdmin,
+              isOwner: overview.guild.isOwner && !viewAsMember,
+            },
+          }
+        : null,
+    [overview, effectiveIsAdmin, viewAsMember]
+  );
+
   useEffect(() => {
+    if (!overview) return;
+    if (!overview.guild.isAdmin && viewAsMember) {
+      setViewAsMember(false);
+    }
     if (
-      overview &&
       !overview.guild.watchlistExpansion &&
       (tab === 'watchlist' || tab === 'insights' || tab === 'polls')
     ) {
       setTab('overview');
+    } else if (tab === 'settings' && !effectiveIsAdmin) {
+      setTab('overview');
     }
-  }, [overview, tab]);
+  }, [overview, tab, effectiveIsAdmin, viewAsMember]);
 
   const handleLogout = async () => {
+    setProfileMenuOpen(false);
+    setViewAsMember(false);
     try {
       await apiFetch('/auth/logout', { method: 'POST' });
     } catch {
@@ -189,80 +240,233 @@ const ConsoleApp: React.FC = () => {
 
   const watchlistOn = overview ? overview.guild.watchlistExpansion : true;
   const visibleNav = navItems.filter(
-    (item) => (!item.adminOnly || overview?.guild.isAdmin) && (!item.requiresWatchlist || watchlistOn)
+    (item) => (!item.adminOnly || effectiveIsAdmin) && (!item.requiresWatchlist || watchlistOn)
   );
   const canLogin = backendStatus === 'ready' && auth?.oauthConfigured !== false;
 
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 h-16 border-b border-[var(--pf-border)] bg-[var(--pf-card)] px-4 sm:px-6 flex items-center justify-between">
-        <div className="flex items-center gap-3">
+      <header className="sticky top-0 z-30 h-14 sm:h-16 border-b border-[var(--pf-border)] bg-[var(--pf-card)] px-3 sm:px-6 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             onClick={() => setSelectedGuildId(null)}
-            className="flex items-center gap-2.5 cursor-pointer"
+            className="flex items-center gap-2 sm:gap-2.5 min-w-0 cursor-pointer"
           >
             <img
               src="/logo.jpg"
               alt="PerfectOddsBot"
-              className="w-9 h-9 rounded-full object-cover ring-1 ring-primary-500/40"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover ring-1 ring-primary-500/40 shrink-0"
             />
-            <div className="text-left">
-              <div className="pf-display font-bold text-sm leading-none">
+            <div className="text-left min-w-0">
+              <div className="pf-display font-bold text-xs sm:text-sm leading-none tracking-[0.08em] sm:tracking-[0.14em] truncate">
                 PerfectOdds<span className="text-primary-500">Bot</span>
               </div>
             </div>
           </button>
 
           {overview && (
-            <div className="hidden md:flex items-center gap-2 pl-4 ml-2 border-l border-[var(--pf-border)] text-sm">
+            <div className="hidden md:flex items-center gap-2 pl-4 ml-2 border-l border-[var(--pf-border)] text-sm min-w-0">
               <button
                 onClick={() => setSelectedGuildId(null)}
-                className="text-[var(--pf-muted)] hover:text-primary-400 inline-flex items-center gap-1 cursor-pointer"
+                className="text-[var(--pf-muted)] hover:text-primary-400 inline-flex items-center gap-1 cursor-pointer shrink-0"
               >
                 <ChevronLeft className="w-4 h-4" /> Servers
               </button>
-              <span className="text-[var(--pf-muted)]">/</span>
-              <span className="font-semibold">{overview.guild.name}</span>
+              <span className="text-[var(--pf-muted)] shrink-0">/</span>
+              <span className="font-semibold truncate">{overview.guild.name}</span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={toggle}
-            className="p-2 rounded-md border border-[var(--pf-border)] hover:border-primary-500 transition cursor-pointer"
+            className="min-w-[36px] min-h-[36px] p-2 rounded-md border border-[var(--pf-border)] hover:border-primary-500 transition cursor-pointer flex items-center justify-center"
             title="Toggle Light / Dark theme"
+            aria-label="Toggle Light / Dark theme"
           >
             {mode === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
 
           {auth?.authenticated && auth.user ? (
-            <div className="flex items-center gap-2.5">
-              <div className="flex items-center gap-2 pf-card px-2.5 py-1">
-                {auth.user.avatarUrl && (
-                  <img src={auth.user.avatarUrl} alt={auth.user.displayName} className="w-6 h-6 rounded-full" />
-                )}
-                <span className="text-xs font-medium hidden sm:inline">{auth.user.displayName}</span>
-              </div>
+            <div className="relative" ref={profileMenuRef}>
               <button
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1 text-xs text-[var(--pf-muted)] hover:text-red-400 cursor-pointer"
+                type="button"
+                onClick={() => setProfileMenuOpen((open) => !open)}
+                aria-expanded={profileMenuOpen}
+                aria-haspopup="menu"
+                title={viewAsMember ? 'Previewing as Member — click to switch view or server' : 'Switch server or account'}
+                className={`flex items-center gap-2 pf-card px-2 sm:px-2.5 py-1 min-h-[36px] hover:border-primary-500 transition cursor-pointer ${
+                  viewAsMember ? 'border-amber-400/70 bg-pf-heat/10' : ''
+                }`}
               >
-                <LogOut className="w-4 h-4" /> <span className="hidden sm:inline">Log out</span>
+                {auth.user.avatarUrl ? (
+                  <img
+                    src={auth.user.avatarUrl}
+                    alt={auth.user.displayName}
+                    className="w-6 h-6 rounded-full object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-6 h-6 rounded-full bg-primary-500/20 text-primary-400 flex items-center justify-center text-[10px] font-bold shrink-0">
+                    {auth.user.displayName.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <span className="text-xs font-medium hidden sm:inline max-w-[120px] truncate">
+                  {auth.user.displayName}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-[var(--pf-muted)] transition-transform ${
+                    profileMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
+
+              {profileMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] pf-card shadow-xl z-50 overflow-hidden"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-[var(--pf-border)] bg-[var(--pf-card-alt)] flex items-center gap-2.5">
+                    {auth.user.avatarUrl ? (
+                      <img
+                        src={auth.user.avatarUrl}
+                        alt={auth.user.displayName}
+                        className="w-9 h-9 rounded-full object-cover ring-1 ring-primary-500/30 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-full bg-primary-500/20 text-primary-400 flex items-center justify-center text-xs font-bold shrink-0">
+                        {auth.user.displayName.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{auth.user.displayName}</div>
+                      <div className="text-[11px] text-[var(--pf-muted)] truncate">@{auth.user.username}</div>
+                    </div>
+                  </div>
+
+                  <div className="py-1.5">
+                    <div className="px-3.5 py-1 pf-micro text-[var(--pf-muted)]">Switch Server</div>
+                    {guilds.length === 0 ? (
+                      <div className="px-3.5 py-2 text-xs text-[var(--pf-muted)]">No mutual servers found</div>
+                    ) : (
+                      <div className="max-h-60 overflow-y-auto">
+                        {guilds.map((g) => {
+                          const isCurrent = g.id === selectedGuildId;
+                          return (
+                            <button
+                              key={g.id}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setSelectedGuildId(g.id);
+                                setTab('overview');
+                                setProfileMenuOpen(false);
+                              }}
+                              className={`w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-xs transition cursor-pointer ${
+                                isCurrent
+                                  ? 'bg-primary-500/15 text-primary-500 dark:text-primary-400 font-semibold'
+                                  : 'hover:bg-[var(--pf-card-alt)]'
+                              }`}
+                            >
+                              {g.iconUrl ? (
+                                <img
+                                  src={g.iconUrl}
+                                  alt={g.name}
+                                  className="w-6 h-6 rounded-md object-cover shrink-0"
+                                />
+                              ) : (
+                                <div className="w-6 h-6 rounded-md bg-tertiary-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                                  {g.name.slice(0, 2).toUpperCase()}
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate">{g.name}</div>
+                                <div className="text-[10px] text-[var(--pf-muted)] font-normal">
+                                  {g.isOwner ? 'Owner' : g.isAdmin ? 'Admin' : 'Member'}
+                                </div>
+                              </div>
+                              {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedGuildId && isRealAdmin && (
+                    <div className="border-t border-[var(--pf-border)] py-1">
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={viewAsMember}
+                        onClick={() => {
+                          setViewAsMember((prev) => !prev);
+                          setProfileMenuOpen(false);
+                        }}
+                        className={`w-full px-3.5 py-2 text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                          viewAsMember
+                            ? 'bg-amber-100 dark:bg-pf-heat/15 text-amber-900 dark:text-amber-300 font-semibold'
+                            : 'text-[var(--pf-text)] hover:bg-[var(--pf-card-alt)]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          {viewAsMember ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          View as Member
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className={`w-7 h-4 rounded-full relative transition-colors shrink-0 ${
+                            viewAsMember ? 'bg-amber-500' : 'bg-[var(--pf-divider)]'
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 w-3 h-3 rounded-full bg-white shadow transition-transform ${
+                              viewAsMember ? 'translate-x-3.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="border-t border-[var(--pf-border)] py-1">
+                    {selectedGuildId && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSelectedGuildId(null);
+                          setProfileMenuOpen(false);
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs text-[var(--pf-muted)] hover:text-[var(--pf-text)] hover:bg-[var(--pf-card-alt)] flex items-center gap-2 transition cursor-pointer"
+                      >
+                        <Server className="w-3.5 h-3.5" /> All Servers
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleLogout}
+                      className="w-full px-3.5 py-2 text-left text-xs text-red-400 hover:bg-pf-loss/10 flex items-center gap-2 transition cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" /> Log out
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : canLogin ? (
             <a
               href="/auth/discord/login"
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
+              className="hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
             >
               <LogIn className="w-4 h-4" /> Login with Discord
             </a>
           ) : (
             <button
               disabled
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary-500/40 text-white/75 text-xs font-semibold px-3.5 py-2 cursor-not-allowed"
+              className="hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500/40 text-white/75 text-xs font-semibold px-3.5 py-2 cursor-not-allowed"
             >
               {backendStatus === 'loading' || backendStatus === 'unreachable' ? (
                 <>
@@ -286,25 +490,25 @@ const ConsoleApp: React.FC = () => {
             <span>Loading console...</span>
           </div>
         ) : !auth?.authenticated ? (
-          <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-12 sm:py-16">
-            <div className="w-full max-w-4xl space-y-10">
+          <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-6 sm:py-16">
+            <div className="w-full max-w-4xl space-y-6 sm:space-y-10">
               {/* Hero */}
-              <div className="relative overflow-hidden pf-card p-8 sm:p-12 text-center">
+              <div className="relative overflow-hidden pf-card p-5 sm:p-12 text-center">
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[420px] h-[220px] rounded-full bg-primary-500/15 blur-3xl"
                 />
 
-                <div className="relative flex flex-col items-center max-w-xl mx-auto space-y-5">
+                <div className="relative flex flex-col items-center max-w-xl mx-auto space-y-4 sm:space-y-5">
                   <img
                     src="/logo.jpg"
                     alt="PerfectOddsBot Logo"
-                    className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover shadow-xl ring-2 ring-primary-500/60"
+                    className="w-20 h-20 sm:w-28 sm:h-28 rounded-full object-cover shadow-xl ring-2 ring-primary-500/60"
                   />
 
                   <div className="space-y-2.5">
                     <div className="pf-micro text-primary-400">Discord Server Console</div>
-                    <h1 className="pf-display text-3xl sm:text-4xl font-extrabold tracking-wider">
+                    <h1 className="pf-display text-[1.4rem] sm:text-4xl font-extrabold tracking-[0.09em] sm:tracking-[0.14em]">
                       PerfectOdds<span className="text-primary-500">Bot</span>
                     </h1>
                     <p className="text-sm sm:text-base text-[var(--pf-muted)] leading-relaxed">
@@ -314,12 +518,12 @@ const ConsoleApp: React.FC = () => {
                   </div>
 
                   {backendStatus === 'unreachable' && (
-                    <div className="w-full rounded-lg bg-pf-heat/15 border border-pf-heat/40 px-4 py-3 text-left text-xs sm:text-sm text-amber-300 flex flex-wrap items-center justify-between gap-3">
+                    <div className="w-full rounded-lg bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 px-4 py-3 text-left text-xs sm:text-sm text-amber-900 dark:text-amber-300 flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-start gap-2.5 min-w-0">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
                         <div>
                           <div className="font-semibold">API server isn&apos;t reachable on :8080 yet</div>
-                          <div className="text-xs text-amber-200/80 mt-0.5">
+                          <div className="text-xs text-amber-800/90 dark:text-amber-200/80 mt-0.5">
                             Waiting for the Go bot backend to start (check the Launch Bot terminal if it stays offline). Retrying automatically...
                           </div>
                         </div>
@@ -327,7 +531,7 @@ const ConsoleApp: React.FC = () => {
                       <button
                         onClick={() => void checkSession(true)}
                         disabled={retrying}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/40 hover:border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-200 transition cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-amber-700/40 dark:border-amber-400/40 hover:border-amber-800 dark:hover:border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200 transition cursor-pointer disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} />
                         Retry
@@ -336,13 +540,13 @@ const ConsoleApp: React.FC = () => {
                   )}
 
                   {backendStatus === 'ready' && auth && !auth.oauthConfigured && (
-                    <div className="w-full text-xs rounded-lg bg-pf-heat/15 border border-pf-heat/40 p-3.5 text-amber-300">
+                    <div className="w-full text-xs rounded-lg bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 p-3.5 text-amber-900 dark:text-amber-300">
                       Set <code>DISCORD_CLIENT_ID</code> and <code>DISCORD_CLIENT_SECRET</code> in your <code>.env</code> to enable Discord login.
                     </div>
                   )}
 
                   {authErrorParam === 'cancelled' && (
-                    <div className="w-full text-xs rounded-lg bg-pf-loss/15 border border-pf-loss/40 p-3 text-red-300">
+                    <div className="w-full text-xs rounded-lg bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-3 text-red-800 dark:text-red-300">
                       Discord sign-in was cancelled. Click below whenever you&apos;re ready to try again.
                     </div>
                   )}
@@ -384,7 +588,7 @@ const ConsoleApp: React.FC = () => {
           </main>
         ) : !selectedGuildId ? (
           <main className="flex-1 p-5 sm:p-8 space-y-5">
-            {error && <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-4 py-2.5 text-sm text-red-400">{error}</div>}
+            {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
             <div>
               <div className="pf-micro text-primary-400">Your Servers</div>
               <h1 className="pf-display text-2xl font-bold mt-1">Select a Discord Server</h1>
@@ -449,7 +653,13 @@ const ConsoleApp: React.FC = () => {
                   <div className="min-w-0">
                     <div className="font-semibold text-sm truncate">{overview.guild.name}</div>
                     <div className="text-[11px] text-[var(--pf-muted)]">
-                      {overview.guild.isOwner ? 'Owner' : overview.guild.isAdmin ? 'Admin' : 'Member'}
+                      {viewAsMember
+                        ? 'Member (Preview)'
+                        : overview.guild.isOwner
+                        ? 'Owner'
+                        : overview.guild.isAdmin
+                        ? 'Admin'
+                        : 'Member'}
                     </div>
                   </div>
                 </div>
@@ -482,14 +692,32 @@ const ConsoleApp: React.FC = () => {
               })}
             </aside>
 
-            <main className="flex-1 min-w-0 p-4 sm:p-6 space-y-5">
+            <main className="flex-1 min-w-0 p-4 sm:p-6 space-y-4 sm:space-y-5">
+              {viewAsMember && isRealAdmin && (
+                <div className="rounded-md bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 px-3.5 py-2 text-xs text-amber-900 dark:text-amber-300 flex items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      <strong>Previewing as Member</strong> — admin controls are hidden
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setViewAsMember(false)}
+                    className="shrink-0 rounded border border-amber-700/40 dark:border-amber-500/40 hover:bg-amber-200/70 dark:hover:bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer"
+                  >
+                    Exit Preview
+                  </button>
+                </div>
+              )}
+
               {/* Mobile horizontal nav */}
-              <div className="flex lg:hidden gap-1.5 overflow-x-auto pb-1">
+              <div className="flex lg:hidden gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4 pb-1">
                 {visibleNav.map((item) => (
                   <button
                     key={item.key}
                     onClick={() => setTab(item.key)}
-                    className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold cursor-pointer ${
                       tab === item.key ? 'bg-primary-500 text-white' : 'pf-card text-[var(--pf-muted)]'
                     }`}
                   >
@@ -501,7 +729,7 @@ const ConsoleApp: React.FC = () => {
 
               {!overview ? (
                 error ? (
-                  <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400 flex items-center justify-between gap-3">
+                  <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400 flex items-center justify-between gap-3">
                     <span>{error}</span>
                     <button
                       onClick={() => loadOverview(selectedGuildId)}
@@ -513,45 +741,45 @@ const ConsoleApp: React.FC = () => {
                 ) : (
                   <div className="text-center py-12 text-sm text-[var(--pf-muted)]">Loading server dashboard...</div>
                 )
-              ) : (
+              ) : effectiveOverview ? (
                 <div key={selectedGuildId} className="space-y-5">
                   {tab === 'overview' && (
                     <OverviewTab
-                      overview={overview}
+                      overview={effectiveOverview}
                       onRefresh={() => loadOverview(selectedGuildId)}
                       onJumpSettings={() => setTab('settings')}
                     />
                   )}
-                  {tab === 'watchlist' && overview.guild.watchlistExpansion && (
+                  {tab === 'watchlist' && effectiveOverview.guild.watchlistExpansion && (
                     <WatchlistTab
                       guildId={selectedGuildId}
-                      isAdmin={overview.guild.isAdmin}
+                      isAdmin={effectiveIsAdmin}
                       currentUserId={auth.user?.id || ''}
                     />
                   )}
-                  {tab === 'insights' && overview.guild.watchlistExpansion && <InsightsTab guildId={selectedGuildId} />}
-                  {tab === 'polls' && overview.guild.watchlistExpansion && (
-                    <PollsTab guildId={selectedGuildId} isAdmin={overview.guild.isAdmin} />
+                  {tab === 'insights' && effectiveOverview.guild.watchlistExpansion && <InsightsTab guildId={selectedGuildId} />}
+                  {tab === 'polls' && effectiveOverview.guild.watchlistExpansion && (
+                    <PollsTab guildId={selectedGuildId} isAdmin={effectiveIsAdmin} />
                   )}
                   {tab === 'activity' && <ActivityTab guildId={selectedGuildId} />}
                   {tab === 'betting' && (
                     <BettingTab
                       guildId={selectedGuildId}
-                      isAdmin={overview.guild.isAdmin}
-                      premiumEnabled={overview.guild.premiumEnabled}
-                      watchlistExpansion={overview.guild.watchlistExpansion}
+                      isAdmin={effectiveIsAdmin}
+                      premiumEnabled={effectiveOverview.guild.premiumEnabled}
+                      watchlistExpansion={effectiveOverview.guild.watchlistExpansion}
                     />
                   )}
                   {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}
                   {tab === 'cards' && <CardsTab guildId={selectedGuildId} />}
-                  {tab === 'settings' && overview.guild.isAdmin && (
+                  {tab === 'settings' && effectiveIsAdmin && (
                     <SettingsTab
                       guildId={selectedGuildId}
                       onSettingsSaved={() => loadOverview(selectedGuildId)}
                     />
                   )}
                 </div>
-              )}
+              ) : null}
             </main>
           </>
         )}
@@ -559,7 +787,7 @@ const ConsoleApp: React.FC = () => {
 
       {/* Signature PerfectFall Crimson Footer */}
       <footer className="bg-secondary-500 text-white mt-auto">
-        <div className="max-w-[1280px] mx-auto px-6 py-5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="pf-display font-bold tracking-widest text-primary-300">
             PERFECTFALL • PERFECTODDSBOT
           </div>

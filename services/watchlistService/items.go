@@ -298,6 +298,41 @@ func UpdateItemStatus(db *gorm.DB, guildID string, list *models.WatchlistList, i
 	return nil
 }
 
+// resolveListAndItem resolves the target list and watchlist item for slash commands.
+// When the user picked an item from Discord autocomplete (`id:<num>`) and left `list` blank,
+// it automatically resolves to the list that owns that item (within the same guild or user's personal list).
+func resolveListAndItem(db *gorm.DB, guild *models.Guild, userID string, listArg string, itemArg string) (*models.WatchlistList, *models.WatchlistItem, error) {
+	trimmedItem := strings.TrimSpace(itemArg)
+	if trimmedItem == "" {
+		return nil, nil, errors.New("please specify an item")
+	}
+
+	// Autocomplete selection (`id:<itemID>`) with no explicit list override: resolve item + its owning list directly.
+	if strings.TrimSpace(listArg) == "" && strings.HasPrefix(trimmedItem, "id:") {
+		if id, err := strconv.ParseUint(strings.TrimPrefix(trimmedItem, "id:"), 10, 64); err == nil {
+			var item models.WatchlistItem
+			if qErr := db.Preload("Tags").Preload("List").First(&item, id).Error; qErr == nil && item.List.ID > 0 {
+				if (!item.List.IsPersonal && item.GuildID == guild.GuildID) ||
+					(item.List.IsPersonal && item.List.OwnerDiscordID == userID) {
+					listCopy := item.List
+					return &listCopy, &item, nil
+				}
+			}
+			return nil, nil, errors.New("could not find that item on this server")
+		}
+	}
+
+	list, err := ResolveTargetList(db, guild, userID, listArg)
+	if err != nil {
+		return nil, nil, err
+	}
+	item, err := lookupListItem(db, list.ID, trimmedItem)
+	if err != nil {
+		return nil, nil, err
+	}
+	return list, item, nil
+}
+
 func lookupListItem(db *gorm.DB, listID uint, itemArg string) (*models.WatchlistItem, error) {
 	trimmed := strings.TrimSpace(itemArg)
 	if trimmed == "" {
@@ -305,10 +340,38 @@ func lookupListItem(db *gorm.DB, listID uint, itemArg string) (*models.Watchlist
 	}
 
 	var item models.WatchlistItem
+
+	// Explicit autocomplete ID (`id:<num>`): strictly resolve by ID and NEVER fall back to title substring matching.
+	if strings.HasPrefix(trimmed, "id:") {
+		idStr := strings.TrimPrefix(trimmed, "id:")
+		id, err := strconv.ParseUint(idStr, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid item reference `%s`", trimmed)
+		}
+		if err := db.Preload("Tags").Where("id = ? AND list_id = ?", id, listID).First(&item).Error; err == nil {
+			return &item, nil
+		}
+		var other models.WatchlistItem
+		if err := db.Preload("List").First(&other, id).Error; err == nil && other.List.ID > 0 {
+			return nil, fmt.Errorf("**%s** is on **%s**, not the selected list — omit `list` or pick the title from that list", other.Title, other.List.Name)
+		}
+		return nil, errors.New("could not find that item on that list")
+	}
+
+	// Plain numeric string: try ID on this list, then exact title match (e.g. "1917", "300"),
+	// and NEVER fall through to substring LIKE (which would match "49" to "Blade Runner 2049").
 	if id, err := strconv.ParseUint(trimmed, 10, 64); err == nil {
 		if err := db.Preload("Tags").Where("id = ? AND list_id = ?", id, listID).First(&item).Error; err == nil {
 			return &item, nil
 		}
+		if err := db.Preload("Tags").Where("list_id = ? AND LOWER(title) = LOWER(?)", listID, trimmed).First(&item).Error; err == nil {
+			return &item, nil
+		}
+		var other models.WatchlistItem
+		if err := db.Preload("List").First(&other, id).Error; err == nil && other.List.ID > 0 {
+			return nil, fmt.Errorf("**%s** is on **%s**, not the selected list — omit `list` or pick the title from that list", other.Title, other.List.Name)
+		}
+		return nil, fmt.Errorf("could not find `%s` on that list", trimmed)
 	}
 
 	if err := db.Preload("Tags").Where("list_id = ? AND LOWER(title) = LOWER(?)", listID, trimmed).First(&item).Error; err == nil {
@@ -465,13 +528,7 @@ func handleRemove(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 	m := optionMap(opts)
 	userID, username := interactionUser(i)
 
-	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
-	if err != nil {
-		respondEphemeral(s, i, err.Error())
-		return
-	}
-
-	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
+	list, item, err := resolveListAndItem(db, guild, userID, getStringOpt(m, "list"), getStringOpt(m, "item"))
 	if err != nil {
 		respondEphemeral(s, i, err.Error())
 		return
@@ -489,13 +546,7 @@ func handleStatus(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 	m := optionMap(opts)
 	userID, username := interactionUser(i)
 
-	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
-	if err != nil {
-		respondEphemeral(s, i, err.Error())
-		return
-	}
-
-	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
+	list, item, err := resolveListAndItem(db, guild, userID, getStringOpt(m, "list"), getStringOpt(m, "item"))
 	if err != nil {
 		respondEphemeral(s, i, err.Error())
 		return
@@ -514,13 +565,7 @@ func handleTag(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	m := optionMap(opts)
 	userID, username := interactionUser(i)
 
-	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
-	if err != nil {
-		respondEphemeral(s, i, err.Error())
-		return
-	}
-
-	item, err := lookupListItem(db, list.ID, getStringOpt(m, "item"))
+	list, item, err := resolveListAndItem(db, guild, userID, getStringOpt(m, "list"), getStringOpt(m, "item"))
 	if err != nil {
 		respondEphemeral(s, i, err.Error())
 		return

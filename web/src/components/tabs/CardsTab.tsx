@@ -30,7 +30,7 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
   }, [guildId]);
 
   if (loading) return <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading cards...</div>;
-  if (error) return <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>;
+  if (error) return <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400">{error}</div>;
 
   return (
     <div className="space-y-5">
@@ -52,7 +52,7 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
               <span
                 key={exp.name}
                 className={`px-2.5 py-1 rounded font-semibold ${
-                  exp.on ? 'bg-pf-win/20 text-green-400' : 'bg-tertiary-700 text-[var(--pf-muted)]'
+                  exp.on ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400' : 'bg-tertiary-700 text-tertiary-200 dark:text-[var(--pf-muted)]'
                 }`}
               >
                 {exp.name}: {exp.on ? 'ON' : 'OFF'}
@@ -94,7 +94,7 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
         ) : (
           <div className="pf-card divide-y divide-[var(--pf-border)]">
             {history.map((h) => (
-              <div key={h.ID} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+              <div key={h.ID} className="px-3.5 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
                 <div>
                   <span className="font-semibold text-primary-400">{h.CardName}</span>
                   {h.PointsDelta !== 0 && (
@@ -103,7 +103,7 @@ export const CardsTab: React.FC<Props> = ({ guildId }) => {
                     </span>
                   )}
                 </div>
-                <span className="text-[var(--pf-muted)] font-mono">{new Date(h.CreatedAt).toLocaleString()}</span>
+                <span className="text-[11px] sm:text-xs text-[var(--pf-muted)] font-mono">{new Date(h.CreatedAt).toLocaleString()}</span>
               </div>
             ))}
           </div>

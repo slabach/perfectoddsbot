@@ -363,3 +363,76 @@ func TestFindDuplicateOnList_UsesGORMColumnIMDbID(t *testing.T) {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 }
+
+func TestLookupListItem_NumericIDNeverMatchesSubstringTitle(t *testing.T) {
+	t.Run("autocomplete id:49 on wrong list returns cross-list error and never runs LIKE", func(t *testing.T) {
+		db, mock, cleanup := openWatchlistMockDB(t)
+		defer cleanup()
+
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE .*id = \\? AND list_id = \\?").
+			WithArgs(uint64(49), uint(9), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "title"}))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE `watchlist_items`.`id` = \\?").
+			WithArgs(uint64(49), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "title"}).AddRow(49, 1, "Top Gun"))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_lists` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(1, "Watchlist"))
+
+		_, err := lookupListItem(db, 9, "id:49")
+		if err == nil || !strings.Contains(err.Error(), "Top Gun") || !strings.Contains(err.Error(), "Watchlist") {
+			t.Fatalf("expected cross-list error mentioning Top Gun & Watchlist, got %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("plain numeric 49 never falls through to LIKE '%49%' (Blade Runner 2049)", func(t *testing.T) {
+		db, mock, cleanup := openWatchlistMockDB(t)
+		defer cleanup()
+
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE .*id = \\? AND list_id = \\?").
+			WithArgs(uint64(49), uint(9), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "title"}))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE .*LOWER\\(title\\) = LOWER\\(\\?\\)").
+			WithArgs(uint(9), "49", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "title"}))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE `watchlist_items`.`id` = \\?").
+			WithArgs(uint64(49), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "title"}))
+
+		_, err := lookupListItem(db, 9, "49")
+		if err == nil || !strings.Contains(err.Error(), "could not find") {
+			t.Fatalf("expected not-found error without LIKE match, got %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("resolveListAndItem with blank listArg resolves autocomplete id directly to its owning list", func(t *testing.T) {
+		db, mock, cleanup := openWatchlistMockDB(t)
+		defer cleanup()
+
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_items` WHERE `watchlist_items`.`id` = \\?").
+			WithArgs(uint64(88), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "guild_id", "title"}).
+				AddRow(88, 9, "g1", "Top Gun"))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_lists` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "name", "is_personal"}).
+				AddRow(9, "g1", "test list", false))
+		mock.ExpectQuery("SELECT \\* FROM `watchlist_item_tags` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"watchlist_item_id", "watchlist_tag_id"}))
+
+		list, item, err := resolveListAndItem(db, &models.Guild{GuildID: "g1"}, "u1", "", "id:88")
+		if err != nil {
+			t.Fatalf("resolveListAndItem failed: %v", err)
+		}
+		if list.Name != "test list" || item.Title != "Top Gun" {
+			t.Fatalf("unexpected resolution: list=%q item=%q", list.Name, item.Title)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}

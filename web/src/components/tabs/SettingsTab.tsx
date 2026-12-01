@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Lock, Pencil, Plus, Save, Search, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { GuildSettingsPayload, TeamOption, WatchlistList } from '../../types';
+import { useConfirm } from '../ConfirmDialog';
 
 interface Props {
   guildId: string;
@@ -85,6 +86,7 @@ function listToForm(l: WatchlistList): ListFormState {
 }
 
 export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
+  const confirmDialog = useConfirm();
   const [data, setData] = useState<GuildSettingsPayload | null>(null);
   const [lists, setLists] = useState<WatchlistList[]>([]);
   const [teams, setTeams] = useState<TeamOption[]>([]);
@@ -323,7 +325,14 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
   };
 
   const handleDeleteList = async (list: WatchlistList) => {
-    if (!confirm(`Delete list "${list.Name}" and all its items?`)) return;
+    const ok = await confirmDialog({
+      eyebrow: 'Delete Watchlist',
+      title: `Delete "${list.Name}"?`,
+      message: `Permanently delete the list "${list.Name}" and all of its items? This cannot be undone.`,
+      confirmLabel: 'Delete List',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await apiFetch(`/api/guilds/${guildId}/lists/${list.ID}`, { method: 'DELETE' });
       if (editingListId === list.ID) setEditingListId(null);
@@ -571,7 +580,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
 
   if (!data) {
     return error ? (
-      <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 p-4 text-sm text-red-400">{error}</div>
+      <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400">{error}</div>
     ) : (
       <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading settings...</div>
     );
@@ -601,17 +610,17 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
 
   return (
     <div className="space-y-6">
-      {banner && <div className="rounded-md bg-pf-win/15 border border-pf-win/40 px-4 py-2.5 text-sm text-green-400">{banner}</div>}
-      {error && <div className="rounded-md bg-pf-loss/15 border border-pf-loss/40 px-4 py-2.5 text-sm text-red-400">{error}</div>}
+      {banner && <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">{banner}</div>}
+      {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
 
       <form onSubmit={handleSaveSettings} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Sticky Server Settings Action Bar */}
-        <div className="lg:col-span-2 sticky top-[72px] z-20 pf-card px-5 py-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="lg:col-span-2 sticky top-[60px] sm:top-[72px] z-20 pf-card px-4 sm:px-5 py-3 sm:py-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <h2 className="pf-display text-sm font-bold">Server Settings</h2>
               {dirty && (
-                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-pf-heat/20 text-amber-600 dark:text-amber-300">
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-100 dark:bg-pf-heat/20 text-amber-900 dark:text-amber-300">
                   Unsaved changes
                 </span>
               )}
@@ -623,7 +632,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
           <button
             disabled={saving}
             type="submit"
-            className="inline-flex items-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2 transition cursor-pointer shrink-0"
+            className="w-full sm:w-auto justify-center inline-flex items-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2 transition cursor-pointer shrink-0"
           >
             <Save className="w-4 h-4" /> {saving ? 'Saving...' : 'Save Server Settings'}
           </button>
@@ -800,7 +809,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
                   <span
                     className={`shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
                       exp.enabled
-                        ? 'bg-pf-win/20 text-green-400'
+                        ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
                         : 'bg-tertiary-700/60 text-[var(--pf-muted)]'
                     }`}
                   >
@@ -825,7 +834,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, onSettingsSaved }) => {
             <span
               className={`shrink-0 text-[10px] font-bold uppercase px-2.5 py-1 rounded inline-flex items-center gap-1 ${
                 s.premiumEnabled
-                  ? 'bg-pf-win/20 text-green-400'
+                  ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
                   : 'bg-tertiary-700/60 text-[var(--pf-muted)]'
               }`}
             >

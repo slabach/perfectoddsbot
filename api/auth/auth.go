@@ -24,11 +24,13 @@ import (
 )
 
 const (
-	SessionCookieName = "pob_session"
-	oauthStateCookie  = "pob_oauth_state"
-	discordAPIBase    = "https://discord.com/api/v10"
-	discordAdminBit   = int64(0x8)
-	guildCacheTTL     = 2 * time.Minute
+	SessionCookieName    = "pob_session"
+	oauthStateCookie     = "pob_oauth_state"
+	discordAPIBase       = "https://discord.com/api/v10"
+	discordAdminBit      = int64(0x8)
+	guildCacheTTL        = 10 * time.Minute
+	guildStaleTTL        = 30 * time.Minute
+	guildRateLimitBackoff = 30 * time.Second
 )
 
 type ctxKey string
@@ -70,8 +72,15 @@ type GuildRequestContext struct {
 }
 
 type cachedGuildEntry struct {
-	guilds    []MutualGuild
-	expiresAt time.Time
+	guilds     []MutualGuild
+	expiresAt  time.Time
+	staleUntil time.Time
+}
+
+type guildFetchCall struct {
+	done   chan struct{}
+	guilds []MutualGuild
+	err    error
 }
 
 type Manager struct {
@@ -83,7 +92,9 @@ type Manager struct {
 	ClientSecret  string
 	SessionSecret []byte
 
-	guildCache sync.Map
+	guildCache    sync.Map
+	guildFetchMu  sync.Mutex
+	guildInFlight map[string]*guildFetchCall
 }
 
 func RandomHex(nBytes int) string {
@@ -364,22 +375,87 @@ func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Manager) FetchUserMutualGuilds(sess *SessionData) ([]MutualGuild, error) {
+	now := time.Now()
 	if raw, ok := m.guildCache.Load(sess.UserID); ok {
 		entry := raw.(cachedGuildEntry)
-		if time.Now().Before(entry.expiresAt) {
+		if now.Before(entry.expiresAt) {
 			return entry.guilds, nil
 		}
 	}
 
+	// Deduplicate concurrent refreshes for the same user (e.g. tabs firing 2-3 API calls via Promise.all)
+	// so parallel requests never stampede Discord's /users/@me/guilds rate limit.
+	m.guildFetchMu.Lock()
+	if raw, ok := m.guildCache.Load(sess.UserID); ok {
+		entry := raw.(cachedGuildEntry)
+		if time.Now().Before(entry.expiresAt) {
+			m.guildFetchMu.Unlock()
+			return entry.guilds, nil
+		}
+	}
+	if m.guildInFlight == nil {
+		m.guildInFlight = make(map[string]*guildFetchCall)
+	}
+	if existing, ok := m.guildInFlight[sess.UserID]; ok {
+		m.guildFetchMu.Unlock()
+		<-existing.done
+		return existing.guilds, existing.err
+	}
+	call := &guildFetchCall{done: make(chan struct{})}
+	m.guildInFlight[sess.UserID] = call
+	m.guildFetchMu.Unlock()
+
+	defer func() {
+		m.guildFetchMu.Lock()
+		delete(m.guildInFlight, sess.UserID)
+		m.guildFetchMu.Unlock()
+		close(call.done)
+	}()
+
+	call.guilds, call.err = m.fetchUserMutualGuildsUncached(sess)
+	return call.guilds, call.err
+}
+
+func (m *Manager) staleGuildsFallback(userID string) ([]MutualGuild, bool) {
+	raw, ok := m.guildCache.Load(userID)
+	if !ok {
+		return nil, false
+	}
+	entry := raw.(cachedGuildEntry)
+	now := time.Now()
+	if now.After(entry.staleUntil) {
+		return nil, false
+	}
+	// Briefly back off before hammering Discord again on 429 / transient upstream errors.
+	entry.expiresAt = now.Add(guildRateLimitBackoff)
+	m.guildCache.Store(userID, entry)
+	return entry.guilds, true
+}
+
+func (m *Manager) fetchUserMutualGuildsUncached(sess *SessionData) ([]MutualGuild, error) {
+	client := m.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+
 	req, _ := http.NewRequest(http.MethodGet, discordAPIBase+"/users/@me/guilds", nil)
 	req.Header.Set("Authorization", "Bearer "+sess.AccessToken)
-	resp, err := m.HTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
+		if stale, ok := m.staleGuildsFallback(sess.UserID); ok {
+			return stale, nil
+		}
 		return nil, fmt.Errorf("failed contacting Discord guilds endpoint: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		// Fail closed on 401/403 (revoked/invalid Discord token), but serve stale cache on 429 or 5xx.
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			if stale, ok := m.staleGuildsFallback(sess.UserID); ok {
+				return stale, nil
+			}
+		}
 		return nil, fmt.Errorf("Discord guilds endpoint returned %d", resp.StatusCode)
 	}
 
@@ -422,9 +498,11 @@ func (m *Manager) FetchUserMutualGuilds(sess *SessionData) ([]MutualGuild, error
 		})
 	}
 
+	now := time.Now()
 	m.guildCache.Store(sess.UserID, cachedGuildEntry{
-		guilds:    mutual,
-		expiresAt: time.Now().Add(guildCacheTTL),
+		guilds:     mutual,
+		expiresAt:  now.Add(guildCacheTTL),
+		staleUntil: now.Add(guildStaleTTL),
 	})
 	return mutual, nil
 }
