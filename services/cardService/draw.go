@@ -389,6 +389,8 @@ func DrawCard(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 	}
 
 	user.CardDrawCount++
+	user.TotalCardsDrawn++
+	user.LastActiveAt = &now
 
 	if err := tx.Save(&user).Error; err != nil {
 		tx.Rollback()
@@ -474,6 +476,25 @@ func DrawCard(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 		tx.Rollback()
 		common.SendError(s, i, err, db)
 		return
+	}
+
+	drawRarity := card.CardRarity.Name
+	if drawRarity == "" {
+		drawRarity = card.Rarity
+	}
+	drawRecord := models.CardDrawHistory{
+		GuildID:       guildID,
+		UserDiscordID: userID,
+		Username:      username,
+		CardID:        card.ID,
+		CardCode:      card.Code,
+		CardName:      card.Name,
+		Rarity:        drawRarity,
+		Expansion:     card.Expansion,
+		Cost:          drawCardCost,
+	}
+	if err := tx.Create(&drawRecord).Error; err != nil {
+		log.Printf("Error recording card draw history: %v", err)
 	}
 
 	if err := processRoyaltyPayment(tx, card, cards.RoyaltyGuildID); err != nil {

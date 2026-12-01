@@ -359,9 +359,9 @@ func TestHandlePlaceWebBetWager_LocksSnapshotsAndCutoffs(t *testing.T) {
 		mock.ExpectQuery("SELECT \\* FROM `users` WHERE .* FOR UPDATE").
 			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points"}).
 				AddRow(10, "u1", "g1", 500.0))
-		// Atomic balance deduction
+		// Atomic balance deduction (now also updates last_active_at)
 		mock.ExpectExec("UPDATE `users` SET").
-			WithArgs(float64(100), "Alice", sqlmock.AnyArg(), uint(10), float64(100)).
+			WithArgs(sqlmock.AnyArg(), float64(100), "Alice", sqlmock.AnyArg(), uint(10), float64(100)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		// Insert BetEntry with snapshotted spread (-3.5)
 		mock.ExpectExec("INSERT INTO `bet_entries`").
@@ -676,6 +676,7 @@ func TestHandleDangerWipeServer(t *testing.T) {
 		for _, tbl := range []string{
 			"user_inventories",
 			"card_play_histories",
+			"card_draw_histories",
 			"users",
 			"error_logs",
 		} {
@@ -948,5 +949,371 @@ func TestHandleGuildCards_FiltersToAffectingOthersAndResolvesPlayer(t *testing.T
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestBotAdminAuth_FailsClosedAndRestrictsAccess(t *testing.T) {
+	t.Run("fails closed when BOT_ADMIN_DISCORD_ID is unset", func(t *testing.T) {
+		mgr := &auth.Manager{
+			SessionSecret: []byte("test-secret-key"),
+			ClientID:      "cid",
+			ClientSecret:  "csec",
+			BaseURL:       "https://bot.perfectfall.com",
+			BotAdminIDs:   nil,
+		}
+		srv := &Server{
+			Auth:     mgr,
+			Handlers: handlers.New(nil, nil, mgr, mgr.BaseURL),
+		}
+		h := srv.Handler()
+
+		tok, _ := mgr.SignSession(&auth.SessionData{
+			UserID:      "177889504701448192",
+			Username:    "owner",
+			DisplayName: "Owner",
+			ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+		})
+
+		// /api/me must NOT expose isBotAdmin when unset
+		reqMe := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		reqMe.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
+		recMe := httptest.NewRecorder()
+		h.ServeHTTP(recMe, reqMe)
+		var meResp map[string]interface{}
+		_ = json.NewDecoder(recMe.Body).Decode(&meResp)
+		if _, exists := meResp["isBotAdmin"]; exists {
+			t.Fatalf("expected isBotAdmin to be omitted when BOT_ADMIN_DISCORD_ID unset, got %+v", meResp)
+		}
+
+		// /api/bot-admin/feeds must return 403
+		reqAdmin := httptest.NewRequest(http.MethodGet, "/api/bot-admin/feeds", nil)
+		reqAdmin.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
+		recAdmin := httptest.NewRecorder()
+		h.ServeHTTP(recAdmin, reqAdmin)
+		if recAdmin.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 when unset, got %d body=%s", recAdmin.Code, recAdmin.Body.String())
+		}
+	})
+
+	t.Run("allows only configured owner and hides flag from everyone else", func(t *testing.T) {
+		mgr := &auth.Manager{
+			SessionSecret: []byte("test-secret-key"),
+			ClientID:      "cid",
+			ClientSecret:  "csec",
+			BaseURL:       "https://bot.perfectfall.com",
+			BotAdminIDs:   auth.ParseBotAdminIDs(" 177889504701448192 "),
+		}
+		srv := &Server{
+			Auth:     mgr,
+			Handlers: handlers.New(nil, nil, mgr, mgr.BaseURL),
+		}
+		h := srv.Handler()
+
+		// Unauthenticated -> 401
+		recUnauth := httptest.NewRecorder()
+		h.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodGet, "/api/bot-admin/feeds", nil))
+		if recUnauth.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 unauthenticated, got %d", recUnauth.Code)
+		}
+
+		// Non-owner -> 403 and no isBotAdmin in /api/me
+		otherTok, _ := mgr.SignSession(&auth.SessionData{
+			UserID:      "999999999",
+			Username:    "someone",
+			DisplayName: "Someone",
+			ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+		})
+		reqOtherMe := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		reqOtherMe.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: otherTok})
+		recOtherMe := httptest.NewRecorder()
+		h.ServeHTTP(recOtherMe, reqOtherMe)
+		var otherMe map[string]interface{}
+		_ = json.NewDecoder(recOtherMe.Body).Decode(&otherMe)
+		if _, exists := otherMe["isBotAdmin"]; exists {
+			t.Fatalf("non-owner /api/me should omit isBotAdmin, got %+v", otherMe)
+		}
+
+		reqOtherAdmin := httptest.NewRequest(http.MethodGet, "/api/bot-admin/feeds", nil)
+		reqOtherAdmin.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: otherTok})
+		recOtherAdmin := httptest.NewRecorder()
+		h.ServeHTTP(recOtherAdmin, reqOtherAdmin)
+		if recOtherAdmin.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for non-owner, got %d", recOtherAdmin.Code)
+		}
+
+		// Owner -> isBotAdmin=true in /api/me and 200 on /api/bot-admin/feeds
+		ownerTok, _ := mgr.SignSession(&auth.SessionData{
+			UserID:      "177889504701448192",
+			Username:    "byron",
+			DisplayName: "Byron",
+			ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+		})
+		reqOwnerMe := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		reqOwnerMe.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: ownerTok})
+		recOwnerMe := httptest.NewRecorder()
+		h.ServeHTTP(recOwnerMe, reqOwnerMe)
+		var ownerMe map[string]interface{}
+		_ = json.NewDecoder(recOwnerMe.Body).Decode(&ownerMe)
+		if ownerMe["isBotAdmin"] != true {
+			t.Fatalf("expected isBotAdmin=true for owner, got %+v", ownerMe)
+		}
+
+		reqOwnerFeeds := httptest.NewRequest(http.MethodGet, "/api/bot-admin/feeds", nil)
+		reqOwnerFeeds.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: ownerTok})
+		recOwnerFeeds := httptest.NewRecorder()
+		h.ServeHTTP(recOwnerFeeds, reqOwnerFeeds)
+		if recOwnerFeeds.Code != http.StatusOK {
+			t.Fatalf("expected 200 for owner feeds, got %d body=%s", recOwnerFeeds.Code, recOwnerFeeds.Body.String())
+		}
+	})
+}
+
+func TestHandleBotAdminFeeds(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+	now := time.Date(2026, time.December, 1, 13, 0, 0, 0, time.UTC)
+
+	mock.ExpectQuery("SELECT \\* FROM `bets` WHERE `bets`\\.`deleted_at` IS NULL ORDER BY created_at DESC LIMIT \\?").
+		WithArgs(10).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "created_at", "guild_id", "description", "option1", "option2",
+			"odds1", "odds2", "active", "paid", "bets_option1", "bets_option2", "cfbd_id",
+		}).AddRow(101, now, "g1", "Purdue @ Indiana", "Purdue -3.5", "Indiana +3.5", -110, -110, true, false, 3, 2, "401628341"))
+
+	mock.ExpectQuery("SELECT \\* FROM `card_draw_histories` WHERE `card_draw_histories`\\.`deleted_at` IS NULL ORDER BY created_at DESC LIMIT \\?").
+		WithArgs(10).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "created_at", "guild_id", "user_discord_id", "username",
+			"card_id", "card_code", "card_name", "rarity", "expansion", "cost",
+		}).AddRow(201, now, "g2", "u1", "Byron", 7, "the_moon", "The Moon", "Epic", "Tarot", 10.0))
+
+	mock.ExpectQuery("SELECT \\* FROM `error_logs` WHERE `error_logs`\\.`deleted_at` IS NULL ORDER BY created_at DESC LIMIT \\?").
+		WithArgs(20).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "guild_id", "message"}).
+			AddRow(301, now, "", "rate limit hit"))
+
+	mock.ExpectQuery("SELECT guild_id, guild_name FROM `guilds` WHERE guild_id IN").
+		WillReturnRows(sqlmock.NewRows([]string{"guild_id", "guild_name"}).
+			AddRow("g1", "Boilermakers").
+			AddRow("g2", "Movie Club"))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/bot-admin/feeds", nil)
+	rec := httptest.NewRecorder()
+	h.HandleBotAdminFeeds(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var payload struct {
+		RecentBets []struct {
+			GuildName   string `json:"guildName"`
+			BetType     string `json:"betType"`
+			TotalWagers int    `json:"totalWagers"`
+		} `json:"recentBets"`
+		RecentCardDraws []struct {
+			GuildName string `json:"guildName"`
+			CardName  string `json:"cardName"`
+			Rarity    string `json:"rarity"`
+			Username  string `json:"username"`
+		} `json:"recentCardDraws"`
+		RecentErrors []struct {
+			GuildName string `json:"guildName"`
+			Message   string `json:"message"`
+		} `json:"recentErrors"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode feeds: %v", err)
+	}
+	if len(payload.RecentBets) != 1 || payload.RecentBets[0].GuildName != "Boilermakers" || payload.RecentBets[0].BetType != "cfb" || payload.RecentBets[0].TotalWagers != 5 {
+		t.Fatalf("unexpected recentBets: %+v", payload.RecentBets)
+	}
+	if len(payload.RecentCardDraws) != 1 || payload.RecentCardDraws[0].GuildName != "Movie Club" || payload.RecentCardDraws[0].CardName != "The Moon" || payload.RecentCardDraws[0].Rarity != "Epic" {
+		t.Fatalf("unexpected recentCardDraws: %+v", payload.RecentCardDraws)
+	}
+	if len(payload.RecentErrors) != 1 || payload.RecentErrors[0].GuildName != "Global" {
+		t.Fatalf("unexpected recentErrors: %+v", payload.RecentErrors)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestHandleBotAdminOverview_WindowAndMetrics(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+
+	// Summary counts
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `guilds`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(4))
+	mock.ExpectQuery("SELECT COUNT\\(DISTINCT\\(`discord_id`\\)\\) FROM `users`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(20))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(25))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `bets` WHERE .*created_at >=").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(6))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `bets` WHERE .*active =").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `bets`").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(50))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `card_draw_histories` WHERE .*created_at >=").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(12))
+	mock.ExpectQuery("SELECT COALESCE\\(SUM\\(total_card_draws\\), 0\\) AS total FROM `guilds`").WillReturnRows(sqlmock.NewRows([]string{"total"}).AddRow(500))
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `error_logs` WHERE .*created_at >=").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+	// Active guilds across 6 sources (union = g1, g2 => 2/4 = 50%)
+	mock.ExpectQuery("SELECT DISTINCT .*guild_id.* FROM `users`").WillReturnRows(sqlmock.NewRows([]string{"guild_id"}).AddRow("g1"))
+	mock.ExpectQuery("SELECT DISTINCT .*guild_id.* FROM `bets`").WillReturnRows(sqlmock.NewRows([]string{"guild_id"}).AddRow("g2"))
+	mock.ExpectQuery("SELECT DISTINCT .*bets\\.guild_id.* FROM `bet_entries`").WillReturnRows(sqlmock.NewRows([]string{"guild_id"}))
+	mock.ExpectQuery("SELECT DISTINCT .*guild_id.* FROM `card_draw_histories`").WillReturnRows(sqlmock.NewRows([]string{"guild_id"}).AddRow("g1"))
+	mock.ExpectQuery("SELECT DISTINCT .*guild_id.* FROM `card_play_histories`").WillReturnRows(sqlmock.NewRows([]string{"guild_id"}))
+	mock.ExpectQuery("SELECT DISTINCT .*guild_id.* FROM `watchlist_activities`").WillReturnRows(sqlmock.NewRows([]string{"guild_id"}))
+
+	// Active users across 5 sources (union = u1, u2, u3 => 3/20 = 15%)
+	mock.ExpectQuery("SELECT DISTINCT .*discord_id.* FROM `users`").WillReturnRows(sqlmock.NewRows([]string{"discord_id"}).AddRow("u1").AddRow("u2"))
+	mock.ExpectQuery("SELECT DISTINCT .*users\\.discord_id.* FROM `bet_entries`").WillReturnRows(sqlmock.NewRows([]string{"discord_id"}).AddRow("u2"))
+	mock.ExpectQuery("SELECT DISTINCT .*user_discord_id.* FROM `card_draw_histories`").WillReturnRows(sqlmock.NewRows([]string{"user_discord_id"}).AddRow("u3"))
+	mock.ExpectQuery("SELECT DISTINCT .*played_by_user_id.* FROM `card_play_histories`").WillReturnRows(sqlmock.NewRows([]string{"played_by_user_id"}))
+	mock.ExpectQuery("SELECT DISTINCT .*actor_discord_id.* FROM `watchlist_activities`").WillReturnRows(sqlmock.NewRows([]string{"actor_discord_id"}))
+
+	// Initial feeds (empty)
+	mock.ExpectQuery("SELECT \\* FROM `bets`").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery("SELECT \\* FROM `card_draw_histories`").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery("SELECT \\* FROM `error_logs`").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/bot-admin/overview?window=30d", nil)
+	rec := httptest.NewRecorder()
+	h.HandleBotAdminOverview(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if resp["window"] != "30d" {
+		t.Fatalf("expected window=30d, got %v", resp["window"])
+	}
+	srvs := resp["servers"].(map[string]interface{})
+	if srvs["active"].(float64) != 2 || srvs["total"].(float64) != 4 || srvs["activePercent"].(float64) != 50 {
+		t.Fatalf("unexpected server metrics: %+v", srvs)
+	}
+	usrs := resp["users"].(map[string]interface{})
+	if usrs["active"].(float64) != 3 || usrs["total"].(float64) != 20 || usrs["activePercent"].(float64) != 15 {
+		t.Fatalf("unexpected user metrics: %+v", usrs)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestHandleBotAdminUpdateEntitlements(t *testing.T) {
+	t.Run("rejects empty payload with 400", func(t *testing.T) {
+		gdb, _, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+		req := httptest.NewRequest(http.MethodPatch, "/api/bot-admin/servers/g1/entitlements", bytes.NewBufferString(`{}`))
+		req.SetPathValue("guildId", "g1")
+		rec := httptest.NewRecorder()
+		h.HandleBotAdminUpdateEntitlements(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for empty payload, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("updates entitlement flags and returns updated snapshot", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+		mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE guild_id = \\?").
+			WithArgs("g1", 1).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "guild_id", "guild_name", "premium_enabled",
+				"tarot_expansion", "collegiate_expansion", "syndicate_expansion", "watchlist_expansion",
+			}).AddRow(5, "g1", "Test Server", false, true, false, true, true))
+
+		mock.ExpectExec("UPDATE `guilds` SET").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		req := httptest.NewRequest(
+			http.MethodPatch,
+			"/api/bot-admin/servers/g1/entitlements",
+			bytes.NewBufferString(`{"premiumEnabled":true,"collegiateExpansion":true}`),
+		)
+		req.SetPathValue("guildId", "g1")
+		rec := httptest.NewRecorder()
+		h.HandleBotAdminUpdateEntitlements(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		var out map[string]interface{}
+		_ = json.NewDecoder(rec.Body).Decode(&out)
+		if out["premiumEnabled"] != true || out["collegiateExpansion"] != true || out["tarotExpansion"] != true {
+			t.Fatalf("unexpected updated entitlements: %+v", out)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestHandleBotAdminBroadcastValidation(t *testing.T) {
+	h := handlers.New(nil, nil, nil, "https://bot.perfectfall.com")
+
+	cases := []struct {
+		name     string
+		endpoint string
+		body     string
+		wantCode int
+	}{
+		{
+			name:     "rejects missing SEND confirmation",
+			endpoint: "/api/bot-admin/broadcast/send",
+			body:     `{"format":"embed","title":"Hello","message":"World","guildIds":["g1"],"confirmText":"yes"}`,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "rejects empty guildIds",
+			endpoint: "/api/bot-admin/broadcast/send",
+			body:     `{"format":"text","message":"Hello","guildIds":[],"confirmText":"SEND"}`,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "rejects invalid hex color",
+			endpoint: "/api/bot-admin/broadcast/send",
+			body:     `{"format":"embed","title":"Hi","message":"Body","color":"nothex","guildIds":["g1"],"confirmText":"SEND"}`,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "rejects embed missing title",
+			endpoint: "/api/bot-admin/broadcast/send",
+			body:     `{"format":"embed","title":"","message":"Body","guildIds":["g1"],"confirmText":"SEND"}`,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "rejects test send missing guildId",
+			endpoint: "/api/bot-admin/broadcast/test",
+			body:     `{"format":"text","message":"Hello"}`,
+			wantCode: http.StatusBadRequest,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.endpoint, bytes.NewBufferString(tc.body))
+			req = auth.WithSession(req, &auth.SessionData{UserID: "owner-1", DisplayName: "Byron"})
+			rec := httptest.NewRecorder()
+			if strings.HasSuffix(tc.endpoint, "/test") {
+				h.HandleBotAdminBroadcastTest(rec, req)
+			} else {
+				h.HandleBotAdminBroadcastSend(rec, req)
+			}
+			if rec.Code != tc.wantCode {
+				t.Fatalf("%s: got %d want %d body=%s", tc.name, rec.Code, tc.wantCode, rec.Body.String())
+			}
+		})
 	}
 }

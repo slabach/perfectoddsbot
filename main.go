@@ -116,7 +116,7 @@ func runApp() {
 		&models.CardRarity{}, &models.Card{}, &models.CardOption{},
 		&models.Bet{}, &models.BetEntry{}, &models.BetMessage{},
 		&models.Parlay{}, &models.ParlayEntry{}, &models.UserInventory{},
-		&models.ErrorLog{}, &models.CardPlayHistory{},
+		&models.ErrorLog{}, &models.CardPlayHistory{}, &models.CardDrawHistory{}, &models.BroadcastLog{},
 		&models.WatchlistList{}, &models.WatchlistItem{},
 		&models.WatchlistTag{}, &models.WatchlistItemTag{},
 		&models.WatchlistRating{},
@@ -168,7 +168,7 @@ func runApp() {
 		}
 	})
 
-	dg.Identify.Intents = discordgo.IntentsGuildMessages | discordgo.IntentsGuildMessageReactions
+	dg.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsGuildMessageReactions
 
 	err = dg.Open()
 	if err != nil {

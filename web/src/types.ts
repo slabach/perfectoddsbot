@@ -8,6 +8,7 @@ export interface UserProfile {
 export interface AuthState {
   authenticated: boolean;
   oauthConfigured: boolean;
+  isBotAdmin?: boolean;
   user?: UserProfile;
 }
 
@@ -394,5 +395,186 @@ export interface CardHistoryItem {
   handCardsGained?: string[];
   handCardsLost?: string[];
   betsResolved?: number[];
+  createdAt: string;
+}
+
+export type AdminActivityWindow = '24h' | '7d' | '30d';
+
+export interface BotAdminRecentBet {
+  id: number;
+  guildId: string;
+  guildName: string;
+  description: string;
+  option1: string;
+  option2: string;
+  odds1: number;
+  odds2: number;
+  betsOption1: number;
+  betsOption2: number;
+  totalWagers: number;
+  active: boolean;
+  paid: boolean;
+  status: 'open' | 'locked' | 'resolved';
+  betType: 'cfb' | 'cbb' | 'rating-ou' | 'custom';
+  createdAt: string;
+}
+
+export interface BotAdminRecentCardDraw {
+  id: number;
+  guildId: string;
+  guildName: string;
+  userDiscordId: string;
+  username: string;
+  cardId: number;
+  cardCode: string;
+  cardName: string;
+  rarity: string;
+  expansion: string;
+  cost: number;
+  createdAt: string;
+}
+
+export interface BotAdminErrorLog {
+  id: number;
+  guildId: string;
+  guildName: string;
+  message: string;
+  createdAt: string;
+}
+
+export interface BotAdminOverview {
+  window: AdminActivityWindow;
+  servers: {
+    active: number;
+    total: number;
+    dbTotal: number;
+    activePercent: number;
+  };
+  users: {
+    active: number;
+    total: number;
+    totalMemberships: number;
+    activePercent: number;
+  };
+  bets: {
+    createdInWindow: number;
+    openNow: number;
+    totalAllTime: number;
+  };
+  cards: {
+    drawnInWindow: number;
+    totalAllTime: number;
+  };
+  errors: {
+    inWindow: number;
+  };
+  recentBets: BotAdminRecentBet[];
+  recentCardDraws: BotAdminRecentCardDraw[];
+  recentErrors: BotAdminErrorLog[];
+  generatedAt: string;
+}
+
+export interface BotAdminFeedsResponse {
+  recentBets: BotAdminRecentBet[];
+  recentCardDraws: BotAdminRecentCardDraw[];
+  recentErrors: BotAdminErrorLog[];
+  fetchedAt: string;
+}
+
+export interface BotAdminServerRow {
+  guildId: string;
+  name: string;
+  iconUrl: string;
+  isLive: boolean;
+  isActive: boolean;
+  ownerInServer: boolean;
+  userCount: number;
+  totalBets: number;
+  totalCardDraws: number;
+  subscribedTeam: string;
+  premiumEnabled: boolean;
+  tarotExpansion: boolean;
+  collegiateExpansion: boolean;
+  syndicateExpansion: boolean;
+  watchlistExpansion: boolean;
+}
+
+export interface BotAdminServersResponse {
+  window: AdminActivityWindow;
+  servers: BotAdminServerRow[];
+  liveCount: number;
+  disconnectedCount: number;
+}
+
+export interface BotAdminEntitlementUpdate {
+  premiumEnabled?: boolean;
+  tarotExpansion?: boolean;
+  collegiateExpansion?: boolean;
+  syndicateExpansion?: boolean;
+  watchlistExpansion?: boolean;
+}
+
+export interface BroadcastTarget {
+  guildId: string;
+  guildName: string;
+  iconUrl: string;
+  ownerInServer: boolean;
+  status: 'ready' | 'skipped';
+  channelId: string;
+  channelName: string;
+  channelSource: 'bet' | 'watchlist' | 'system' | 'none';
+  skipReason?: string;
+}
+
+export interface BroadcastTargetsResponse {
+  targets: BroadcastTarget[];
+  summary: {
+    total: number;
+    ready: number;
+    skipped: number;
+    bySource: {
+      bet: number;
+      watchlist: number;
+      system: number;
+    };
+  };
+}
+
+export interface BroadcastJobResult {
+  guildId: string;
+  guildName: string;
+  channelId: string;
+  channelName: string;
+  channelSource: string;
+  status: 'sent' | 'failed' | 'skipped';
+  error?: string;
+}
+
+export interface BroadcastJobStatus {
+  jobId: string;
+  status: 'running' | 'completed';
+  format: 'embed' | 'text';
+  title?: string;
+  total: number;
+  sent: number;
+  failed: number;
+  skipped: number;
+  startedAt: string;
+  completedAt?: string;
+  results: BroadcastJobResult[];
+}
+
+export interface BroadcastHistoryItem {
+  id: number;
+  senderName: string;
+  format: 'embed' | 'text';
+  title: string;
+  message: string;
+  color: string;
+  footer: string;
+  totalTargets: number;
+  sentCount: number;
+  failedCount: number;
+  skippedCount: number;
   createdAt: string;
 }

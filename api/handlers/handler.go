@@ -12,18 +12,20 @@ import (
 )
 
 type Handler struct {
-	Session *discordgo.Session
-	DB      *gorm.DB
-	Auth    *auth.Manager
-	BaseURL string
+	Session  *discordgo.Session
+	DB       *gorm.DB
+	Auth     *auth.Manager
+	BaseURL  string
+	botAdmin *botAdminState
 }
 
 func New(s *discordgo.Session, db *gorm.DB, authMgr *auth.Manager, baseURL string) *Handler {
 	return &Handler{
-		Session: s,
-		DB:      db,
-		Auth:    authMgr,
-		BaseURL: baseURL,
+		Session:  s,
+		DB:       db,
+		Auth:     authMgr,
+		BaseURL:  baseURL,
+		botAdmin: newBotAdminState(),
 	}
 }
 

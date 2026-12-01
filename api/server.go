@@ -41,6 +41,7 @@ func NewServer(s *discordgo.Session, db *gorm.DB) *Server {
 		ClientID:      cleanEnv("DISCORD_CLIENT_ID"),
 		ClientSecret:  cleanEnv("DISCORD_CLIENT_SECRET"),
 		SessionSecret: []byte(secret),
+		BotAdminIDs:   auth.ParseBotAdminIDs(cleanEnv("BOT_ADMIN_DISCORD_ID")),
 	}
 
 	return &Server{
@@ -122,6 +123,17 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/guilds/{id}/bets/{betId}/resolve", a.RequireGuildAdmin(h.HandleResolveWebBet))
 	mux.HandleFunc("POST /api/guilds/{id}/bets/{betId}/auto-resolve", a.RequireGuildAdmin(h.HandleAutoResolveRatingBet))
 	mux.HandleFunc("GET /api/guilds/{id}/cards", a.RequireGuildMember(h.HandleGuildCards))
+
+	// Owner-only Bot Admin Dashboard API (fails closed unless BOT_ADMIN_DISCORD_ID matches)
+	mux.HandleFunc("GET /api/bot-admin/overview", a.RequireBotAdmin(h.HandleBotAdminOverview))
+	mux.HandleFunc("GET /api/bot-admin/feeds", a.RequireBotAdmin(h.HandleBotAdminFeeds))
+	mux.HandleFunc("GET /api/bot-admin/servers", a.RequireBotAdmin(h.HandleBotAdminServers))
+	mux.HandleFunc("PATCH /api/bot-admin/servers/{guildId}/entitlements", a.RequireBotAdmin(h.HandleBotAdminUpdateEntitlements))
+	mux.HandleFunc("GET /api/bot-admin/broadcast/targets", a.RequireBotAdmin(h.HandleBotAdminBroadcastTargets))
+	mux.HandleFunc("POST /api/bot-admin/broadcast/test", a.RequireBotAdmin(h.HandleBotAdminBroadcastTest))
+	mux.HandleFunc("POST /api/bot-admin/broadcast/send", a.RequireBotAdmin(h.HandleBotAdminBroadcastSend))
+	mux.HandleFunc("GET /api/bot-admin/broadcast/jobs/{jobId}", a.RequireBotAdmin(h.HandleBotAdminBroadcastJobStatus))
+	mux.HandleFunc("GET /api/bot-admin/broadcast/history", a.RequireBotAdmin(h.HandleBotAdminBroadcastHistory))
 
 	// Embedded React SPA fallback
 	mux.Handle("/", spaHandler())

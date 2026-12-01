@@ -106,6 +106,8 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	}
 	db.Create(&betEntry)
 
+	now := time.Now()
+	user.LastActiveAt = &now
 	user.Points -= float64(amount)
 	db.Save(&user)
 

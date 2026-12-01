@@ -465,6 +465,9 @@ func (h *Handler) HandleDangerWipeServer(w http.ResponseWriter, r *http.Request)
 		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.CardPlayHistory{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.CardDrawHistory{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.User{}).Error; err != nil {
 			return err
 		}

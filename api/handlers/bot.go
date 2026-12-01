@@ -429,11 +429,13 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 		}
 
 		name := gCtx.Session.DisplayName
+		now := time.Now()
 		deduct := tx.Model(&models.User{}).
 			Where("id = ? AND points >= ?", user.ID, float64(body.Amount)).
 			Updates(map[string]interface{}{
-				"points":   gorm.Expr("points - ?", float64(body.Amount)),
-				"username": name,
+				"points":         gorm.Expr("points - ?", float64(body.Amount)),
+				"username":       name,
+				"last_active_at": &now,
 			})
 		if deduct.Error != nil {
 			return deduct.Error

@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -92,10 +93,41 @@ type Manager struct {
 	ClientID      string
 	ClientSecret  string
 	SessionSecret []byte
+	BotAdminIDs   []string
 
 	guildCache    sync.Map
 	guildFetchMu  sync.Mutex
 	guildInFlight map[string]*guildFetchCall
+}
+
+// ParseBotAdminIDs splits a comma-separated BOT_ADMIN_DISCORD_ID env value into clean, non-empty Discord user IDs.
+func ParseBotAdminIDs(raw string) []string {
+	var ids []string
+	for _, part := range strings.Split(raw, ",") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			ids = append(ids, trimmed)
+		}
+	}
+	return ids
+}
+
+// IsBotAdmin returns true only when BotAdminIDs is explicitly configured and matches userID (fails closed).
+func (m *Manager) IsBotAdmin(userID string) bool {
+	uid := strings.TrimSpace(userID)
+	if m == nil || uid == "" || len(m.BotAdminIDs) == 0 {
+		return false
+	}
+	for _, allowed := range m.BotAdminIDs {
+		trimmed := strings.TrimSpace(allowed)
+		if trimmed == "" {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(uid), []byte(trimmed)) == 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func RandomHex(nBytes int) string {
@@ -363,7 +395,7 @@ func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	payload := map[string]interface{}{
 		"authenticated":   true,
 		"oauthConfigured": oauthConfigured,
 		"user": map[string]string{
@@ -372,7 +404,11 @@ func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
 			"displayName": sess.DisplayName,
 			"avatarUrl":   discordAvatarURL(sess.UserID, sess.Avatar),
 		},
-	})
+	}
+	if m.IsBotAdmin(sess.UserID) {
+		payload["isBotAdmin"] = true
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (m *Manager) FetchUserMutualGuilds(sess *SessionData) ([]MutualGuild, error) {
@@ -608,6 +644,17 @@ func (m *Manager) RequireGuildAdmin(next http.HandlerFunc) http.HandlerFunc {
 	})
 }
 
+func (m *Manager) RequireBotAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return m.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+		sess := GetSession(r)
+		if sess == nil || !m.IsBotAdmin(sess.UserID) {
+			writeJSONError(w, http.StatusForbidden, "Bot administrator access required")
+			return
+		}
+		next(w, r)
+	})
+}
+
 func GetGuildCtx(r *http.Request) *GuildRequestContext {
 	return r.Context().Value(ctxKeyGuild).(*GuildRequestContext)
 }
@@ -616,8 +663,13 @@ func WithGuildCtx(r *http.Request, gCtx *GuildRequestContext) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), ctxKeyGuild, gCtx))
 }
 
+func WithSession(r *http.Request, sess *SessionData) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ctxKeySession, sess))
+}
+
 func GetSession(r *http.Request) *SessionData {
-	return r.Context().Value(ctxKeySession).(*SessionData)
+	v, _ := r.Context().Value(ctxKeySession).(*SessionData)
+	return v
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload interface{}) {
