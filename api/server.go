@@ -76,8 +76,9 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /auth/logout", a.HandleLogout)
 	mux.HandleFunc("GET /api/me", a.HandleMe)
 
-	// Public read-only share endpoint (opt-in per server), public Contact form & portal telemetry beacon
+	// Public read-only share endpoint (opt-in per server), public stats, Contact form & portal telemetry beacon
 	mux.HandleFunc("GET /api/share/{token}", h.HandlePublicShare)
+	mux.HandleFunc("GET /api/public/stats", h.HandlePublicStats)
 	mux.HandleFunc("POST /api/contact", h.HandleSubmitContact)
 	mux.HandleFunc("POST /api/portal/track", h.HandlePortalTrack)
 

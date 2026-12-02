@@ -910,7 +910,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                 />
               </div>
               <div className="text-[11px] text-[var(--pf-muted)]">
-                Unique Discord users • {(overview?.users.totalMemberships ?? 0).toLocaleString()} server rows
+                Unique Discord users • {(overview?.users.totalMemberships ?? 0).toLocaleString()} in DB
               </div>
             </>
           )}

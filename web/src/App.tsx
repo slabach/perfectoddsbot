@@ -34,6 +34,7 @@ import { AuthState, GuildOverview, MutualGuild } from './types';
 import { PublicShareView } from './pages/PublicShareView';
 import { BotAdminPage } from './pages/BotAdminPage';
 import { ContactModal, SUPPORT_EMAIL } from './components/ContactModal';
+import { LandingLiveStats } from './components/LandingLiveStats';
 import { OverviewTab } from './components/tabs/OverviewTab';
 import { WatchlistTab } from './components/tabs/WatchlistTab';
 import { InsightsTab } from './components/tabs/InsightsTab';
@@ -738,7 +739,7 @@ const ConsoleApp: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="pt-1 w-full sm:w-auto">
+                  <div className="pt-1 w-full sm:w-auto flex flex-col sm:flex-row items-center justify-center gap-2.5">
                     {canLogin ? (
                       <a
                         href="/auth/discord/login"
@@ -755,7 +756,17 @@ const ConsoleApp: React.FC = () => {
                         {backendStatus === 'unreachable' ? 'Waiting for API server...' : 'Discord Login Unavailable'}
                       </button>
                     )}
+                    <a
+                      href={BOT_INVITE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 text-sm font-semibold py-3 px-5 transition"
+                    >
+                      <Plus className="w-4 h-4 text-primary-500" /> Add to Discord
+                    </a>
                   </div>
+
+                  <LandingLiveStats enabled={backendStatus === 'ready'} />
                 </div>
               </div>
 

@@ -691,3 +691,10 @@ export interface BotAdminPortalUsage {
   recentPortalUsers: PortalRecentUser[];
   generatedAt: string;
 }
+
+export interface PublicStats {
+  servers: number;
+  users: number;
+  liveDiscord: boolean;
+  updatedAt: string;
+}

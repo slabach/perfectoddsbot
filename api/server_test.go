@@ -1767,3 +1767,113 @@ func TestHandleBotAdminPortalUsage_AuthAndMetrics(t *testing.T) {
 		}
 	})
 }
+
+func TestHandlePublicStats_ReturnsLiveCountsAndCaches(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	dg := &discordgo.Session{
+		State: discordgo.NewState(),
+	}
+	dg.State.Guilds = []*discordgo.Guild{
+		{ID: "g-live-1", Name: "Secret Server One"},
+		{ID: "g-live-2", Name: "Secret Server Two"},
+		{ID: "g-unavail", Name: "Unavailable Server", Unavailable: true},
+	}
+
+	srv := &Server{
+		Auth:     &auth.Manager{SessionSecret: []byte("test-secret-key-32-bytes-long!!!")},
+		Handlers: handlers.New(dg, gdb, nil, "https://bot.perfectfall.com"),
+	}
+	router := srv.Handler()
+
+	// Expect exactly ONE distinct-user count query across TWO HTTP requests (second hits 30s cache)
+	mock.ExpectQuery("SELECT COUNT\\(DISTINCT\\(`discord_id`\\)\\) FROM `users`").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(10908))
+
+	req1 := httptest.NewRequest(http.MethodGet, "/api/public/stats", nil)
+	rec1 := httptest.NewRecorder()
+	router.ServeHTTP(rec1, req1)
+
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec1.Code, rec1.Body.String())
+	}
+	if cc := rec1.Header().Get("Cache-Control"); !strings.Contains(cc, "max-age=15") {
+		t.Errorf("expected Cache-Control header with max-age=15, got %q", cc)
+	}
+
+	rawBody := rec1.Body.String()
+	for _, secret := range []string{"g-live-1", "Secret Server One", "Secret Server Two", "g-unavail"} {
+		if strings.Contains(rawBody, secret) {
+			t.Errorf("public stats response leaked server info %q: %s", secret, rawBody)
+		}
+	}
+
+	var first map[string]interface{}
+	if err := json.Unmarshal([]byte(rawBody), &first); err != nil {
+		t.Fatalf("decode first response: %v", err)
+	}
+	if len(first) != 4 {
+		t.Fatalf("expected strictly 4 JSON keys, got %d: %v", len(first), first)
+	}
+	if first["servers"] != float64(2) || first["users"] != float64(10908) || first["liveDiscord"] != true {
+		t.Fatalf("unexpected first payload: %+v", first)
+	}
+	if ts, ok := first["updatedAt"].(string); !ok || ts == "" {
+		t.Fatalf("expected non-empty updatedAt timestamp, got %v", first["updatedAt"])
+	}
+
+	// Second call within TTL must hit the in-memory cache (no second DB query expected)
+	req2 := httptest.NewRequest(http.MethodGet, "/api/public/stats", nil)
+	rec2 := httptest.NewRecorder()
+	router.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on cached call, got %d body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	var second map[string]interface{}
+	if err := json.NewDecoder(rec2.Body).Decode(&second); err != nil {
+		t.Fatalf("decode second response: %v", err)
+	}
+	if second["servers"] != first["servers"] || second["users"] != first["users"] || second["updatedAt"] != first["updatedAt"] {
+		t.Fatalf("expected cached response to match first: first=%+v second=%+v", first, second)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestHandlePublicStats_FallsBackToDBWhenNoDiscordSession(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `guilds`").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(193))
+	mock.ExpectQuery("SELECT COUNT\\(DISTINCT\\(`discord_id`\\)\\) FROM `users`").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(10908))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/public/stats", nil)
+	rec := httptest.NewRecorder()
+	h.HandlePublicStats(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Servers     int   `json:"servers"`
+		Users       int64 `json:"users"`
+		LiveDiscord bool  `json:"liveDiscord"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+		t.Fatalf("decode fallback response: %v", err)
+	}
+	if out.Servers != 193 || out.Users != 10908 || out.LiveDiscord {
+		t.Fatalf("unexpected fallback payload: %+v", out)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}

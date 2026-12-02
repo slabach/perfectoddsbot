@@ -70,6 +70,10 @@ type botAdminState struct {
 
 	contactMu   sync.Mutex
 	contactHits map[string][]time.Time
+
+	publicStatsMu     sync.Mutex
+	cachedPublicStats *publicStatsResponse
+	publicStatsExpiry time.Time
 }
 
 func newBotAdminState() *botAdminState {
