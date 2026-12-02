@@ -166,7 +166,7 @@ export const BettingTab: React.FC<Props> = ({
   const [sportsError, setSportsError] = useState<string | null>(null);
   const [sportsSearch, setSportsSearch] = useState('');
   const [cfbPowerOnly, setCfbPowerOnly] = useState(true);
-  const [cbbTop25Only, setCbbTop25Only] = useState(false);
+  const [cbbTop25Only, setCbbTop25Only] = useState(true);
   const [selectedSportsGameId, setSelectedSportsGameId] = useState('');
   const [postingSportsBet, setPostingSportsBet] = useState<'ats' | 'moneyline' | null>(null);
 
@@ -980,21 +980,21 @@ export const BettingTab: React.FC<Props> = ({
                     <div className="inline-flex rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs">
                       <button
                         type="button"
-                        onClick={() => setCbbTop25Only(false)}
-                        className={`px-2.5 py-1.5 rounded font-medium cursor-pointer ${
-                          !cbbTop25Only ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)]'
-                        }`}
-                      >
-                        All Games
-                      </button>
-                      <button
-                        type="button"
                         onClick={() => setCbbTop25Only(true)}
                         className={`px-2.5 py-1.5 rounded font-medium cursor-pointer ${
                           cbbTop25Only ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)]'
                         }`}
                       >
                         Top 25 Only
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCbbTop25Only(false)}
+                        className={`px-2.5 py-1.5 rounded font-medium cursor-pointer ${
+                          !cbbTop25Only ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)]'
+                        }`}
+                      >
+                        All Games
                       </button>
                     </div>
                   )}

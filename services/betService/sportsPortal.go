@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata"
 
@@ -438,12 +439,14 @@ func ListUpcomingCBBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]Spo
 		return nil, err
 	}
 
-	// Pre-filter to future pre-game events before fetching per-event odds.
+	// Prefer odds embedded directly in the scoreboard response to avoid hammering
+	// sports.core.api.espn.com with dozens of concurrent per-event requests.
 	type candidateEvent struct {
 		event   external.ESPN_Event
 		eventID int
 	}
-	candidates := make([]candidateEvent, 0, len(events))
+	games := make([]SportsGameOption, 0, len(events))
+	fallbackCandidates := make([]candidateEvent, 0)
 	for _, ev := range events {
 		if len(ev.Competitions) == 0 || !isPreGameESPNComp(ev.Competitions[0]) {
 			continue
@@ -452,51 +455,73 @@ func ListUpcomingCBBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]Spo
 		if parseErr != nil || !startTime.After(now) {
 			continue
 		}
+		if embedded := extService.ESPNLinesFromScoreboardOdds(ev.Competitions[0].Odds); len(embedded.Items) > 0 {
+			if picked, pickErr := common.PickESPNLine(embedded); pickErr == nil && picked != nil {
+				if opt, ok := buildCBBGameOption(ev, picked, now); ok {
+					games = append(games, *opt)
+					continue
+				}
+			}
+		}
 		evID, convErr := strconv.Atoi(ev.ID)
 		if convErr != nil {
 			continue
 		}
-		candidates = append(candidates, candidateEvent{event: ev, eventID: evID})
+		fallbackCandidates = append(fallbackCandidates, candidateEvent{event: ev, eventID: evID})
 	}
 
-	const maxWorkers = 12
-	jobs := make(chan candidateEvent, len(candidates))
-	for _, c := range candidates {
-		jobs <- c
-	}
-	close(jobs)
+	// Only fall back to per-event sports.core.api.espn.com calls when the
+	// scoreboard payload itself did not include embedded odds for any game.
+	// When embedded odds are present, events without them (e.g., non-D1
+	// matchups) have no posted sportsbook lines and querying them wastes
+	// requests and risks hitting HTTP server write timeouts / ESPN WAF limits.
+	if len(games) == 0 && len(fallbackCandidates) > 0 {
+		const maxWorkers = 4
+		jobs := make(chan candidateEvent, len(fallbackCandidates))
+		for _, c := range fallbackCandidates {
+			jobs <- c
+		}
+		close(jobs)
 
-	var (
-		wg    sync.WaitGroup
-		mu    sync.Mutex
-		games = make([]SportsGameOption, 0, len(candidates))
-	)
-	workerCount := maxWorkers
-	if len(candidates) < workerCount {
-		workerCount = len(candidates)
+		var (
+			wg          sync.WaitGroup
+			mu          sync.Mutex
+			coreBlocked atomic.Bool
+		)
+		workerCount := maxWorkers
+		if len(fallbackCandidates) < workerCount {
+			workerCount = len(fallbackCandidates)
+		}
+		for w := 0; w < workerCount; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					if coreBlocked.Load() {
+						continue
+					}
+					linesList, linesErr := extService.GetCbbLines(job.eventID)
+					if linesErr != nil {
+						errMsg := linesErr.Error()
+						if strings.Contains(errMsg, "HTTP 403") || strings.Contains(errMsg, "HTTP 429") {
+							coreBlocked.Store(true)
+						}
+						continue
+					}
+					picked, pickErr := common.PickESPNLine(linesList)
+					if pickErr != nil || picked == nil {
+						continue
+					}
+					if opt, ok := buildCBBGameOption(job.event, picked, now); ok {
+						mu.Lock()
+						games = append(games, *opt)
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
-	for w := 0; w < workerCount; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for job := range jobs {
-				linesList, linesErr := extService.GetCbbLines(job.eventID)
-				if linesErr != nil {
-					continue
-				}
-				picked, pickErr := common.PickESPNLine(linesList)
-				if pickErr != nil || picked == nil {
-					continue
-				}
-				if opt, ok := buildCBBGameOption(job.event, picked, now); ok {
-					mu.Lock()
-					games = append(games, *opt)
-					mu.Unlock()
-				}
-			}
-		}()
-	}
-	wg.Wait()
 
 	sortSportsGames(games)
 

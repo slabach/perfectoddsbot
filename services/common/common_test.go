@@ -1,9 +1,12 @@
 package common
 
 import (
+	"io"
 	"math"
+	"net/http"
 	"perfectOddsBot/models"
 	"perfectOddsBot/models/external"
+	"strings"
 	"testing"
 )
 
@@ -131,4 +134,79 @@ func TestCalculatePayoutAndFormatOdds(t *testing.T) {
 	if got := FormatOdds(3.5); got != "+3.5" {
 		t.Errorf("FormatOdds(3.5) = %q, want +3.5", got)
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestESPNWrapper_HeadersAndFallback(t *testing.T) {
+	orig := espnHTTPClientOverride
+	defer func() { espnHTTPClientOverride = orig }()
+
+	t.Run("sets browser headers and retries site.web.api.espn.com on 403", func(t *testing.T) {
+		var seenURLs []string
+		espnHTTPClientOverride = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				seenURLs = append(seenURLs, req.URL.String())
+				if ua := req.Header.Get("User-Agent"); !strings.Contains(ua, "Mozilla/5.0") {
+					t.Errorf("expected browser User-Agent, got %q", ua)
+				}
+				if acc := req.Header.Get("Accept"); !strings.Contains(acc, "application/json") {
+					t.Errorf("expected JSON Accept header, got %q", acc)
+				}
+				if ref := req.Header.Get("Referer"); ref != "https://www.espn.com/" {
+					t.Errorf("expected ESPN Referer, got %q", ref)
+				}
+
+				if req.URL.Host == "site.api.espn.com" {
+					return &http.Response{
+						StatusCode: http.StatusForbidden,
+						Body:       io.NopCloser(strings.NewReader("forbidden")),
+						Header:     make(http.Header),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"events":[]}`)),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		resp, err := ESPNWrapper("http://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?groups=50&limit=500")
+		if err != nil {
+			t.Fatalf("expected fallback to succeed, got err: %v", err)
+		}
+		resp.Body.Close()
+
+		if len(seenURLs) != 2 {
+			t.Fatalf("expected 2 requests (primary + fallback), got %d: %v", len(seenURLs), seenURLs)
+		}
+		if seenURLs[0] != "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?groups=50&limit=500" {
+			t.Errorf("expected primary URL upgraded to https, got %q", seenURLs[0])
+		}
+		if seenURLs[1] != "https://site.web.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?groups=50&limit=500" {
+			t.Errorf("expected fallback to site.web.api.espn.com, got %q", seenURLs[1])
+		}
+	})
+
+	t.Run("returns HTTP 403 error when both primary and fallback fail", func(t *testing.T) {
+		espnHTTPClientOverride = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader("forbidden")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		_, err := ESPNWrapper("https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard")
+		if err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+			t.Fatalf("expected HTTP 403 error, got %v", err)
+		}
+	})
 }

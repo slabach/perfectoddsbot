@@ -114,7 +114,8 @@ func CreateCBBBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 		for _, competitor := range cbbEvent.Competitions[0].Competitors {
 			isHome := false
 			if line.HomeTeamOdds.Team.Ref != "" {
-				if strings.Contains(line.HomeTeamOdds.Team.Ref, fmt.Sprintf("/teams/%s?", competitor.ID)) {
+				teamToken := fmt.Sprintf("/teams/%s", competitor.ID)
+				if strings.Contains(line.HomeTeamOdds.Team.Ref, teamToken+"?") || strings.HasSuffix(line.HomeTeamOdds.Team.Ref, teamToken) {
 					isHome = true
 				}
 			} else if competitor.HomeAway == "home" {
@@ -546,6 +547,9 @@ func CreateCBBBetFromGameID(s *discordgo.Session, i *discordgo.InteractionCreate
 			odds2 = line.AwayTeamOdds.MoneyLine
 			spreadValue = nil
 		} else {
+			if !hasValidESPNSpread(line) {
+				return fmt.Errorf("no spread is available for this game")
+			}
 			lineValue := line.Spread
 			if lineValue == math.Trunc(lineValue) {
 				lineValue += 0.5
@@ -682,6 +686,9 @@ func AutoCreateCBBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 		line, err := common.PickESPNLine(linesList)
 		if err != nil {
 			return err
+		}
+		if !hasValidESPNSpread(line) {
+			return fmt.Errorf("no spread available for game %s", gameId)
 		}
 
 		cbbEvent, err := extService.GetCbbGame(gameId)

@@ -1,5 +1,22 @@
 package external
 
+type ESPN_OddsLineValue struct {
+	Line string `json:"line"`
+	Odds string `json:"odds"`
+}
+
+type ESPN_OddsTeamLine struct {
+	Close ESPN_OddsLineValue `json:"close"`
+	Open  ESPN_OddsLineValue `json:"open"`
+}
+
+type ESPN_OddsMarket struct {
+	DisplayName      string            `json:"displayName"`
+	ShortDisplayName string            `json:"shortDisplayName"`
+	Home             ESPN_OddsTeamLine `json:"home"`
+	Away             ESPN_OddsTeamLine `json:"away"`
+}
+
 type ESPN_Odds struct {
 	Provider struct {
 		ID       string `json:"id"`
@@ -10,9 +27,11 @@ type ESPN_Odds struct {
 	OverUnder    float64 `json:"overUnder"`
 	Spread       float64 `json:"spread"`
 	AwayTeamOdds struct {
-		Favorite bool `json:"favorite"`
-		Underdog bool `json:"underdog"`
-		Team     struct {
+		Favorite   bool    `json:"favorite"`
+		Underdog   bool    `json:"underdog"`
+		MoneyLine  int     `json:"moneyLine"`
+		SpreadOdds float64 `json:"spreadOdds"`
+		Team       struct {
 			ID           string `json:"id"`
 			UID          string `json:"uid"`
 			Abbreviation string `json:"abbreviation"`
@@ -22,9 +41,11 @@ type ESPN_Odds struct {
 		} `json:"team"`
 	} `json:"awayTeamOdds"`
 	HomeTeamOdds struct {
-		Favorite bool `json:"favorite"`
-		Underdog bool `json:"underdog"`
-		Team     struct {
+		Favorite   bool    `json:"favorite"`
+		Underdog   bool    `json:"underdog"`
+		MoneyLine  int     `json:"moneyLine"`
+		SpreadOdds float64 `json:"spreadOdds"`
+		Team       struct {
 			ID           string `json:"id"`
 			UID          string `json:"uid"`
 			Abbreviation string `json:"abbreviation"`
@@ -33,6 +54,8 @@ type ESPN_Odds struct {
 			Logo         string `json:"logo"`
 		} `json:"team"`
 	} `json:"homeTeamOdds"`
+	Moneyline   ESPN_OddsMarket `json:"moneyline"`
+	PointSpread ESPN_OddsMarket `json:"pointSpread"`
 	Open struct {
 		Over struct {
 			Value                 float64 `json:"value"`

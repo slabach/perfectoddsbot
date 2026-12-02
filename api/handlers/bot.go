@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"perfectOddsBot/api/auth"
@@ -827,6 +828,7 @@ func (h *Handler) HandleListCFBGames(w http.ResponseWriter, r *http.Request) {
 	forceRefresh := gCtx.Mutual.IsAdmin && r.URL.Query().Get("refresh") == "1"
 	games, err := betService.ListUpcomingCFBGames(h.DB, gCtx.Guild.GuildID, forceRefresh)
 	if err != nil {
+		log.Printf("HandleListCFBGames guild=%s error: %v", gCtx.Guild.GuildID, err)
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load CFB games: %v", err))
 		return
 	}
@@ -844,6 +846,7 @@ func (h *Handler) HandleListCBBGames(w http.ResponseWriter, r *http.Request) {
 	forceRefresh := gCtx.Mutual.IsAdmin && r.URL.Query().Get("refresh") == "1"
 	games, err := betService.ListUpcomingCBBGames(h.DB, gCtx.Guild.GuildID, forceRefresh)
 	if err != nil {
+		log.Printf("HandleListCBBGames guild=%s error: %v", gCtx.Guild.GuildID, err)
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load CBB games: %v", err))
 		return
 	}

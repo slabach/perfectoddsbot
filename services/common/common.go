@@ -6,18 +6,48 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"perfectOddsBot/models"
 	"perfectOddsBot/models/external"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
 
-var externalHTTPClient = &http.Client{Timeout: 12 * time.Second}
+const espnDefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+var (
+	externalHTTPClient     = &http.Client{Timeout: 12 * time.Second}
+	espnHTTPClientOnce     sync.Once
+	espnHTTPClient         *http.Client
+	espnHTTPClientOverride *http.Client
+)
+
+func getESPNHTTPClient() *http.Client {
+	if espnHTTPClientOverride != nil {
+		return espnHTTPClientOverride
+	}
+	espnHTTPClientOnce.Do(func() {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if rawProxy := strings.TrimSpace(os.Getenv("ESPN_PROXY_URL")); rawProxy != "" {
+			if proxyURL, err := url.Parse(rawProxy); err == nil && proxyURL.Scheme != "" && proxyURL.Host != "" {
+				transport.Proxy = http.ProxyURL(proxyURL)
+			} else {
+				log.Printf("Invalid ESPN_PROXY_URL ignored: %v", err)
+			}
+		}
+		espnHTTPClient = &http.Client{
+			Timeout:   12 * time.Second,
+			Transport: transport,
+		}
+	})
+	return espnHTTPClient
+}
 
 func IsAdmin(s *discordgo.Session, i *discordgo.InteractionCreate) bool {
 	if i.Member == nil {
@@ -270,22 +300,87 @@ func CFBDWrapper(requestUrl string) (*http.Response, error) {
 	return resp, nil
 }
 
+func normalizeESPNURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	if strings.EqualFold(parsed.Scheme, "http") && strings.EqualFold(parsed.Host, "site.api.espn.com") {
+		parsed.Scheme = "https"
+		return parsed.String()
+	}
+	return rawURL
+}
+
+func espnFallbackURL(rawURL string) (string, bool) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "", false
+	}
+	if strings.EqualFold(parsed.Host, "site.api.espn.com") {
+		parsed.Scheme = "https"
+		parsed.Host = "site.web.api.espn.com"
+		return parsed.String(), true
+	}
+	return "", false
+}
+
+func doESPNRequest(client *http.Client, targetURL string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	ua := strings.TrimSpace(os.Getenv("ESPN_USER_AGENT"))
+	if ua == "" {
+		ua = espnDefaultUserAgent
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Referer", "https://www.espn.com/")
+	req.Header.Set("Origin", "https://www.espn.com")
+
+	return client.Do(req)
+}
+
 func ESPNWrapper(requestUrl string) (*http.Response, error) {
-	req, err := http.NewRequest("GET", requestUrl, nil)
+	client := getESPNHTTPClient()
+	targetURL := normalizeESPNURL(requestUrl)
+
+	resp, err := doESPNRequest(client, targetURL)
 	if err != nil {
 		return nil, err
 	}
-
-	resp, err := externalHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
+	if resp.StatusCode == http.StatusOK {
+		return resp, nil
 	}
 
-	if resp.StatusCode != 200 {
-		resp.Body.Close()
-		return nil, fmt.Errorf("ESPN request failed with HTTP %d", resp.StatusCode)
+	statusCode := resp.StatusCode
+	resp.Body.Close()
+
+	if statusCode == http.StatusForbidden || statusCode == http.StatusTooManyRequests {
+		if fallbackURL, ok := espnFallbackURL(targetURL); ok {
+			log.Printf("ESPN request to %s failed with HTTP %d; retrying via %s", targetURL, statusCode, fallbackURL)
+			retryResp, retryErr := doESPNRequest(client, fallbackURL)
+			if retryErr == nil {
+				if retryResp.StatusCode == http.StatusOK {
+					return retryResp, nil
+				}
+				statusCode = retryResp.StatusCode
+				retryResp.Body.Close()
+				log.Printf("ESPN fallback request to %s failed with HTTP %d", fallbackURL, statusCode)
+			} else {
+				log.Printf("ESPN fallback request to %s failed: %v", fallbackURL, retryErr)
+			}
+		} else {
+			log.Printf("ESPN request to %s failed with HTTP %d", targetURL, statusCode)
+		}
+	} else {
+		log.Printf("ESPN request to %s failed with HTTP %d", targetURL, statusCode)
 	}
-	return resp, nil
+
+	return nil, fmt.Errorf("ESPN request failed with HTTP %d", statusCode)
 }
 
 func PFWrapper(requestUrl string) (*http.Response, error) {
