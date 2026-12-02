@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, Trash2, Trophy, X } from 'lucide-react';
+import { CheckCircle2, Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
-import { GuildSettingsPayload, TeamOption, WatchlistList } from '../../types';
+import { CustomBetsMode, GuildSettingsPayload, TeamOption, WatchlistList } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
 
 interface Props {
@@ -201,6 +201,8 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         premiumEnabled,
         subscribedTeam,
         broadcastAnnouncementsEnabled,
+        customBetsMode,
+        customBetRoleIds,
       } = data.settings;
 
       const payload: Record<string, unknown> = {
@@ -215,6 +217,8 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         startingPoints,
         cardDrawingEnabled,
         broadcastAnnouncementsEnabled,
+        customBetsMode,
+        customBetRoleIds,
       };
       if (premiumEnabled || subscribedTeam === '') {
         payload.subscribedTeam = subscribedTeam;
@@ -620,6 +624,70 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     </>
   );
 
+  const [showReviewedAlerts, setShowReviewedAlerts] = useState(false);
+  const [dismissingAlertId, setDismissingAlertId] = useState<number | null>(null);
+  const [dismissingAllAlerts, setDismissingAllAlerts] = useState(false);
+
+  const toggleCustomBetRole = (roleId: string) => {
+    if (!data) return;
+    const current = data.settings.customBetRoleIds || [];
+    const next = current.includes(roleId)
+      ? current.filter((id) => id !== roleId)
+      : [...current, roleId];
+    updateField('customBetRoleIds', next);
+  };
+
+  const handleDismissAlert = async (alertId: number) => {
+    setDismissingAlertId(alertId);
+    setError(null);
+    try {
+      await apiFetch(`/api/guilds/${guildId}/integrity-alerts/${alertId}/dismiss`, {
+        method: 'POST',
+      });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              betIntegrityAlerts: (prev.betIntegrityAlerts || []).map((a) =>
+                a.id === alertId ? { ...a, reviewed: true } : a
+              ),
+            }
+          : prev
+      );
+      onSettingsSaved?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to dismiss alert');
+    } finally {
+      setDismissingAlertId(null);
+    }
+  };
+
+  const handleDismissAllAlerts = async () => {
+    setDismissingAllAlerts(true);
+    setError(null);
+    try {
+      await apiFetch(`/api/guilds/${guildId}/integrity-alerts/dismiss-all`, {
+        method: 'POST',
+      });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              betIntegrityAlerts: (prev.betIntegrityAlerts || []).map((a) => ({
+                ...a,
+                reviewed: true,
+              })),
+            }
+          : prev
+      );
+      onSettingsSaved?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to dismiss alerts');
+    } finally {
+      setDismissingAllAlerts(false);
+    }
+  };
+
   if (!data) {
     return error ? (
       <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400">{error}</div>
@@ -668,7 +736,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
               )}
             </div>
             <p className="text-xs text-[var(--pf-muted)] mt-0.5">
-              Watchlist config, economy, cards, and subscribed team settings save together.
+              Watchlist config, economy, cards, custom bet permissions, and subscribed team settings save together.
             </p>
           </div>
           <button
@@ -862,6 +930,242 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
             </div>
           </div>
         </div>
+
+        {/* Custom Bet Permissions & Integrity Alerts (Full-Width Card) */}
+        {(() => {
+          const allAlerts = data.betIntegrityAlerts || [];
+          const openAlerts = allAlerts.filter((a) => !a.reviewed);
+          const reviewedAlerts = allAlerts.filter((a) => a.reviewed);
+          const visibleAlerts = showReviewedAlerts ? allAlerts : openAlerts;
+          return (
+            <div className="pf-card p-5 lg:col-span-2 space-y-5">
+              {/* Top Section: Custom Bet Permissions */}
+              <div className="space-y-3">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div>
+                    <div className="pf-micro text-primary-400">Custom Betting Access</div>
+                    <h3 className="pf-display text-base font-bold mt-0.5">Custom Bet Permissions</h3>
+                    <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                      Choose who can create, lock, and resolve custom bets via <code>/create-bet</code> and the web portal.
+                    </p>
+                  </div>
+
+                  <div className="flex items-stretch rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-[11px] sm:text-xs gap-0.5 w-full md:w-auto md:min-w-[340px] shrink-0">
+                    {([
+                      ['admins', 'Admins Only'],
+                      ['roles', 'Designated Roles'],
+                      ['everyone', 'Everyone'],
+                    ] as Array<[CustomBetsMode, string]>).map(([modeVal, label]) => (
+                      <button
+                        key={modeVal}
+                        type="button"
+                        onClick={() => updateField('customBetsMode', modeVal)}
+                        className={`flex-auto py-1.5 px-2 sm:px-3 rounded-md font-semibold transition cursor-pointer text-center leading-tight flex items-center justify-center ${
+                          (s.customBetsMode || 'admins') === modeVal
+                            ? 'bg-primary-500 text-white'
+                            : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="text-xs text-[var(--pf-muted)]">
+                  {(s.customBetsMode || 'admins') === 'admins'
+                    ? 'Only server administrators can create, lock, and resolve custom bets (default).'
+                    : s.customBetsMode === 'roles'
+                    ? 'Admins and members with any selected Discord role below can create, lock, and resolve any custom bet on the server.'
+                    : 'Any member can create custom bets and lock/resolve bets they themselves created (admins can always lock/resolve any bet).'}
+                </p>
+
+                {s.customBetsMode === 'roles' && (
+                  <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold">Allowed Bet Manager Roles</span>
+                      <span className="text-[var(--pf-muted)]">
+                        {(s.customBetRoleIds || []).length} selected
+                      </span>
+                    </div>
+                    {(data.roles || []).length === 0 ? (
+                      <div className="text-xs text-[var(--pf-muted)]">
+                        No assignable Discord roles found for this server.
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+                        {(data.roles || []).map((role) => {
+                          const selected = (s.customBetRoleIds || []).includes(role.id);
+                          const dotColor =
+                            role.color && role.color > 0
+                              ? `#${role.color.toString(16).padStart(6, '0')}`
+                              : '#9ba7c7';
+                          return (
+                            <button
+                              key={role.id}
+                              type="button"
+                              onClick={() => toggleCustomBetRole(role.id)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition cursor-pointer ${
+                                selected
+                                  ? 'border-primary-500 bg-primary-500/15 text-primary-600 dark:text-primary-300 font-semibold'
+                                  : 'border-[var(--pf-border)] bg-[var(--pf-card)] text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                              }`}
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: dotColor }}
+                              />
+                              <span>@{role.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {(s.customBetRoleIds || []).length === 0 && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                        Select at least one role — with none selected, only admins can create custom bets.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Divider + Bottom Section: Bet Integrity Alerts */}
+              <div className="pt-4 border-t border-[var(--pf-border)] space-y-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="pf-micro text-amber-500 inline-flex items-center gap-1.5">
+                      <ShieldAlert className="w-3.5 h-3.5" /> Admin Audit Log
+                    </div>
+                    <h4 className="pf-display text-sm font-bold mt-0.5 flex items-center gap-2">
+                      Bet Integrity Alerts
+                      {openAlerts.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-red-500 text-white">
+                          {openAlerts.length} Open
+                        </span>
+                      )}
+                    </h4>
+                    <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                      Automatically flags custom bets resolved by a non-admin who had a winning wager or parlay leg on that bet.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {reviewedAlerts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowReviewedAlerts((v) => !v)}
+                        className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 px-3 py-1.5 text-xs font-semibold text-[var(--pf-muted)] hover:text-[var(--pf-text)] transition cursor-pointer"
+                      >
+                        {showReviewedAlerts
+                          ? 'Hide Dismissed'
+                          : `Show Dismissed (${reviewedAlerts.length})`}
+                      </button>
+                    )}
+                    {openAlerts.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={dismissingAllAlerts}
+                        onClick={handleDismissAllAlerts}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 px-3 py-1.5 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {dismissingAllAlerts ? 'Dismissing...' : 'Dismiss All'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {visibleAlerts.length === 0 ? (
+                  <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-4 py-4 text-center text-xs text-[var(--pf-muted)]">
+                    No unreviewed bet integrity alerts. All clear!
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {visibleAlerts.map((alert) => {
+                      const isHigh = alert.severity === 'high';
+                      return (
+                        <div
+                          key={alert.id}
+                          className={`rounded-lg border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                            alert.reviewed
+                              ? 'border-[var(--pf-border)] bg-[var(--pf-card-alt)]/50 opacity-70'
+                              : isHigh
+                              ? 'border-red-500/40 bg-red-500/5'
+                              : 'border-amber-500/40 bg-amber-500/5'
+                          }`}
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                  isHigh
+                                    ? 'bg-red-500/20 text-red-700 dark:text-red-400'
+                                    : 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                                }`}
+                              >
+                                {isHigh ? 'High • Self-Created & Resolved' : 'Medium • Resolver Won'}
+                              </span>
+                              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-[var(--pf-card)] border border-[var(--pf-border)] text-[var(--pf-muted)]">
+                                Bet #{alert.betId} • {alert.source || 'discord'}
+                              </span>
+                              {alert.reviewed && (
+                                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
+                                  Dismissed
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-sm font-semibold truncate">
+                              {alert.betDescription}
+                            </div>
+                            <div className="text-xs text-[var(--pf-muted)]">
+                              {alert.resolverCreatedBet ? (
+                                <>
+                                  Created &amp; resolved by{' '}
+                                  <strong className="text-[var(--pf-text)]">{alert.resolvedByUsername}</strong>
+                                </>
+                              ) : (
+                                <>
+                                  Created by{' '}
+                                  <strong className="text-[var(--pf-text)]">
+                                    {alert.createdByUsername || alert.createdByDiscordId || 'Unknown'}
+                                  </strong>
+                                  {' • '}Resolved by{' '}
+                                  <strong className="text-[var(--pf-text)]">{alert.resolvedByUsername}</strong>
+                                </>
+                              )}{' '}
+                              → Winner:{' '}
+                              <strong className="text-[var(--pf-text)]">{alert.winningOptionName}</strong>
+                              {alert.straightPayoutWon > 0 && (
+                                <> • Won <strong className="text-red-600 dark:text-red-400 font-mono">{alert.straightPayoutWon.toLocaleString()} pts</strong> straight</>
+                              )}
+                              {alert.winningParlayCount > 0 && (
+                                <> • <strong className="text-red-600 dark:text-red-400">{alert.winningParlayCount} winning parlay leg{alert.winningParlayCount === 1 ? '' : 's'}</strong></>
+                              )}
+                              {' • '}
+                              {new Date(alert.createdAt).toLocaleString()}
+                            </div>
+                          </div>
+                          {!alert.reviewed && (
+                            <button
+                              type="button"
+                              disabled={dismissingAlertId === alert.id}
+                              onClick={() => handleDismissAlert(alert.id)}
+                              className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] hover:border-primary-500 px-3 py-1.5 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {dismissingAlertId === alert.id ? 'Dismissing...' : 'Dismiss'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Subscribed Team (Auto-Bets) Card */}
         <div className="pf-card p-5 lg:col-span-2 space-y-4">

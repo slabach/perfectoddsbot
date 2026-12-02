@@ -618,6 +618,8 @@ func (m *Manager) RequireGuildMember(next http.HandlerFunc) http.HandlerFunc {
 				WatchlistRewardVote:           2,
 				WatchlistRewardRate:           10,
 				BroadcastAnnouncementsEnabled: true,
+				CustomBetsMode:                models.CustomBetsModeAdmins,
+				CustomBetRoleIDs:              "[]",
 			}
 			if createErr := m.DB.Create(&guild).Error; createErr != nil {
 				if isDuplicateKeyError(createErr) {

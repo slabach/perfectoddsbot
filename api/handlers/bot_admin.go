@@ -901,6 +901,8 @@ func (h *Handler) HandleBotAdminUpdateEntitlements(w http.ResponseWriter, r *htt
 			WatchlistRewardVote:           2,
 			WatchlistRewardRate:           10,
 			BroadcastAnnouncementsEnabled: true,
+			CustomBetsMode:                models.CustomBetsModeAdmins,
+			CustomBetRoleIDs:              "[]",
 		}
 		if createErr := h.DB.Create(&guild).Error; createErr != nil {
 			writeError(w, http.StatusInternalServerError, "Failed creating server record")

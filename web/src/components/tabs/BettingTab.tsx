@@ -1,7 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Clock, Coins, Film, Lock, Plus, RefreshCw, Search, Trophy } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Clock,
+  Coins,
+  Film,
+  Layers,
+  Lock,
+  Plus,
+  RefreshCw,
+  Search,
+  Ticket,
+  Trophy,
+} from 'lucide-react';
 import { apiFetch } from '../../api';
-import { BetDTO, SportsGameOption, WatchlistItem } from '../../types';
+import {
+  BetDTO,
+  MyBetsResponse,
+  ParlayTicketDTO,
+  SlipLeg,
+  SportsGameOption,
+  StraightTicketDTO,
+  WatchlistItem,
+} from '../../types';
+import { MAX_PARLAY_LEGS, calculateSinglePayout, formatAmericanOdds } from '../../utils/parlayMath';
+import { BetSlip, SlipReceipt } from '../BetSlip';
+import { MyBetsPanel, TicketStatusFilter, TicketTypeFilter } from '../MyBetsPanel';
 import { useConfirm } from '../ConfirmDialog';
 
 const CLOSE_DURATION_OPTIONS = [
@@ -18,6 +42,33 @@ const CLOSE_DURATION_OPTIONS = [
   { value: 'custom', label: 'Custom hours...' },
 ];
 
+const CUSTOM_AUTO_LOCK_OPTIONS = [
+  { value: 'none', label: 'No auto-lock (manual)' },
+  { value: '0.5', label: '30 minutes' },
+  { value: '1', label: '1 hour' },
+  { value: '3', label: '3 hours' },
+  { value: '6', label: '6 hours' },
+  { value: '12', label: '12 hours' },
+  { value: '24', label: '24 hours (1 day)' },
+  { value: '48', label: '48 hours (2 days)' },
+  { value: '72', label: '3 days' },
+  { value: '120', label: '5 days' },
+  { value: '168', label: '7 days (1 week)' },
+  { value: '336', label: '14 days (2 weeks)' },
+  { value: '720', label: '30 days' },
+  { value: 'custom', label: 'Custom hours...' },
+  { value: 'datetime', label: 'Specific date & time...' },
+];
+
+function formatLocalDateTimeInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function isBetOpen(bet: BetDTO): boolean {
+  return bet.active && !bet.paid && (!bet.closesAt || new Date(bet.closesAt).getTime() > Date.now());
+}
+
 type CreateMode = 'rating-ou' | 'cfb' | 'cbb' | 'custom';
 
 interface Props {
@@ -25,6 +76,10 @@ interface Props {
   isAdmin: boolean;
   premiumEnabled: boolean;
   watchlistExpansion: boolean;
+  customBetsMode?: 'admins' | 'roles' | 'everyone';
+  canCreateCustomBets?: boolean;
+  canManageAllCustomBets?: boolean;
+  currentUserId?: string;
 }
 
 function formatRankedTeam(name: string, rank?: number): string {
@@ -41,19 +96,57 @@ function formatShortGameTime(iso: string): string {
   });
 }
 
-export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, watchlistExpansion }) => {
+export const BettingTab: React.FC<Props> = ({
+  guildId,
+  isAdmin,
+  premiumEnabled,
+  watchlistExpansion,
+  customBetsMode = 'admins',
+  canCreateCustomBets = isAdmin,
+  canManageAllCustomBets = isAdmin,
+  currentUserId = '',
+}) => {
+  const canCreateCustom = isAdmin || canCreateCustomBets;
   const confirmDialog = useConfirm();
   const [bets, setBets] = useState<BetDTO[]>([]);
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>([]);
   const [userPoints, setUserPoints] = useState<number>(0);
+  const [myOpenTicketsCount, setMyOpenTicketsCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
-  const [wagerAmounts, setWagerAmounts] = useState<Record<number, string>>({});
+  const [refreshing, setRefreshing] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Sportsbook Board vs My Bets view + filters
+  const [boardView, setBoardView] = useState<'board' | 'my-bets'>('board');
+  const [boardSearch, setBoardSearch] = useState('');
+  const [boardStatus, setBoardStatus] = useState<'open' | 'closed' | 'all'>('open');
+  const [boardCategory, setBoardCategory] = useState<'all' | 'cfb' | 'cbb' | 'rating-ou' | 'custom'>('all');
+  const [myBetsStatus, setMyBetsStatus] = useState<TicketStatusFilter>('open');
+  const [myBetsType, setMyBetsType] = useState<TicketTypeFilter>('all');
+
+  // Sportsbook Bet Slip state
+  const [slipLegs, setSlipLegs] = useState<SlipLeg[]>([]);
+  const [slipReceipt, setSlipReceipt] = useState<SlipReceipt | null>(null);
+  const [slipSubmitting, setSlipSubmitting] = useState(false);
+
+  // My Bets state (unified straight + parlays)
+  const [myStraightBets, setMyStraightBets] = useState<StraightTicketDTO[]>([]);
+  const [myParlays, setMyParlays] = useState<ParlayTicketDTO[]>([]);
+  const [myBetsLoading, setMyBetsLoading] = useState(false);
+  const [myBetsLoaded, setMyBetsLoaded] = useState(false);
+
   // Create mode
   const [createMode, setCreateMode] = useState<CreateMode>(
-    isAdmin ? (watchlistExpansion ? 'rating-ou' : premiumEnabled ? 'cfb' : 'custom') : 'cfb'
+    isAdmin
+      ? watchlistExpansion
+        ? 'rating-ou'
+        : premiumEnabled
+        ? 'cfb'
+        : 'custom'
+      : premiumEnabled
+      ? 'cfb'
+      : 'custom'
   );
 
   // Rating O/U form
@@ -83,17 +176,23 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
   const [opt2, setOpt2] = useState('');
   const [odds1, setOdds1] = useState('-110');
   const [odds2, setOdds2] = useState('-110');
+  const [customAutoLockPreset, setCustomAutoLockPreset] = useState('none');
+  const [customAutoLockHours, setCustomAutoLockHours] = useState('48');
+  const [customAutoLockDateTime, setCustomAutoLockDateTime] = useState('');
+  const [lockingBetId, setLockingBetId] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!isAdmin && (createMode === 'rating-ou' || createMode === 'custom')) {
-      setCreateMode('cfb');
+    if (!isAdmin && createMode === 'rating-ou') {
+      setCreateMode(premiumEnabled ? 'cfb' : 'custom');
+    } else if (!canCreateCustom && createMode === 'custom') {
+      setCreateMode(isAdmin && watchlistExpansion ? 'rating-ou' : 'cfb');
     } else if (isAdmin && !watchlistExpansion && createMode === 'rating-ou') {
       setCreateMode(premiumEnabled ? 'cfb' : 'custom');
     }
-  }, [isAdmin, watchlistExpansion, premiumEnabled, createMode]);
+  }, [isAdmin, canCreateCustom, watchlistExpansion, premiumEnabled, createMode]);
 
   useEffect(() => {
-    // Reset per-guild sports caches when switching servers
+    // Reset per-guild caches & slip when switching servers
     setCfbGames([]);
     setCbbGames([]);
     setCfbLoaded(false);
@@ -101,6 +200,17 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
     setSelectedSportsGameId('');
     setSportsSearch('');
     setSportsError(null);
+    setSlipLegs([]);
+    setSlipReceipt(null);
+    setBoardSearch('');
+    setBoardView('board');
+    setBoardStatus('open');
+    setBoardCategory('all');
+    setMyBetsStatus('open');
+    setMyBetsType('all');
+    setMyStraightBets([]);
+    setMyParlays([]);
+    setMyBetsLoaded(false);
   }, [guildId]);
 
   const loadSportsGames = async (sport: 'cfb' | 'cbb', forceRefresh = false) => {
@@ -211,17 +321,52 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
     }
   };
 
-  const load = async () => {
-    setLoading(true);
+  const loadMyBets = async (silent = false) => {
+    if (!silent) setMyBetsLoading(true);
+    try {
+      const res = await apiFetch<MyBetsResponse>(`/api/guilds/${guildId}/my-bets`);
+      const straight = res.straightBets || [];
+      const parlays = res.parlays || [];
+      setMyStraightBets(straight);
+      setMyParlays(parlays);
+      setMyBetsLoaded(true);
+      if (typeof res.userPoints === 'number') {
+        setUserPoints(res.userPoints);
+      }
+      const openStraight = straight.filter((s) => s.status !== 'resolved').length;
+      const openParlays = parlays.filter((p) => p.status === 'pending' || p.status === 'partial').length;
+      setMyOpenTicketsCount(openStraight + openParlays);
+    } catch (e: any) {
+      setError(e.message || 'Failed to load your bets');
+    } finally {
+      if (!silent) setMyBetsLoading(false);
+    }
+  };
+
+  const load = async (silent = false) => {
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const [betRes, itemsRes] = await Promise.all([
-        apiFetch<{ bets: BetDTO[]; userPoints: number }>(`/api/guilds/${guildId}/bets`),
+        apiFetch<{ bets: BetDTO[]; userPoints: number; myOpenTicketsCount?: number }>(
+          `/api/guilds/${guildId}/bets`
+        ),
         isAdmin && watchlistExpansion
           ? apiFetch<{ items: WatchlistItem[] }>(`/api/guilds/${guildId}/items?status=all`)
           : Promise.resolve({ items: [] as WatchlistItem[] }),
       ]);
-      setBets(betRes.bets || []);
+      const nextBets = betRes.bets || [];
+      setBets(nextBets);
       setUserPoints(betRes.userPoints || 0);
+      if (typeof betRes.myOpenTicketsCount === 'number') {
+        setMyOpenTicketsCount(betRes.myOpenTicketsCount);
+      }
+      // Drop any slip legs whose bets are no longer open
+      const openIds = new Set(nextBets.filter((b) => b.active && !b.paid).map((b) => b.id));
+      setSlipLegs((prev) => prev.filter((leg) => openIds.has(leg.betId)));
 
       const allItems = itemsRes.items || [];
       setWatchlistItems(allItems);
@@ -233,7 +378,11 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
     } catch (e: any) {
       setError(e.message);
     } finally {
-      setLoading(false);
+      if (silent) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      }
     }
   };
 
@@ -241,6 +390,13 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guildId, isAdmin]);
+
+  useEffect(() => {
+    if (boardView === 'my-bets' && !myBetsLoaded) {
+      loadMyBets();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boardView, guildId, myBetsLoaded]);
 
   const selectedItem = useMemo(
     () => watchlistItems.find((it) => it.ID === selectedItemId) || null,
@@ -253,28 +409,118 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
     setRatingLine(found && found.ExternalRating > 0 ? found.ExternalRating.toFixed(1) : '');
   };
 
+  const customAutoLockPreview = useMemo(() => {
+    if (customAutoLockPreset === 'none') return null;
+    if (customAutoLockPreset === 'datetime') {
+      if (!customAutoLockDateTime) return null;
+      const d = new Date(customAutoLockDateTime);
+      if (Number.isNaN(d.getTime())) return null;
+      return d.toLocaleString(undefined, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+    }
+    const hrs =
+      customAutoLockPreset === 'custom'
+        ? parseFloat(customAutoLockHours)
+        : parseFloat(customAutoLockPreset);
+    if (!Number.isFinite(hrs) || hrs <= 0) return null;
+    const d = new Date(Date.now() + hrs * 3600 * 1000);
+    return d.toLocaleString(undefined, {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }, [customAutoLockPreset, customAutoLockHours, customAutoLockDateTime]);
+
   const handleCreateCustom = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setBanner(null);
+
+    const payload: Record<string, any> = {
+      description: desc,
+      option1: opt1,
+      option2: opt2,
+      odds1: parseInt(odds1, 10) || -110,
+      odds2: parseInt(odds2, 10) || -110,
+    };
+
+    if (customAutoLockPreset === 'datetime') {
+      const parsed = new Date(customAutoLockDateTime);
+      if (!customAutoLockDateTime || Number.isNaN(parsed.getTime())) {
+        setError('Choose a valid auto-lock date and time.');
+        return;
+      }
+      const diffMs = parsed.getTime() - Date.now();
+      if (diffMs < 5 * 60 * 1000) {
+        setError('Auto-lock time must be at least 5 minutes in the future.');
+        return;
+      }
+      if (diffMs > 90 * 24 * 60 * 60 * 1000) {
+        setError('Auto-lock time cannot be more than 90 days in the future.');
+        return;
+      }
+      payload.closesAt = parsed.toISOString();
+    } else if (customAutoLockPreset !== 'none') {
+      const hrs =
+        customAutoLockPreset === 'custom'
+          ? parseFloat(customAutoLockHours)
+          : parseFloat(customAutoLockPreset);
+      if (!Number.isFinite(hrs) || hrs < 5 / 60 || hrs > 2160) {
+        setError('Auto-lock duration must be between 5 minutes (0.09 hrs) and 90 days (2160 hrs).');
+        return;
+      }
+      payload.autoLockHours = hrs;
+    }
+
     try {
       await apiFetch(`/api/guilds/${guildId}/bets`, {
         method: 'POST',
-        body: JSON.stringify({
-          description: desc,
-          option1: opt1,
-          option2: opt2,
-          odds1: parseInt(odds1, 10) || -110,
-          odds2: parseInt(odds2, 10) || -110,
-        }),
+        body: JSON.stringify(payload),
       });
       setDesc('');
       setOpt1('');
       setOpt2('');
-      setBanner('Bet created and posted to Discord!');
+      setCustomAutoLockPreset('none');
+      setCustomAutoLockDateTime('');
+      setBanner(
+        customAutoLockPreset !== 'none'
+          ? 'Bet created with auto-lock timer and posted to Discord!'
+          : 'Bet created and posted to Discord!'
+      );
       load();
     } catch (err: any) {
       setError(err.message);
+    }
+  };
+
+  const handleLockBet = async (bet: BetDTO) => {
+    const ok = await confirmDialog({
+      eyebrow: 'Close Wagering',
+      title: `Lock Bet #${bet.id}?`,
+      message: `Locking "${bet.description}" stops new wagers immediately on both Discord and the web portal. You can still resolve the winner afterward.`,
+      confirmLabel: 'Lock Betting',
+      tone: 'primary',
+    });
+    if (!ok) return;
+    setLockingBetId(bet.id);
+    setError(null);
+    setBanner(null);
+    try {
+      await apiFetch(`/api/guilds/${guildId}/bets/${bet.id}/lock`, { method: 'POST' });
+      setSlipLegs((prev) => prev.filter((l) => l.betId !== bet.id));
+      setBanner(`Bet #${bet.id} locked — no longer accepting new wagers.`);
+      load(true);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLockingBetId(null);
     }
   };
 
@@ -313,25 +559,148 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
     }
   };
 
-  const handleWager = async (betId: number, option: 1 | 2) => {
-    const amt = parseInt(wagerAmounts[betId] || '0', 10);
-    if (!amt || amt < 1) {
-      setError('Enter a whole point wager amount first.');
-      return;
-    }
+  const classifyBet = (bet: BetDTO): 'cfb' | 'cbb' | 'rating-ou' | 'custom' => {
+    if (bet.watchlistItemId && bet.ratingOverUnder) return 'rating-ou';
+    if (bet.cfbdId) return 'cfb';
+    if (bet.espnId) return 'cbb';
+    return 'custom';
+  };
+
+  const handleToggleSlipPick = (bet: BetDTO, option: 1 | 2) => {
+    if (!isBetOpen(bet)) return;
+    setError(null);
+    setSlipReceipt(null);
+    setSlipLegs((prev) => {
+      const existing = prev.find((l) => l.betId === bet.id);
+      if (existing) {
+        if (existing.option === option) {
+          // Clicking the same tile removes it from the slip
+          return prev.filter((l) => l.betId !== bet.id);
+        }
+        // Clicking the opposing side swaps the pick in place
+        return prev.map((l) =>
+          l.betId === bet.id
+            ? {
+                ...l,
+                option,
+                optionName: option === 1 ? bet.option1 : bet.option2,
+                odds: option === 1 ? bet.odds1 : bet.odds2,
+              }
+            : l
+        );
+      }
+      if (prev.length >= MAX_PARLAY_LEGS) {
+        setError(`You can combine at most ${MAX_PARLAY_LEGS} legs on a single slip.`);
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          betId: bet.id,
+          option,
+          optionName: option === 1 ? bet.option1 : bet.option2,
+          odds: option === 1 ? bet.odds1 : bet.odds2,
+          description: bet.description,
+          betType: classifyBet(bet),
+        },
+      ];
+    });
+  };
+
+  const handlePlaceParlay = async (amount: number): Promise<boolean> => {
+    setSlipSubmitting(true);
     setError(null);
     setBanner(null);
     try {
-      const res = await apiFetch<{ userPoints: number }>(`/api/guilds/${guildId}/bets/${betId}/wager`, {
-        method: 'POST',
-        body: JSON.stringify({ option, amount: amt }),
-      });
+      const res = await apiFetch<{ parlay: ParlayTicketDTO; userPoints: number }>(
+        `/api/guilds/${guildId}/parlays`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            amount,
+            legs: slipLegs.map((l) => ({ betId: l.betId, option: l.option })),
+          }),
+        }
+      );
       setUserPoints(res.userPoints);
-      setWagerAmounts((prev) => ({ ...prev, [betId]: '' }));
-      setBanner(`Placed ${amt} pt wager! Remaining balance: ${res.userPoints} pts.`);
-      load();
+      setSlipReceipt({
+        kind: 'parlay',
+        ticketId: res.parlay.id,
+        totalWager: res.parlay.amount,
+        potentialPayout: res.parlay.potentialPayout,
+        formattedOdds: res.parlay.formattedOdds,
+        remainingBalance: res.userPoints,
+        legs: res.parlay.legs.map((l) => ({
+          optionName: l.selectedOptionName,
+          description: l.description,
+          odds: l.americanOdds,
+        })),
+      });
+      setSlipLegs([]);
+      await Promise.all([load(true), loadMyBets(true)]);
+      return true;
     } catch (err: any) {
-      setError(err.message);
+      setError(err.message || 'Failed to place parlay');
+      return false;
+    } finally {
+      setSlipSubmitting(false);
+    }
+  };
+
+  const handlePlaceStraightBets = async (
+    wagers: Array<{ betId: number; option: 1 | 2; amount: number }>
+  ): Promise<boolean> => {
+    setSlipSubmitting(true);
+    setError(null);
+    setBanner(null);
+    try {
+      let latestPoints = userPoints;
+      let totalWagered = 0;
+      let totalPotential = 0;
+      const placedIds = new Set<number>();
+      const receiptLegs: SlipReceipt['legs'] = [];
+
+      for (const w of wagers) {
+        const res = await apiFetch<{ userPoints: number }>(
+          `/api/guilds/${guildId}/bets/${w.betId}/wager`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ option: w.option, amount: w.amount }),
+          }
+        );
+        latestPoints = res.userPoints;
+        totalWagered += w.amount;
+        placedIds.add(w.betId);
+
+        const matchLeg = slipLegs.find((l) => l.betId === w.betId);
+        if (matchLeg) {
+          totalPotential += calculateSinglePayout(w.amount, matchLeg.odds);
+          receiptLegs.push({
+            optionName: matchLeg.optionName,
+            description: matchLeg.description,
+            odds: matchLeg.odds,
+            wager: w.amount,
+          });
+        }
+      }
+
+      setUserPoints(latestPoints);
+      setSlipReceipt({
+        kind: 'straight',
+        totalWager: totalWagered,
+        potentialPayout: totalPotential,
+        remainingBalance: latestPoints,
+        legs: receiptLegs,
+      });
+      setSlipLegs((prev) => prev.filter((l) => !placedIds.has(l.betId)));
+      await Promise.all([load(true), loadMyBets(true)]);
+      return true;
+    } catch (err: any) {
+      setError(err.message || 'Failed to place wager');
+      await load(true);
+      return false;
+    } finally {
+      setSlipSubmitting(false);
     }
   };
 
@@ -353,7 +722,8 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
         body: JSON.stringify({ winningOption }),
       });
       setBanner(`Resolved "${bet.description}" — Winner: ${label} (Total payout: ${res.totalPayout} pts).`);
-      load();
+      setMyBetsLoaded(false);
+      load(true);
     } catch (err: any) {
       setError(err.message);
     }
@@ -387,16 +757,70 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
           `Auto-resolved! Server avg ${res.averageRating.toFixed(1)}/10 (${res.ratingCount} ratings) → Winner: ${res.winner} (Payout: ${res.totalPayout} pts).`
         );
       }
-      load();
+      setMyBetsLoaded(false);
+      load(true);
     } catch (err: any) {
       setError(err.message);
     }
   };
 
-  const formatOdds = (o: number) => (o > 0 ? `+${o}` : `${o}`);
+  const formatOdds = formatAmericanOdds;
   const ratingSourceLabel =
     selectedItem?.ExternalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB';
-  const openBetsCount = bets.filter((b) => b.active && !b.paid).length;
+  const openBetsCount = useMemo(() => bets.filter((b) => isBetOpen(b)).length, [bets]);
+  const closedBetsCount = useMemo(() => bets.filter((b) => !isBetOpen(b)).length, [bets]);
+
+  const myBetsCounts = useMemo(() => {
+    let open = 0;
+    let settled = 0;
+    for (const p of myParlays) {
+      if (p.status === 'pending' || p.status === 'partial') open++;
+      else settled++;
+    }
+    for (const s of myStraightBets) {
+      if (s.status !== 'resolved') open++;
+      else settled++;
+    }
+    return { open, settled, all: open + settled };
+  }, [myParlays, myStraightBets]);
+
+  const slipMap = useMemo(() => {
+    const m = new Map<number, 1 | 2>();
+    for (const l of slipLegs) {
+      m.set(l.betId, l.option);
+    }
+    return m;
+  }, [slipLegs]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = { cfb: 0, cbb: 0, 'rating-ou': 0, custom: 0 };
+    for (const b of bets) {
+      const isOpen = isBetOpen(b);
+      if (boardStatus === 'open' && !isOpen) continue;
+      if (boardStatus === 'closed' && isOpen) continue;
+      counts[classifyBet(b)]++;
+    }
+    return counts;
+  }, [bets, boardStatus]);
+
+  const filteredBoardBets = useMemo(() => {
+    const q = boardSearch.trim().toLowerCase();
+    const qId = q.startsWith('#') ? q.slice(1) : q;
+    return bets.filter((bet) => {
+      const isOpen = isBetOpen(bet);
+      if (boardStatus === 'open' && !isOpen) return false;
+      if (boardStatus === 'closed' && isOpen) return false;
+      const cat = classifyBet(bet);
+      if (boardCategory !== 'all' && cat !== boardCategory) return false;
+      if (!q) return true;
+      if (String(bet.id) === qId) return true;
+      return (
+        bet.description.toLowerCase().includes(q) ||
+        bet.option1.toLowerCase().includes(q) ||
+        bet.option2.toLowerCase().includes(q)
+      );
+    });
+  }, [bets, boardSearch, boardStatus, boardCategory]);
 
   return (
     <div className="space-y-5">
@@ -426,13 +850,17 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
       {banner && <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">{banner}</div>}
       {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
 
-      {(isAdmin || premiumEnabled) && (
+      {(isAdmin || premiumEnabled || canCreateCustom) && (
         <div className="pf-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="pf-micro text-primary-400">
                 {createMode === 'cfb' || createMode === 'cbb'
                   ? 'College Sports • Auto-Close & Auto-Resolve'
+                  : createMode === 'custom' && !isAdmin
+                  ? customBetsMode === 'roles'
+                    ? 'Designated Bet Manager'
+                    : 'Community Custom Bets'
                   : 'Admin Controls'}
               </div>
               <h3 className="pf-display text-base font-bold mt-0.5">
@@ -481,7 +909,7 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
               >
                 {!premiumEnabled ? <Lock className="w-3 h-3 shrink-0" /> : <Trophy className="w-3.5 h-3.5 shrink-0" />} CBB
               </button>
-              {isAdmin && (
+              {canCreateCustom && (
                 <button
                   type="button"
                   onClick={() => setCreateMode('custom')}
@@ -929,10 +1357,66 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
                 <input required value={opt2} onChange={(e) => setOpt2(e.target.value)} placeholder="Option 2" className="pf-input px-3 py-2 text-sm" />
                 <input value={odds2} onChange={(e) => setOdds2(e.target.value)} placeholder="Odds 2 (-110)" className="pf-input px-3 py-2 text-sm" />
               </div>
-              <div className="flex justify-end">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
+                <div className="space-y-1.5 w-full sm:w-auto">
+                  <label className="text-xs font-medium text-[var(--pf-muted)] flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-primary-400" />
+                    Auto-Lock Betting (optional)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={customAutoLockPreset}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomAutoLockPreset(val);
+                        if (val === 'datetime' && !customAutoLockDateTime) {
+                          setCustomAutoLockDateTime(
+                            formatLocalDateTimeInput(new Date(Date.now() + 24 * 3600 * 1000))
+                          );
+                        }
+                      }}
+                      className="pf-input px-2.5 py-2 text-sm w-full sm:w-56"
+                    >
+                      {CUSTOM_AUTO_LOCK_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    {customAutoLockPreset === 'custom' && (
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0.1"
+                        max="2160"
+                        required
+                        value={customAutoLockHours}
+                        onChange={(e) => setCustomAutoLockHours(e.target.value)}
+                        placeholder="Hours"
+                        className="pf-input w-28 px-2.5 py-2 text-sm font-mono"
+                      />
+                    )}
+                    {customAutoLockPreset === 'datetime' && (
+                      <input
+                        type="datetime-local"
+                        required
+                        value={customAutoLockDateTime}
+                        min={formatLocalDateTimeInput(new Date(Date.now() + 5 * 60 * 1000))}
+                        max={formatLocalDateTimeInput(new Date(Date.now() + 90 * 24 * 3600 * 1000))}
+                        onChange={(e) => setCustomAutoLockDateTime(e.target.value)}
+                        className="pf-input px-2.5 py-2 text-sm font-mono w-full sm:w-auto"
+                      />
+                    )}
+                  </div>
+                  {customAutoLockPreview && (
+                    <p className="text-[11px] text-[var(--pf-muted)]">
+                      Auto-locks <strong className="text-[var(--pf-text)]">{customAutoLockPreview}</strong> (early manual lock disabled; you can still resolve anytime).
+                    </p>
+                  )}
+                </div>
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2 cursor-pointer"
+                  className="w-full sm:w-auto justify-center shrink-0 inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2.5 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" /> Create &amp; Post to Discord
                 </button>
@@ -942,156 +1426,445 @@ export const BettingTab: React.FC<Props> = ({ guildId, isAdmin, premiumEnabled, 
         </div>
       )}
 
-      {loading ? (
-        <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading bets...</div>
-      ) : bets.length === 0 ? (
-        <div className="pf-card p-10 text-center text-sm text-[var(--pf-muted)]">No bets found for this server.</div>
-      ) : (
-        <div className="space-y-2.5">
-          <div className="pf-micro text-[var(--pf-muted)] px-0.5">Active &amp; Recent Bets ({bets.length})</div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {bets.map((bet) => {
-            const isRatingOU = Boolean(bet.watchlistItemId && bet.ratingOverUnder);
-            const isCFB = Boolean(bet.cfbdId);
-            const isCBB = Boolean(bet.espnId);
-            const isSports = isCFB || isCBB;
-            const showAdminResolve = isAdmin && !isSports;
-            return (
-              <div key={bet.id} className="pf-card p-4 space-y-3 flex flex-col justify-between">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                          bet.active && !bet.paid
-                            ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
-                            : 'bg-tertiary-700 text-tertiary-200'
-                        }`}
-                      >
-                        {bet.active && !bet.paid ? 'Open' : bet.paid ? 'Resolved' : 'Locked'}
-                      </span>
-                      {isRatingOU && (
-                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-primary-500/20 text-primary-400">
-                          Rating O/U
-                        </span>
-                      )}
-                      {isCFB && (
-                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-500/20 text-blue-400">
-                          CFB
-                        </span>
-                      )}
-                      {isCBB && (
-                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400">
-                          CBB
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-xs text-[var(--pf-muted)] font-mono">#{bet.id}</span>
-                  </div>
-                  <h4 className="font-semibold text-base whitespace-pre-line">{bet.description}</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                    <div className="rounded border border-[var(--pf-border)] p-2.5 bg-[var(--pf-card-alt)]">
-                      <div className="font-semibold">1. {bet.option1}</div>
-                      <div className="text-[var(--pf-muted)] mt-0.5">
-                        Odds: <span className="font-mono">{formatOdds(bet.odds1)}</span> • {bet.betsOption1} bet(s)
-                      </div>
-                    </div>
-                    <div className="rounded border border-[var(--pf-border)] p-2.5 bg-[var(--pf-card-alt)]">
-                      <div className="font-semibold">2. {bet.option2}</div>
-                      <div className="text-[var(--pf-muted)] mt-0.5">
-                        Odds: <span className="font-mono">{formatOdds(bet.odds2)}</span> • {bet.betsOption2} bet(s)
-                      </div>
-                    </div>
-                  </div>
+      {/* Unified Sportsbook Header Card (Tabs + Context Filters) */}
+      <div className="pf-card overflow-hidden">
+        {/* Top Row: Underline Tabs + Compact Refresh */}
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--pf-border)] px-3 sm:px-4">
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setBoardView('board')}
+              className={`inline-flex items-center gap-1.5 py-3 px-2 sm:px-3 border-b-2 -mb-px text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap ${
+                boardView === 'board'
+                  ? 'border-primary-500 text-primary-500'
+                  : 'border-transparent text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+              }`}
+            >
+              <Layers className="w-4 h-4 shrink-0" />
+              <span>Odds Board</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                  boardView === 'board'
+                    ? 'bg-primary-500/15 text-primary-600 dark:text-primary-400'
+                    : 'bg-[var(--pf-card-alt)] text-[var(--pf-muted)]'
+                }`}
+              >
+                {openBetsCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBoardView('my-bets')}
+              className={`inline-flex items-center gap-1.5 py-3 px-2 sm:px-3 border-b-2 -mb-px text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap ${
+                boardView === 'my-bets'
+                  ? 'border-primary-500 text-primary-500'
+                  : 'border-transparent text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+              }`}
+            >
+              <Ticket className="w-4 h-4 shrink-0" />
+              <span>My Bets</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                  boardView === 'my-bets'
+                    ? 'bg-primary-500/15 text-primary-600 dark:text-primary-400'
+                    : 'bg-[var(--pf-card-alt)] text-[var(--pf-muted)]'
+                }`}
+              >
+                {myOpenTicketsCount}
+              </span>
+            </button>
+          </div>
 
-                  {bet.closesAt && !bet.paid && (
-                    <div className="flex items-center gap-1.5 text-xs text-[var(--pf-muted)]">
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                      {isSports ? (
-                        bet.active ? (
-                          <span>
-                            Closes at {isCFB ? 'kickoff' : 'tipoff'}: {new Date(bet.closesAt).toLocaleString()} • Auto-resolves when final
-                          </span>
-                        ) : (
-                          <span>Game in progress — auto-resolves when final</span>
-                        )
-                      ) : bet.active ? (
-                        <span>Betting closes: {new Date(bet.closesAt).toLocaleString()}</span>
-                      ) : (
-                        <span>Betting closed — awaiting resolution (auto-resolves on next wheel spin)</span>
-                      )}
-                    </div>
-                  )}
+          <button
+            type="button"
+            onClick={() => {
+              load(true);
+              if (boardView === 'my-bets' || myBetsLoaded) loadMyBets(true);
+            }}
+            title="Refresh odds & tickets"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 px-2.5 py-1.5 text-xs font-semibold text-[var(--pf-muted)] hover:text-[var(--pf-text)] transition cursor-pointer shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing || loading || myBetsLoading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        </div>
 
-                  {bet.myEntries.length > 0 && (
-                    <div className="text-xs text-primary-400">
-                      Your wagers:{' '}
-                      {bet.myEntries.map((e) => `${e.amount} pts on ${e.option === 1 ? bet.option1 : bet.option2}`).join(', ')}
-                    </div>
-                  )}
-                </div>
-
-                {!bet.paid && (bet.active || showAdminResolve) && (
-                  <div className="space-y-2 pt-2 border-t border-[var(--pf-border)]">
-                    {bet.active && (
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                        <input
-                          type="number"
-                          min={1}
-                          value={wagerAmounts[bet.id] || ''}
-                          onChange={(e) => setWagerAmounts((prev) => ({ ...prev, [bet.id]: e.target.value }))}
-                          placeholder="Points"
-                          className="pf-input px-2.5 py-2 sm:py-1.5 text-xs w-full sm:w-28"
-                        />
-                        <div className="grid grid-cols-2 gap-2 flex-1">
-                          <button
-                            onClick={() => handleWager(bet.id, 1)}
-                            className="rounded bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold py-2 sm:py-1.5 px-2.5 cursor-pointer truncate"
-                          >
-                            Bet {bet.option1}
-                          </button>
-                          <button
-                            onClick={() => handleWager(bet.id, 2)}
-                            className="rounded bg-pf-win hover:bg-green-700 text-white text-xs font-semibold py-2 sm:py-1.5 px-2.5 cursor-pointer truncate"
-                          >
-                            Bet {bet.option2}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {showAdminResolve && (
-                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                        {isRatingOU ? (
-                          <button
-                            onClick={() => handleAutoResolveRating(bet)}
-                            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 px-3 py-1.5 text-xs font-semibold text-primary-500 dark:text-primary-400 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Resolve Bet
-                          </button>
-                        ) : (
-                          <>
-                            <button
-                              onClick={() => handleResolve(bet, 1)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[var(--pf-border)] hover:border-green-500/50 text-xs text-[var(--pf-muted)] hover:text-green-400 cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> Win: {bet.option1}
-                            </button>
-                            <button
-                              onClick={() => handleResolve(bet, 2)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[var(--pf-border)] hover:border-green-500/50 text-xs text-[var(--pf-muted)] hover:text-green-400 cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> Win: {bet.option2}
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
+        {/* Integrated Sub-Toolbar */}
+        {boardView === 'board' ? (
+          <div className="p-3 sm:px-4 bg-[var(--pf-card-alt)]/50 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-[var(--pf-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  value={boardSearch}
+                  onChange={(e) => setBoardSearch(e.target.value)}
+                  placeholder="Search teams, matchups, options, or #ID..."
+                  className="pf-input w-full pl-8 pr-3 py-2 text-xs sm:text-sm"
+                />
               </div>
-            );
-          })}
+              <div className="grid grid-cols-3 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card)] p-0.5 text-xs shrink-0">
+                {([
+                  ['open', `Open (${openBetsCount})`],
+                  ['closed', `Closed (${closedBetsCount})`],
+                  ['all', 'All'],
+                ] as Array<['open' | 'closed' | 'all', string]>).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setBoardStatus(val)}
+                    className={`px-2.5 py-1.5 rounded-md font-semibold transition cursor-pointer text-center ${
+                      boardStatus === val
+                        ? 'bg-primary-500 text-white'
+                        : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px] py-0.5">
+                {([
+                  ['all', 'All Markets'],
+                  ['cfb', `CFB${categoryCounts.cfb ? ` (${categoryCounts.cfb})` : ''}`],
+                  ['cbb', `CBB${categoryCounts.cbb ? ` (${categoryCounts.cbb})` : ''}`],
+                  ['rating-ou', `Movie O/U${categoryCounts['rating-ou'] ? ` (${categoryCounts['rating-ou']})` : ''}`],
+                  ['custom', `Custom${categoryCounts.custom ? ` (${categoryCounts.custom})` : ''}`],
+                ] as Array<['all' | 'cfb' | 'cbb' | 'rating-ou' | 'custom', string]>).map(([cat, label]) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setBoardCategory(cat)}
+                    className={`px-2.5 py-1 rounded-full font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      boardCategory === cat
+                        ? 'border-primary-500 bg-primary-500/15 text-primary-600 dark:text-primary-400'
+                        : 'border-[var(--pf-border)] bg-[var(--pf-card)] text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="hidden sm:inline text-[11px] text-[var(--pf-muted)] shrink-0">
+                Showing {filteredBoardBets.length} bet{filteredBoardBets.length === 1 ? '' : 's'}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="p-3 sm:px-4 bg-[var(--pf-card-alt)]/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="grid grid-cols-3 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card)] p-0.5 text-xs">
+              {([
+                ['open', `Open (${myBetsCounts.open})`],
+                ['settled', `Settled (${myBetsCounts.settled})`],
+                ['all', `All (${myBetsCounts.all})`],
+              ] as Array<[TicketStatusFilter, string]>).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setMyBetsStatus(val)}
+                  className={`px-3 py-1.5 rounded-md font-semibold transition cursor-pointer text-center ${
+                    myBetsStatus === val
+                      ? 'bg-primary-500 text-white'
+                      : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-3 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card)] p-0.5 text-xs">
+              {([
+                ['all', 'All Types'],
+                ['parlays', 'Parlays'],
+                ['straight', 'Straight'],
+              ] as Array<[TicketTypeFilter, string]>).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setMyBetsType(val)}
+                  className={`px-3 py-1.5 rounded-md font-semibold transition cursor-pointer text-center ${
+                    myBetsType === val
+                      ? 'bg-[var(--pf-card-alt)] text-[var(--pf-text)] shadow-2xs border border-[var(--pf-border)]'
+                      : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {boardView === 'my-bets' ? (
+        <MyBetsPanel
+          straightBets={myStraightBets}
+          parlays={myParlays}
+          loading={myBetsLoading}
+          statusFilter={myBetsStatus}
+          typeFilter={myBetsType}
+          onJumpToBoard={() => setBoardView('board')}
+        />
+      ) : (
+        <div
+          className={`grid grid-cols-1 lg:grid-cols-12 gap-5 items-start ${
+            slipLegs.length > 0 || slipReceipt ? 'pb-20 lg:pb-0' : ''
+          }`}
+        >
+          {/* Left 8 cols: Sportsbook Odds Board */}
+          <div className="lg:col-span-8 space-y-3.5">
+            {loading ? (
+              <div className="pf-card p-10 text-center text-sm text-[var(--pf-muted)]">Loading odds board...</div>
+            ) : filteredBoardBets.length === 0 ? (
+              <div className="pf-card p-10 text-center space-y-1.5">
+                <div className="text-sm font-semibold">No matching bets</div>
+                <div className="text-xs text-[var(--pf-muted)]">
+                  {bets.length === 0
+                    ? 'No bets have been created in this server yet.'
+                    : 'Try clearing your search query or switching status/market filters.'}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredBoardBets.map((bet) => {
+                  const isOpen = isBetOpen(bet);
+                  const isRatingOU = Boolean(bet.watchlistItemId && bet.ratingOverUnder);
+                  const isCFB = Boolean(bet.cfbdId);
+                  const isCBB = Boolean(bet.espnId);
+                  const isSports = isCFB || isCBB;
+                  const canResolveCustom =
+                    !isSports &&
+                    !isRatingOU &&
+                    (isAdmin ||
+                      canManageAllCustomBets ||
+                      (customBetsMode === 'everyone' &&
+                        Boolean(currentUserId) &&
+                        bet.createdByDiscordId === currentUserId));
+                  const showAdminResolve =
+                    !bet.paid && ((isAdmin && isRatingOU) || canResolveCustom);
+                  const selectedOption = slipMap.get(bet.id);
+
+                  return (
+                    <div
+                      key={bet.id}
+                      className={`pf-card p-4 space-y-3 transition ${
+                        selectedOption ? 'border-primary-500/50' : ''
+                      }`}
+                    >
+                      {/* Card Header */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                              isOpen
+                                ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
+                                : bet.paid
+                                ? 'bg-tertiary-700 text-tertiary-200'
+                                : 'bg-amber-100 dark:bg-pf-heat/20 text-amber-800 dark:text-amber-300'
+                            }`}
+                          >
+                            {isOpen ? 'Open' : bet.paid ? 'Resolved' : 'Locked'}
+                          </span>
+                          {isRatingOU && (
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-primary-500/15 text-primary-500 dark:text-primary-400">
+                              Rating O/U
+                            </span>
+                          )}
+                          {isCFB && (
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400">
+                              CFB
+                            </span>
+                          )}
+                          {isCBB && (
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                              CBB
+                            </span>
+                          )}
+                          {!isRatingOU && !isSports && (
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)]">
+                              Custom
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs text-[var(--pf-muted)] font-mono shrink-0">#{bet.id}</span>
+                      </div>
+
+                      {/* Matchup / Bet Description */}
+                      <h4 className="font-semibold text-sm sm:text-base whitespace-pre-line leading-snug">
+                        {bet.description}
+                      </h4>
+
+                      {/* Clickable Sportsbook Odds Tiles */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {([
+                          { opt: 1 as const, label: bet.option1, odds: bet.odds1, count: bet.betsOption1 },
+                          { opt: 2 as const, label: bet.option2, odds: bet.odds2, count: bet.betsOption2 },
+                        ]).map((side) => {
+                          const isPicked = selectedOption === side.opt;
+                          return (
+                            <button
+                              key={side.opt}
+                              type="button"
+                              disabled={!isOpen}
+                              onClick={() => handleToggleSlipPick(bet, side.opt)}
+                              className={`group text-left rounded-lg border p-3 transition flex items-center justify-between gap-3 ${
+                                isOpen ? 'cursor-pointer' : 'cursor-default opacity-75'
+                              } ${
+                                isPicked
+                                  ? 'border-primary-500 bg-primary-500/12 ring-1 ring-primary-500/40'
+                                  : isOpen
+                                  ? 'border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500/70 hover:bg-primary-500/5'
+                                  : 'border-[var(--pf-border)] bg-[var(--pf-card-alt)]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  {isPicked && (
+                                    <span className="w-4 h-4 rounded-full bg-primary-500 text-white inline-flex items-center justify-center shrink-0">
+                                      <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`text-xs sm:text-sm font-bold truncate ${
+                                      isPicked ? 'text-primary-600 dark:text-primary-300' : 'text-[var(--pf-text)]'
+                                    }`}
+                                  >
+                                    {side.label}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">
+                                  {side.count} wager{side.count === 1 ? '' : 's'}
+                                  {isPicked ? ' • In Slip' : isOpen ? ' • Tap to pick' : ''}
+                                </div>
+                              </div>
+                              <div
+                                className={`shrink-0 px-2.5 py-1.5 rounded-md font-mono text-xs sm:text-sm font-bold ${
+                                  isPicked
+                                    ? 'bg-primary-500 text-white'
+                                    : side.odds > 0
+                                    ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 group-hover:bg-primary-500/15 group-hover:text-primary-500'
+                                    : 'bg-[var(--pf-card)] border border-[var(--pf-border)] text-[var(--pf-text)] group-hover:border-primary-500/60 group-hover:text-primary-500'
+                                }`}
+                              >
+                                {formatOdds(side.odds)}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Footer metadata: close time, existing user wagers, admin resolve */}
+                      {(bet.closesAt && !bet.paid) || bet.myEntries.length > 0 || showAdminResolve ? (
+                        <div className="space-y-2 pt-1">
+                          {bet.closesAt && !bet.paid && (
+                            <div className="flex items-center gap-1.5 text-xs text-[var(--pf-muted)]">
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              {isSports ? (
+                                isOpen ? (
+                                  <span>
+                                    Closes at {isCFB ? 'kickoff' : 'tipoff'}: {new Date(bet.closesAt).toLocaleString()} • Auto-resolves when final
+                                  </span>
+                                ) : (
+                                  <span>Game in progress — auto-resolves when final</span>
+                                )
+                              ) : isRatingOU ? (
+                                isOpen ? (
+                                  <span>Betting closes: {new Date(bet.closesAt).toLocaleString()}</span>
+                                ) : (
+                                  <span>Betting closed — awaiting resolution (auto-resolves on next wheel spin)</span>
+                                )
+                              ) : isOpen ? (
+                                <span>Auto-locks: {new Date(bet.closesAt).toLocaleString()}</span>
+                              ) : (
+                                <span>Betting locked — awaiting resolution</span>
+                              )}
+                            </div>
+                          )}
+
+                          {bet.myEntries.length > 0 && (
+                            <div className="text-xs text-primary-500 dark:text-primary-400 font-medium">
+                              Your wager{bet.myEntries.length > 1 ? 's' : ''}:{' '}
+                              {bet.myEntries
+                                .map((e) => `${e.amount} pts on ${e.option === 1 ? bet.option1 : bet.option2}`)
+                                .join(', ')}
+                            </div>
+                          )}
+
+                          {showAdminResolve && (
+                            <div className="pt-2 border-t border-[var(--pf-border)]">
+                              {isRatingOU ? (
+                                <div className="flex justify-end">
+                                  <button
+                                    onClick={() => handleAutoResolveRating(bet)}
+                                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 px-3 py-1.5 text-xs font-semibold text-primary-500 dark:text-primary-400 cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" /> Resolve Bet
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="space-y-2">
+                                  {!bet.closesAt && isOpen && (
+                                    <button
+                                      type="button"
+                                      disabled={lockingBetId === bet.id}
+                                      onClick={() => handleLockBet(bet)}
+                                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 hover:bg-amber-500/15 text-xs font-semibold text-amber-700 dark:text-amber-300 cursor-pointer transition disabled:opacity-50"
+                                    >
+                                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                                      {lockingBetId === bet.id ? 'Locking...' : 'Lock Betting (Stop New Wagers)'}
+                                    </button>
+                                  )}
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <button
+                                      onClick={() => handleResolve(bet, 1)}
+                                      title={`Resolve Winner: ${bet.option1}`}
+                                      className="min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--pf-border)] hover:border-green-500/50 text-xs text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400 cursor-pointer transition"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                      <span className="truncate">Win: {bet.option1}</span>
+                                    </button>
+                                    <button
+                                      onClick={() => handleResolve(bet, 2)}
+                                      title={`Resolve Winner: ${bet.option2}`}
+                                      className="min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--pf-border)] hover:border-green-500/50 text-xs text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400 cursor-pointer transition"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                      <span className="truncate">Win: {bet.option2}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Right 4 cols: Sticky Sportsbook Bet Slip (+ mobile floating bar) */}
+          <div className="lg:col-span-4">
+            <BetSlip
+              legs={slipLegs}
+              receipt={slipReceipt}
+              userPoints={userPoints}
+              submitting={slipSubmitting}
+              onRemoveLeg={(betId) => setSlipLegs((prev) => prev.filter((l) => l.betId !== betId))}
+              onClearAll={() => setSlipLegs([])}
+              onDismissReceipt={() => setSlipReceipt(null)}
+              onViewMyBets={() => {
+                setMyBetsStatus('open');
+                setBoardView('my-bets');
+              }}
+              onPlaceParlay={handlePlaceParlay}
+              onPlaceStraightBets={handlePlaceStraightBets}
+            />
           </div>
         </div>
       )}

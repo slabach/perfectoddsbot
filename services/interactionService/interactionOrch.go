@@ -23,7 +23,7 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 	}
 
 	if strings.HasPrefix(customID, "resolve_bet_") {
-		err := ResolveBet(s, i, customID)
+		err := ResolveBet(s, i, db, customID)
 		if err != nil {
 			common.SendError(s, i, err, db)
 		}
@@ -118,24 +118,64 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		return
 	}
 
-	if strings.HasPrefix(customID, "parlay_select_bets_") {
-		err := betService.HandleParlayBetSelection(s, i, db, customID)
+	if strings.HasPrefix(customID, "parlay_board_pick_") {
+		err := betService.HandleParlayBoardPick(s, i, db, customID)
 		if err != nil {
 			common.SendError(s, i, err, db)
 		}
 		return
 	}
 
-	if strings.HasPrefix(customID, "parlay_option_") {
-		err := betService.HandleParlayOptionSelection(s, i, db, customID)
+	if strings.HasPrefix(customID, "parlay_board_prev_") || strings.HasPrefix(customID, "parlay_board_next_") {
+		err := betService.HandleParlayBoardNav(s, i, db, customID)
 		if err != nil {
 			common.SendError(s, i, err, db)
 		}
 		return
 	}
 
-	if strings.HasPrefix(customID, "parlay_submit_") {
-		err := betService.HandleParlaySubmit(s, i, db, customID)
+	if strings.HasPrefix(customID, "parlay_board_review_") {
+		err := betService.HandleParlayBoardReview(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "parlay_review_flip_") {
+		err := betService.HandleParlayReviewFlip(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "parlay_review_back_") {
+		err := betService.HandleParlayReviewBack(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "parlay_slip_search_") {
+		err := betService.HandleParlaySlipSearchOpen(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "parlay_slip_clearfilter_") {
+		err := betService.HandleParlaySlipClearFilter(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "parlay_slip_submit_") {
+		err := betService.HandleParlaySlipSubmit(s, i, db, customID)
 		if err != nil {
 			common.SendError(s, i, err, db)
 		}
@@ -281,6 +321,14 @@ func HandleModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate, db 
 
 	if strings.HasPrefix(customID, "submit_bet_") {
 		err := SubmitBet(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "parlay_slip_search_modal_") {
+		err := betService.HandleParlaySlipSearchSubmit(s, i, db, customID)
 		if err != nil {
 			common.SendError(s, i, err, db)
 		}

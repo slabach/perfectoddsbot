@@ -19,6 +19,18 @@ func PlaceBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB,
 		return err
 	}
 
+	var bet models.Bet
+	betRes := db.First(&bet, "id = ? AND guild_id = ?", betID, i.GuildID)
+	if betRes.Error != nil || bet.ID == 0 || !bet.Active || bet.Paid || (bet.GameStartDate != nil && time.Now().UTC().After(*bet.GameStartDate)) {
+		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "🔒 Betting is closed for this bet.",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
+	}
+
 	var user models.User
 	result := db.FirstOrCreate(&user, models.User{DiscordID: i.Member.User.ID, GuildID: i.GuildID})
 	if result.Error != nil {

@@ -10,6 +10,7 @@ import (
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/watchlistService"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,6 +88,34 @@ type channelDTO struct {
 	Name string `json:"name"`
 }
 
+type roleDTO struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Color    int    `json:"color"`
+	Position int    `json:"position"`
+}
+
+type betIntegrityAlertDTO struct {
+	ID                  uint       `json:"id"`
+	BetID               uint       `json:"betId"`
+	BetDescription      string     `json:"betDescription"`
+	WinningOption       int        `json:"winningOption"`
+	WinningOptionName   string     `json:"winningOptionName"`
+	CreatedByDiscordID  string     `json:"createdByDiscordId"`
+	CreatedByUsername   string     `json:"createdByUsername"`
+	ResolvedByDiscordID string     `json:"resolvedByDiscordId"`
+	ResolvedByUsername  string     `json:"resolvedByUsername"`
+	ResolverCreatedBet  bool       `json:"resolverCreatedBet"`
+	Severity            string     `json:"severity"`
+	StraightPayoutWon   float64    `json:"straightPayoutWon"`
+	WinningParlayCount  int        `json:"winningParlayCount"`
+	Source              string     `json:"source"`
+	Reviewed            bool       `json:"reviewed"`
+	ReviewedByDiscordID string     `json:"reviewedByDiscordId"`
+	ReviewedAt          *time.Time `json:"reviewedAt"`
+	CreatedAt           time.Time  `json:"createdAt"`
+}
+
 func (h *Handler) fetchGuildTextChannels(guildID string) []channelDTO {
 	if h.Session == nil {
 		return []channelDTO{}
@@ -100,6 +129,126 @@ func (h *Handler) fetchGuildTextChannels(guildID string) []channelDTO {
 		if ch.Type == discordgo.ChannelTypeGuildText || ch.Type == discordgo.ChannelTypeGuildNews {
 			out = append(out, channelDTO{ID: ch.ID, Name: ch.Name})
 		}
+	}
+	return out
+}
+
+func (h *Handler) fetchGuildRoles(guildID string) []roleDTO {
+	if h.Session == nil {
+		return []roleDTO{}
+	}
+	roles, err := h.Session.GuildRoles(guildID)
+	if err != nil {
+		return []roleDTO{}
+	}
+	out := make([]roleDTO, 0, len(roles))
+	for _, role := range roles {
+		// Skip @everyone (role.ID == guildID) and bot-managed integration roles
+		if role.ID == guildID || role.Managed {
+			continue
+		}
+		out = append(out, roleDTO{
+			ID:       role.ID,
+			Name:     role.Name,
+			Color:    role.Color,
+			Position: role.Position,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Position != out[j].Position {
+			return out[i].Position > out[j].Position
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
+func (h *Handler) resolveMemberRoles(guildID, userID string) []string {
+	if h.Session == nil || guildID == "" || userID == "" {
+		return nil
+	}
+	if h.Session.State != nil {
+		if m, err := h.Session.State.Member(guildID, userID); err == nil && m != nil {
+			return m.Roles
+		}
+	}
+	if m, err := h.Session.GuildMember(guildID, userID); err == nil && m != nil {
+		return m.Roles
+	}
+	return nil
+}
+
+func (h *Handler) loadBetIntegrityAlerts(guildID string) []betIntegrityAlertDTO {
+	if h.DB == nil {
+		return []betIntegrityAlertDTO{}
+	}
+	var openAlerts []models.BetIntegrityAlert
+	h.DB.Where("guild_id = ? AND reviewed = ?", guildID, false).
+		Order("created_at DESC").
+		Find(&openAlerts)
+
+	var reviewedAlerts []models.BetIntegrityAlert
+	h.DB.Where("guild_id = ? AND reviewed = ?", guildID, true).
+		Order("created_at DESC").
+		Limit(25).
+		Find(&reviewedAlerts)
+
+	all := make([]models.BetIntegrityAlert, 0, len(openAlerts)+len(reviewedAlerts))
+	all = append(all, openAlerts...)
+	all = append(all, reviewedAlerts...)
+
+	// Resolve missing creator usernames in one batch query for older rows
+	missingCreatorIDs := make([]string, 0)
+	seenMissing := make(map[string]bool)
+	for _, a := range all {
+		if a.CreatedByUsername == "" && !a.ResolverCreatedBet && a.CreatedByDiscordID != "" && !seenMissing[a.CreatedByDiscordID] {
+			seenMissing[a.CreatedByDiscordID] = true
+			missingCreatorIDs = append(missingCreatorIDs, a.CreatedByDiscordID)
+		}
+	}
+	creatorNames := make(map[string]string)
+	if len(missingCreatorIDs) > 0 {
+		var creatorUsers []models.User
+		h.DB.Where("guild_id = ? AND discord_id IN ?", guildID, missingCreatorIDs).Find(&creatorUsers)
+		for _, u := range creatorUsers {
+			if u.Username != nil && *u.Username != "" {
+				creatorNames[u.DiscordID] = *u.Username
+			}
+		}
+	}
+
+	out := make([]betIntegrityAlertDTO, 0, len(all))
+	for _, a := range all {
+		creatorName := a.CreatedByUsername
+		if creatorName == "" {
+			if a.ResolverCreatedBet {
+				creatorName = a.ResolvedByUsername
+			} else if name, ok := creatorNames[a.CreatedByDiscordID]; ok {
+				creatorName = name
+			} else if a.CreatedByDiscordID != "" {
+				creatorName = a.CreatedByDiscordID
+			}
+		}
+		out = append(out, betIntegrityAlertDTO{
+			ID:                  a.ID,
+			BetID:               a.BetID,
+			BetDescription:      a.BetDescription,
+			WinningOption:       a.WinningOption,
+			WinningOptionName:   a.WinningOptionName,
+			CreatedByDiscordID:  a.CreatedByDiscordID,
+			CreatedByUsername:   creatorName,
+			ResolvedByDiscordID: a.ResolvedByDiscordID,
+			ResolvedByUsername:  a.ResolvedByUsername,
+			ResolverCreatedBet:  a.ResolverCreatedBet,
+			Severity:            a.Severity,
+			StraightPayoutWon:   a.StraightPayoutWon,
+			WinningParlayCount:  a.WinningParlayCount,
+			Source:              a.Source,
+			Reviewed:            a.Reviewed,
+			ReviewedByDiscordID: a.ReviewedByDiscordID,
+			ReviewedAt:          a.ReviewedAt,
+			CreatedAt:           a.CreatedAt,
+		})
 	}
 	return out
 }
@@ -120,25 +269,29 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"settings": map[string]interface{}{
-			"watchlistExpansion":  g.WatchlistExpansion,
-			"watchlistChannelId":  g.WatchlistChannelID,
-			"watchlistRegion":     g.WatchlistRegion,
-			"watchlistRewardAdd":  g.WatchlistRewardAdd,
-			"watchlistRewardVote": g.WatchlistRewardVote,
-			"watchlistRewardRate": g.WatchlistRewardRate,
-			"shareUrl":            shareURL,
-			"betChannelId":        g.BetChannelID,
-			"pointsPerMessage":    g.PointsPerMessage,
-			"startingPoints":      g.StartingPoints,
-			"cardDrawingEnabled":  g.CardDrawingEnabled,
-			"premiumEnabled":      g.PremiumEnabled,
-			"subscribedTeam":      subscribedTeam,
+			"watchlistExpansion":            g.WatchlistExpansion,
+			"watchlistChannelId":            g.WatchlistChannelID,
+			"watchlistRegion":               g.WatchlistRegion,
+			"watchlistRewardAdd":            g.WatchlistRewardAdd,
+			"watchlistRewardVote":           g.WatchlistRewardVote,
+			"watchlistRewardRate":           g.WatchlistRewardRate,
+			"shareUrl":                      shareURL,
+			"betChannelId":                  g.BetChannelID,
+			"pointsPerMessage":              g.PointsPerMessage,
+			"startingPoints":                g.StartingPoints,
+			"cardDrawingEnabled":            g.CardDrawingEnabled,
+			"premiumEnabled":                g.PremiumEnabled,
+			"subscribedTeam":                subscribedTeam,
 			"tarotExpansion":                g.TarotExpansion,
 			"collegiateExpansion":           g.CollegiateExpansion,
 			"syndicateExpansion":            g.SyndicateExpansion,
 			"broadcastAnnouncementsEnabled": g.BroadcastAnnouncementsEnabled,
+			"customBetsMode":                g.NormalizedCustomBetsMode(),
+			"customBetRoleIds":              g.CustomBetRoleIDsSlice(),
 		},
-		"channels": h.fetchGuildTextChannels(g.GuildID),
+		"channels":           h.fetchGuildTextChannels(g.GuildID),
+		"roles":              h.fetchGuildRoles(g.GuildID),
+		"betIntegrityAlerts": h.loadBetIntegrityAlerts(g.GuildID),
 	})
 }
 
@@ -147,18 +300,20 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	g := gCtx.Guild
 
 	var body struct {
-		WatchlistExpansion  *bool    `json:"watchlistExpansion"`
-		WatchlistChannelID  *string  `json:"watchlistChannelId"`
-		WatchlistRegion     *string  `json:"watchlistRegion"`
-		WatchlistRewardAdd  *float64 `json:"watchlistRewardAdd"`
-		WatchlistRewardVote *float64 `json:"watchlistRewardVote"`
-		WatchlistRewardRate *float64 `json:"watchlistRewardRate"`
-		BetChannelID        *string  `json:"betChannelId"`
-		PointsPerMessage    *float64 `json:"pointsPerMessage"`
-		StartingPoints      *float64 `json:"startingPoints"`
-		CardDrawingEnabled            *bool    `json:"cardDrawingEnabled"`
-		SubscribedTeam                *string  `json:"subscribedTeam"`
-		BroadcastAnnouncementsEnabled *bool    `json:"broadcastAnnouncementsEnabled"`
+		WatchlistExpansion            *bool     `json:"watchlistExpansion"`
+		WatchlistChannelID            *string   `json:"watchlistChannelId"`
+		WatchlistRegion               *string   `json:"watchlistRegion"`
+		WatchlistRewardAdd            *float64  `json:"watchlistRewardAdd"`
+		WatchlistRewardVote           *float64  `json:"watchlistRewardVote"`
+		WatchlistRewardRate           *float64  `json:"watchlistRewardRate"`
+		BetChannelID                  *string   `json:"betChannelId"`
+		PointsPerMessage              *float64  `json:"pointsPerMessage"`
+		StartingPoints                *float64  `json:"startingPoints"`
+		CardDrawingEnabled            *bool     `json:"cardDrawingEnabled"`
+		SubscribedTeam                *string   `json:"subscribedTeam"`
+		BroadcastAnnouncementsEnabled *bool     `json:"broadcastAnnouncementsEnabled"`
+		CustomBetsMode                *string   `json:"customBetsMode"`
+		CustomBetRoleIDs              *[]string `json:"customBetRoleIds"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -215,6 +370,30 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if body.BroadcastAnnouncementsEnabled != nil {
 		g.BroadcastAnnouncementsEnabled = *body.BroadcastAnnouncementsEnabled
 	}
+	if body.CustomBetsMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*body.CustomBetsMode))
+		if mode != models.CustomBetsModeAdmins && mode != models.CustomBetsModeRoles && mode != models.CustomBetsModeEveryone {
+			writeError(w, http.StatusBadRequest, "customBetsMode must be 'admins', 'roles', or 'everyone'")
+			return
+		}
+		g.CustomBetsMode = mode
+	}
+	if body.CustomBetRoleIDs != nil {
+		if h.Session != nil && len(*body.CustomBetRoleIDs) > 0 {
+			guildRoles := h.fetchGuildRoles(g.GuildID)
+			validSet := make(map[string]bool, len(guildRoles))
+			for _, role := range guildRoles {
+				validSet[role.ID] = true
+			}
+			for _, rid := range *body.CustomBetRoleIDs {
+				if !validSet[strings.TrimSpace(rid)] {
+					writeError(w, http.StatusBadRequest, "One or more selected roles do not exist in this server")
+					return
+				}
+			}
+		}
+		g.SetCustomBetRoleIDs(*body.CustomBetRoleIDs)
+	}
 	if body.SubscribedTeam != nil {
 		trimmed := strings.TrimSpace(*body.SubscribedTeam)
 		if trimmed == "" {
@@ -237,6 +416,52 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		models.ActivityCategoryConsole, "update_settings", g.GuildName, "Updated server settings from web console")
 
 	h.HandleGetSettings(w, r)
+}
+
+func (h *Handler) HandleDismissIntegrityAlert(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	alertID, err := strconv.ParseUint(r.PathValue("alertId"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid alert ID")
+		return
+	}
+
+	now := time.Now().UTC()
+	res := h.DB.Model(&models.BetIntegrityAlert{}).
+		Where("id = ? AND guild_id = ?", alertID, gCtx.Guild.GuildID).
+		Updates(map[string]interface{}{
+			"reviewed":               true,
+			"reviewed_by_discord_id": gCtx.Session.UserID,
+			"reviewed_at":            &now,
+		})
+	if res.Error != nil {
+		writeError(w, http.StatusInternalServerError, res.Error.Error())
+		return
+	}
+	if res.RowsAffected == 0 {
+		writeError(w, http.StatusNotFound, "Alert not found")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+}
+
+func (h *Handler) HandleDismissAllIntegrityAlerts(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	now := time.Now().UTC()
+	res := h.DB.Model(&models.BetIntegrityAlert{}).
+		Where("guild_id = ? AND reviewed = ?", gCtx.Guild.GuildID, false).
+		Updates(map[string]interface{}{
+			"reviewed":               true,
+			"reviewed_by_discord_id": gCtx.Session.UserID,
+			"reviewed_at":            &now,
+		})
+	if res.Error != nil {
+		writeError(w, http.StatusInternalServerError, res.Error.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "dismissed": res.RowsAffected})
 }
 
 func (h *Handler) HandleExportWatchlist(w http.ResponseWriter, r *http.Request) {
@@ -457,6 +682,9 @@ func (h *Handler) HandleDangerWipeServer(w http.ResponseWriter, r *http.Request)
 			return err
 		}
 		if err := tx.Unscoped().Where("bet_id IN (?)", betIDsSub).Delete(&models.BetMessage{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.BetIntegrityAlert{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.Bet{}).Error; err != nil {

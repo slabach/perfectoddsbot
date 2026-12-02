@@ -50,6 +50,27 @@ type Guild struct {
 
 	// Cross-server bot announcement opt-in/opt-out
 	BroadcastAnnouncementsEnabled bool `gorm:"default:true"`
+
+	// Custom bet permission policy: "admins" (default), "roles", or "everyone"
+	CustomBetsMode   string `gorm:"size:16;default:'admins'"`
+	CustomBetRoleIDs string `gorm:"type:json"`
+}
+
+const (
+	CustomBetsModeAdmins   = "admins"
+	CustomBetsModeRoles    = "roles"
+	CustomBetsModeEveryone = "everyone"
+)
+
+func NormalizeCustomBetsMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case CustomBetsModeRoles:
+		return CustomBetsModeRoles
+	case CustomBetsModeEveryone:
+		return CustomBetsModeEveryone
+	default:
+		return CustomBetsModeAdmins
+	}
 }
 
 func (g *Guild) normalizeRestrictedDrawJSONFields() {
@@ -62,6 +83,112 @@ func (g *Guild) normalizeRestrictedDrawJSONFields() {
 	if strings.TrimSpace(g.RestrictedDrawCardIDs) == "" {
 		g.RestrictedDrawCardIDs = "[]"
 	}
+	if strings.TrimSpace(g.CustomBetRoleIDs) == "" {
+		g.CustomBetRoleIDs = "[]"
+	}
+	g.CustomBetsMode = NormalizeCustomBetsMode(g.CustomBetsMode)
+}
+
+func (g *Guild) NormalizedCustomBetsMode() string {
+	if g == nil {
+		return CustomBetsModeAdmins
+	}
+	return NormalizeCustomBetsMode(g.CustomBetsMode)
+}
+
+func (g *Guild) CustomBetRoleIDsSlice() []string {
+	if g == nil || strings.TrimSpace(g.CustomBetRoleIDs) == "" {
+		return []string{}
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(g.CustomBetRoleIDs), &ids); err != nil || ids == nil {
+		return []string{}
+	}
+	return ids
+}
+
+func (g *Guild) SetCustomBetRoleIDs(roleIDs []string) {
+	if g == nil {
+		return
+	}
+	seen := make(map[string]bool, len(roleIDs))
+	cleaned := make([]string, 0, len(roleIDs))
+	for _, id := range roleIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		cleaned = append(cleaned, trimmed)
+	}
+	raw, err := json.Marshal(cleaned)
+	if err != nil {
+		g.CustomBetRoleIDs = "[]"
+		return
+	}
+	g.CustomBetRoleIDs = string(raw)
+}
+
+func (g *Guild) HasDesignatedCustomBetRole(memberRoleIDs []string) bool {
+	if g == nil || len(memberRoleIDs) == 0 {
+		return false
+	}
+	allowed := g.CustomBetRoleIDsSlice()
+	if len(allowed) == 0 {
+		return false
+	}
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, r := range allowed {
+		allowedSet[r] = true
+	}
+	for _, r := range memberRoleIDs {
+		if allowedSet[r] {
+			return true
+		}
+	}
+	return false
+}
+
+// CanCreateCustomBet checks whether a user is allowed to create custom bets in this guild.
+func (g *Guild) CanCreateCustomBet(isAdmin bool, memberRoleIDs []string) bool {
+	if isAdmin {
+		return true
+	}
+	switch g.NormalizedCustomBetsMode() {
+	case CustomBetsModeEveryone:
+		return true
+	case CustomBetsModeRoles:
+		return g.HasDesignatedCustomBetRole(memberRoleIDs)
+	default:
+		return false
+	}
+}
+
+// CanManageAllCustomBets reports whether a user can lock/resolve any custom bet in this guild.
+func (g *Guild) CanManageAllCustomBets(isAdmin bool, memberRoleIDs []string) bool {
+	if isAdmin {
+		return true
+	}
+	if g.NormalizedCustomBetsMode() == CustomBetsModeRoles {
+		return g.HasDesignatedCustomBetRole(memberRoleIDs)
+	}
+	return false
+}
+
+// CanManageCustomBet checks whether a user is allowed to lock/resolve a specific custom bet.
+// Admins and Designated Roles (in "roles" mode) can manage any custom bet.
+// In "everyone" mode, non-admins can only manage custom bets they themselves created.
+func (g *Guild) CanManageCustomBet(isAdmin bool, userDiscordID string, memberRoleIDs []string, betCreatedByDiscordID *string) bool {
+	if g.CanManageAllCustomBets(isAdmin, memberRoleIDs) {
+		return true
+	}
+	if g.NormalizedCustomBetsMode() == CustomBetsModeEveryone &&
+		userDiscordID != "" &&
+		betCreatedByDiscordID != nil &&
+		*betCreatedByDiscordID == userDiscordID {
+		return true
+	}
+	return false
 }
 
 func (g *Guild) BeforeCreate(tx *gorm.DB) error {

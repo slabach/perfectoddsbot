@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"perfectOddsBot/models"
@@ -141,6 +142,35 @@ func CalculateParlayOddsMultiplier(oddsList []int) float64 {
 
 func CalculateParlayPayout(amount int, oddsMultiplier float64) float64 {
 	return float64(amount) * oddsMultiplier
+}
+
+func ParlayMultiplierToAmerican(multiplier float64) int {
+	if multiplier <= 1.0 {
+		return 0
+	}
+	if multiplier >= 2.0 {
+		return int(math.Round((multiplier - 1.0) * 100.0))
+	}
+	return -int(math.Round(100.0 / (multiplier - 1.0)))
+}
+
+func FormatParlayOdds(multiplier float64) string {
+	american := ParlayMultiplierToAmerican(multiplier)
+	if american > 0 {
+		return fmt.Sprintf("+%d (%.2fx)", american, multiplier)
+	}
+	if american < 0 {
+		return fmt.Sprintf("%d (%.2fx)", american, multiplier)
+	}
+	return fmt.Sprintf("%.2fx", multiplier)
+}
+
+func ResolveWebPortalURL() string {
+	raw := strings.TrimRight(strings.Trim(strings.TrimSpace(os.Getenv("WEB_BASE_URL")), `"'`), "/")
+	if raw == "" {
+		return "https://bot.perfectfall.com"
+	}
+	return raw
 }
 
 func GetOddsFromBet(bet models.Bet, option int) int {

@@ -3,7 +3,12 @@ package betService
 import (
 	"errors"
 	"fmt"
+	"log"
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/cardService"
@@ -15,80 +20,550 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	MinCustomBetAutoLock = 5 * time.Minute
+	MaxCustomBetAutoLock = 90 * 24 * time.Hour
+)
+
+var autoLockTokenRe = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(weeks?|wks?|w|days?|d|hours?|hrs?|h|minutes?|mins?|m)`)
+
+// ParseAutoLockDuration parses a human-friendly auto-lock duration string (e.g. "30m", "2h", "2d",
+// "1w", "1d 12h", or a bare number of hours like "48") and validates bounds (5m to 90d).
+// Empty, "none", or "manual" returns (0, nil) meaning manual lock only.
+func ParseAutoLockDuration(input string) (time.Duration, error) {
+	raw := strings.TrimSpace(input)
+	if raw == "" || strings.EqualFold(raw, "none") || strings.EqualFold(raw, "manual") {
+		return 0, nil
+	}
+
+	var total time.Duration
+	if bareHours, err := strconv.ParseFloat(raw, 64); err == nil {
+		if math.IsNaN(bareHours) || math.IsInf(bareHours, 0) || bareHours <= 0 {
+			return 0, errors.New("auto-lock duration must be positive")
+		}
+		total = time.Duration(math.Round(bareHours * float64(time.Hour)))
+	} else {
+		matches := autoLockTokenRe.FindAllStringSubmatchIndex(raw, -1)
+		if len(matches) == 0 {
+			return 0, errors.New("invalid auto-lock duration format (examples: 30m, 2h, 2d, 1w, 1d 12h)")
+		}
+		// Ensure no unrecognized garbage tokens remain between/outside matches
+		covered := make([]bool, len(raw))
+		for _, m := range matches {
+			for idx := m[0]; idx < m[1]; idx++ {
+				covered[idx] = true
+			}
+			val, err := strconv.ParseFloat(raw[m[2]:m[3]], 64)
+			if err != nil || val <= 0 || math.IsNaN(val) || math.IsInf(val, 0) {
+				return 0, errors.New("invalid number in auto-lock duration")
+			}
+			unit := strings.ToLower(raw[m[4]:m[5]])
+			var mult time.Duration
+			switch {
+			case strings.HasPrefix(unit, "w"):
+				mult = 7 * 24 * time.Hour
+			case strings.HasPrefix(unit, "d"):
+				mult = 24 * time.Hour
+			case strings.HasPrefix(unit, "h"):
+				mult = time.Hour
+			case strings.HasPrefix(unit, "m"):
+				mult = time.Minute
+			default:
+				return 0, errors.New("unsupported time unit in auto-lock duration")
+			}
+			total += time.Duration(math.Round(val * float64(mult)))
+		}
+		for idx, ch := range raw {
+			if !covered[idx] && ch != ' ' && ch != '\t' && ch != ',' && ch != '+' {
+				return 0, errors.New("invalid auto-lock duration format (examples: 30m, 2h, 2d, 1w, 1d 12h)")
+			}
+		}
+	}
+
+	if total < MinCustomBetAutoLock {
+		return 0, errors.New("auto-lock duration must be at least 5 minutes")
+	}
+	if total > MaxCustomBetAutoLock {
+		return 0, errors.New("auto-lock duration cannot exceed 90 days")
+	}
+	return total, nil
+}
+
+// BuildCustomBetEmbed constructs the Discord embed for an open or locked custom bet.
+func BuildCustomBetEmbed(bet models.Bet, creatorFooter string, locked bool, color int) *discordgo.MessageEmbed {
+	if color == 0 {
+		color = 0x3498db
+	}
+	title := "📢 New Bet Created"
+	if locked {
+		title = "🔒 Custom Bet — Betting Closed"
+		color = 0x3498db
+	}
+
+	fields := []*discordgo.MessageEmbedField{
+		{
+			Name:  fmt.Sprintf("1️⃣ %s", bet.Option1),
+			Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(bet.Odds1))),
+		},
+		{
+			Name:  fmt.Sprintf("2️⃣ %s", bet.Option2),
+			Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(bet.Odds2))),
+		},
+	}
+
+	if bet.GameStartDate != nil {
+		unix := bet.GameStartDate.UTC().Unix()
+		if locked {
+			fields = append(fields, &discordgo.MessageEmbedField{
+				Name:  "⏱️ Betting Closed",
+				Value: fmt.Sprintf("<t:%d:f>", unix),
+			})
+		} else {
+			fields = append(fields, &discordgo.MessageEmbedField{
+				Name:  "⏱️ Betting Closes",
+				Value: fmt.Sprintf("<t:%d:R> (<t:%d:f>)", unix, unix),
+			})
+		}
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title:       title,
+		Description: bet.Description,
+		Fields:      fields,
+		Color:       color,
+	}
+	if strings.TrimSpace(creatorFooter) != "" {
+		embed.Footer = &discordgo.MessageEmbedFooter{Text: strings.TrimSpace(creatorFooter)}
+	}
+	return embed
+}
+
+// GetCustomBetComponents builds the Discord action row for a custom bet.
+// Open bets with an auto-lock timer omit the manual Close Betting button (matching Rating O/U).
+// Locked bets retain only the Resolve Bet button.
+func GetCustomBetComponents(bet models.Bet, locked bool) []discordgo.MessageComponent {
+	if locked {
+		return []discordgo.MessageComponent{
+			discordgo.ActionsRow{
+				Components: []discordgo.MessageComponent{messageService.GetResolveButton(bet.ID)},
+			},
+		}
+	}
+
+	var buttons []discordgo.MessageComponent
+	for _, b := range messageService.GetBetButtons(bet.Option1, bet.Option2, bet.ID) {
+		buttons = append(buttons, b)
+	}
+	if bet.GameStartDate == nil {
+		buttons = append(buttons, messageService.GetLockButton(bet.ID))
+	}
+	buttons = append(buttons, messageService.GetResolveButton(bet.ID))
+	return []discordgo.MessageComponent{
+		discordgo.ActionsRow{Components: buttons},
+	}
+}
+
+// LockCustomBet atomically locks an open unpaid custom bet and silently edits its Discord message(s)
+// to remove wager/lock buttons while keeping the Resolve Bet button active.
+// Returns (true, nil) if this call transitioned the bet from active->locked, or (false, nil) if already locked/paid.
+func LockCustomBet(s *discordgo.Session, db *gorm.DB, bet *models.Bet, creatorFooter string) (bool, error) {
+	if db == nil || bet == nil || bet.Paid {
+		return false, nil
+	}
+	res := db.Model(&models.Bet{}).
+		Where("id = ? AND paid = ? AND active = ?", bet.ID, false, true).
+		Update("active", false)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return false, nil
+	}
+	bet.Active = false
+
+	if strings.TrimSpace(creatorFooter) == "" && bet.CreatedByDiscordID != nil && *bet.CreatedByDiscordID != "" {
+		creatorName := common.GetUsernameWithDB(db, s, bet.GuildID, *bet.CreatedByDiscordID)
+		if creatorName != "" {
+			creatorFooter = fmt.Sprintf("Created by %s", creatorName)
+		}
+	}
+
+	if s != nil {
+		embed := BuildCustomBetEmbed(*bet, creatorFooter, true, 0x3498db)
+		components := GetCustomBetComponents(*bet, true)
+		if bet.MessageID != nil && bet.ChannelID != "" {
+			if _, err := s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+				ID:         *bet.MessageID,
+				Channel:    bet.ChannelID,
+				Embeds:     &[]*discordgo.MessageEmbed{embed},
+				Components: &components,
+			}); err != nil {
+				log.Printf("Error locking custom bet Discord message for bet %d: %v", bet.ID, err)
+			}
+		}
+
+		var secondaryMsgs []models.BetMessage
+		if err := db.Where("active = 1 AND bet_id = ?", bet.ID).Find(&secondaryMsgs).Error; err == nil {
+			for _, msg := range secondaryMsgs {
+				msg.Active = false
+				_ = db.Save(&msg).Error
+				if msg.MessageID == nil {
+					continue
+				}
+				if _, err := s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+					ID:         *msg.MessageID,
+					Channel:    msg.ChannelID,
+					Embeds:     &[]*discordgo.MessageEmbed{embed},
+					Components: &components,
+				}); err != nil {
+					log.Printf("Error locking secondary Discord message for bet %d: %v", bet.ID, err)
+				}
+			}
+		}
+	}
+
+	return true, nil
+}
+
+type autoLockPreset struct {
+	Label string
+	Value string
+}
+
+var createBetAutoLockPresets = []autoLockPreset{
+	{Label: "30 minutes", Value: "30m"},
+	{Label: "1 hour", Value: "1h"},
+	{Label: "3 hours", Value: "3h"},
+	{Label: "6 hours", Value: "6h"},
+	{Label: "12 hours", Value: "12h"},
+	{Label: "1 day (24 hours)", Value: "1d"},
+	{Label: "2 days (48 hours)", Value: "2d"},
+	{Label: "3 days", Value: "3d"},
+	{Label: "5 days", Value: "5d"},
+	{Label: "7 days (1 week)", Value: "7d"},
+	{Label: "14 days (2 weeks)", Value: "14d"},
+	{Label: "30 days", Value: "30d"},
+}
+
+// HandleCreateBetAutocomplete serves preset auto-lock duration suggestions for /create-bet.
+func HandleCreateBetAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	data := i.ApplicationCommandData()
+	if data.Name != "create-bet" {
+		return
+	}
+	var typed string
+	var focusedName string
+	for _, opt := range data.Options {
+		if opt.Focused {
+			focusedName = opt.Name
+			typed = strings.TrimSpace(opt.StringValue())
+			break
+		}
+	}
+	if focusedName != "auto-lock" {
+		return
+	}
+
+	q := strings.ToLower(typed)
+	choices := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(createBetAutoLockPresets)+1)
+	if typed != "" {
+		if dur, err := ParseAutoLockDuration(typed); err == nil && dur > 0 {
+			choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
+				Name:  fmt.Sprintf("Custom: %s", typed),
+				Value: typed,
+			})
+		}
+	}
+	for _, p := range createBetAutoLockPresets {
+		if q == "" || strings.Contains(strings.ToLower(p.Label), q) || strings.Contains(strings.ToLower(p.Value), q) {
+			choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
+				Name:  p.Label,
+				Value: p.Value,
+			})
+		}
+		if len(choices) >= 25 {
+			break
+		}
+	}
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionApplicationCommandAutocompleteResult,
+		Data: &discordgo.InteractionResponseData{Choices: choices},
+	})
+}
+
+// ValidateAmericanOdds ensures American odds are outside (-100, 100) and within sane bounds.
+func ValidateAmericanOdds(odds int) bool {
+	return (odds <= -100 && odds >= -100000) || (odds >= 100 && odds <= 100000)
+}
+
+// CustomBetCreateDeniedMessage returns a clear user-facing message explaining why custom bet creation was blocked.
+func CustomBetCreateDeniedMessage(guild *models.Guild) string {
+	switch guild.NormalizedCustomBetsMode() {
+	case models.CustomBetsModeRoles:
+		return "Your server limits custom bet creation to admins and designated roles. An admin can update this in Server Settings in the web portal."
+	default:
+		return "Your server limits custom bet creation to admins. An admin can change this in Server Settings in the web portal."
+	}
+}
+
+// RecordBetIntegrityAlertIfNeeded audits non-admin custom bet resolutions and creates an admin-only
+// alert if the resolver had a winning straight wager or winning parlay leg on the bet they resolved.
+func RecordBetIntegrityAlertIfNeeded(
+	db *gorm.DB,
+	bet models.Bet,
+	winningOption int,
+	winningOptionName string,
+	resolverDiscordID string,
+	resolverUsername string,
+	resolverIsAdmin bool,
+	source string,
+) {
+	if db == nil || resolverIsAdmin || strings.TrimSpace(resolverDiscordID) == "" {
+		return
+	}
+	// Only audit custom bets (not auto-resolved sports or watchlist rating O/U bets)
+	if bet.CfbdID != nil || bet.EspnID != nil || (bet.WatchlistItemID != nil && bet.RatingOverUnder != nil) {
+		return
+	}
+
+	var resolverUser models.User
+	if err := db.Where("guild_id = ? AND discord_id = ?", bet.GuildID, resolverDiscordID).First(&resolverUser).Error; err != nil || resolverUser.ID == 0 {
+		return
+	}
+
+	// Check winning straight wagers by resolver on this bet
+	var winningEntries []models.BetEntry
+	db.Where("bet_id = ? AND user_id = ? AND `option` = ?", bet.ID, resolverUser.ID, winningOption).Find(&winningEntries)
+	straightPayoutWon := 0.0
+	for _, entry := range winningEntries {
+		straightPayoutWon += common.CalculatePayout(entry.Amount, winningOption, bet)
+	}
+
+	// Check winning parlay legs by resolver on this bet
+	var winningParlayCount int64
+	db.Model(&models.ParlayEntry{}).
+		Joins("JOIN parlays ON parlays.id = parlay_entries.parlay_id AND parlays.deleted_at IS NULL").
+		Where("parlay_entries.bet_id = ? AND parlay_entries.selected_option = ? AND parlays.user_id = ? AND parlays.guild_id = ?",
+			bet.ID, winningOption, resolverUser.ID, bet.GuildID).
+		Count(&winningParlayCount)
+
+	if len(winningEntries) == 0 && winningParlayCount == 0 {
+		return
+	}
+
+	createdBy := ""
+	resolverCreatedBet := false
+	if bet.CreatedByDiscordID != nil {
+		createdBy = *bet.CreatedByDiscordID
+		resolverCreatedBet = createdBy == resolverDiscordID
+	}
+
+	severity := models.IntegritySeverityMedium
+	if resolverCreatedBet {
+		severity = models.IntegritySeverityHigh
+	}
+
+	if strings.TrimSpace(resolverUsername) == "" {
+		if resolverUser.Username != nil && *resolverUser.Username != "" {
+			resolverUsername = *resolverUser.Username
+		} else {
+			resolverUsername = resolverDiscordID
+		}
+	}
+
+	createdByUsername := ""
+	if resolverCreatedBet {
+		createdByUsername = resolverUsername
+	} else if createdBy != "" {
+		var creatorUser models.User
+		if err := db.Where("guild_id = ? AND discord_id = ?", bet.GuildID, createdBy).First(&creatorUser).Error; err == nil && creatorUser.Username != nil && *creatorUser.Username != "" {
+			createdByUsername = *creatorUser.Username
+		} else {
+			createdByUsername = createdBy
+		}
+	}
+
+	alert := models.BetIntegrityAlert{
+		GuildID:             bet.GuildID,
+		BetID:               bet.ID,
+		BetDescription:      bet.Description,
+		WinningOption:       winningOption,
+		WinningOptionName:   winningOptionName,
+		CreatedByDiscordID:  createdBy,
+		CreatedByUsername:   createdByUsername,
+		ResolvedByDiscordID: resolverDiscordID,
+		ResolvedByUsername:  resolverUsername,
+		ResolverCreatedBet:  resolverCreatedBet,
+		Severity:            severity,
+		StraightPayoutWon:   math.Round(straightPayoutWon*10) / 10,
+		WinningParlayCount:  int(winningParlayCount),
+		Source:              source,
+		Reviewed:            false,
+	}
+	if err := db.Create(&alert).Error; err != nil {
+		fmt.Printf("Error recording bet integrity alert for bet %d: %v\n", bet.ID, err)
+	}
+}
+
 func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
-	if !common.IsAdmin(s, i) {
+	guild, guildErr := guildService.GetGuildInfo(s, db, i.GuildID, i.ChannelID)
+	if guildErr != nil {
+		common.SendError(s, i, guildErr, db)
+		return
+	}
+
+	isAdmin := common.IsAdmin(s, i)
+	var memberRoles []string
+	var creatorID string
+	var creatorName string
+	if i.Member != nil {
+		memberRoles = i.Member.Roles
+		if i.Member.User != nil {
+			creatorID = i.Member.User.ID
+			creatorName = common.GetUsernameFromUser(i.Member.User)
+		}
+	}
+
+	if !guild.CanCreateCustomBet(isAdmin, memberRoles) {
+		portalURL := fmt.Sprintf("%s/?guild=%s&tab=settings", common.ResolveWebPortalURL(), i.GuildID)
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "You are not authorized to use this command.",
-				Flags:   discordgo.MessageFlagsEphemeral,
+				Content: CustomBetCreateDeniedMessage(guild),
+				Components: []discordgo.MessageComponent{
+					discordgo.ActionsRow{
+						Components: []discordgo.MessageComponent{
+							discordgo.Button{
+								Label: "Open Web Portal",
+								Style: discordgo.LinkButton,
+								URL:   portalURL,
+								Emoji: &discordgo.ComponentEmoji{Name: "🌐"},
+							},
+						},
+					},
+				},
+				Flags: discordgo.MessageFlagsEphemeral,
 			},
 		})
 		if err != nil {
 			common.SendError(s, i, err, db)
-			return
 		}
 		return
 	}
 
-	options := i.ApplicationCommandData().Options
-	description := options[0].StringValue()
-	option1 := options[1].StringValue()
-	option2 := options[2].StringValue()
+	var description, option1, option2, autoLockRaw string
 	odds1 := -110
 	odds2 := -110
-	if len(options) > 3 {
-		if options[3] != nil {
-			odds1 = int(options[3].IntValue())
+	for _, opt := range i.ApplicationCommandData().Options {
+		if opt == nil {
+			continue
 		}
-		if len(options) > 4 && options[4] != nil {
-			odds2 = int(options[4].IntValue())
+		switch opt.Name {
+		case "description":
+			description = strings.TrimSpace(opt.StringValue())
+		case "option1":
+			option1 = strings.TrimSpace(opt.StringValue())
+		case "option2":
+			option2 = strings.TrimSpace(opt.StringValue())
+		case "odds1":
+			odds1 = int(opt.IntValue())
+		case "odds2":
+			odds2 = int(opt.IntValue())
+		case "auto-lock":
+			autoLockRaw = strings.TrimSpace(opt.StringValue())
 		}
 	}
+
+	if description == "" || option1 == "" || option2 == "" {
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "Description, option 1, and option 2 are required.",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
+		return
+	}
+	if len([]rune(description)) > 250 || len([]rune(option1)) > 75 || len([]rune(option2)) > 75 {
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "Description (max 250 chars) or options (max 75 chars) are too long.",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
+		return
+	}
+	if !ValidateAmericanOdds(odds1) || !ValidateAmericanOdds(odds2) {
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "Odds must be valid American odds (between -100000 and -100, or +100 and +100000).",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
+		return
+	}
+
+	var gameStartDate *time.Time
+	if autoLockRaw != "" {
+		dur, parseErr := ParseAutoLockDuration(autoLockRaw)
+		if parseErr != nil {
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Content: fmt.Sprintf("Invalid `auto-lock` value: %s. Try values like `30m`, `2h`, `2d`, `1w`, or `30d` (between 5 minutes and 90 days).", parseErr.Error()),
+					Flags:   discordgo.MessageFlagsEphemeral,
+				},
+			})
+			return
+		}
+		if dur > 0 {
+			lockAt := time.Now().UTC().Add(dur)
+			gameStartDate = &lockAt
+		}
+	}
+
 	guildID := i.GuildID
+	var createdByPtr *string
+	if creatorID != "" {
+		c := creatorID
+		createdByPtr = &c
+	}
 
 	bet := models.Bet{
-		Description:  description,
-		Option1:      option1,
-		Option2:      option2,
-		Odds1:        odds1,
-		Odds2:        odds2,
-		Active:       true,
-		GuildID:      guildID,
-		ChannelID:    i.ChannelID,
-		AdminCreated: true,
+		Description:        description,
+		Option1:            option1,
+		Option2:            option2,
+		Odds1:              odds1,
+		Odds2:              odds2,
+		Active:             true,
+		GuildID:            guildID,
+		ChannelID:          i.ChannelID,
+		AdminCreated:       isAdmin,
+		CreatedByDiscordID: createdByPtr,
+		GameStartDate:      gameStartDate,
 	}
 	db.Create(&bet)
 
-	embed := &discordgo.MessageEmbed{
-		Title:       fmt.Sprint("📢 New Bet Created"),
-		Description: description,
-		Fields: []*discordgo.MessageEmbedField{
-			{
-				Name:  fmt.Sprintf("1️⃣ %s", option1),
-				Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(odds1))),
-			},
-			{
-				Name:  fmt.Sprintf("2️⃣ %s", option2),
-				Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(odds2))),
-			},
-		},
-		Color: 0x3498db,
+	creatorFooter := ""
+	if creatorName != "" {
+		creatorFooter = fmt.Sprintf("Created by %s", creatorName)
 	}
-
-	buttons := messageService.GetAllButtonList(s, i, option1, option2, bet.ID)
+	embed := BuildCustomBetEmbed(bet, creatorFooter, false, 0x3498db)
+	components := GetCustomBetComponents(bet, false)
 
 	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Embeds: []*discordgo.MessageEmbed{embed},
-			Components: []discordgo.MessageComponent{
-				discordgo.ActionsRow{
-					Components: buttons,
-				},
-			},
+			Embeds:     []*discordgo.MessageEmbed{embed},
+			Components: components,
 		},
 	})
+	if err != nil {
+		common.SendError(s, i, err, db)
+		return
+	}
 
 	msg, err := s.InteractionResponse(i.Interaction)
 	if err != nil {
@@ -100,8 +575,6 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		bet.MessageID = &msg.ID
 		db.Save(&bet)
 	}
-
-	return
 }
 
 var ErrBetAlreadyResolved = errors.New("bet not found or already resolved")
@@ -555,6 +1028,19 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 		}
 		common.SendError(s, i, err, db)
 		return
+	}
+
+	if i.Member != nil && i.Member.User != nil {
+		RecordBetIntegrityAlertIfNeeded(
+			db,
+			res.Bet,
+			winningOption,
+			res.WinningOptionName,
+			i.Member.User.ID,
+			common.GetUsernameFromUser(i.Member.User),
+			common.IsAdmin(s, i),
+			"discord",
+		)
 	}
 
 	embed := messageService.BuildBetResolutionEmbed(

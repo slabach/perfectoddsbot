@@ -106,7 +106,7 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		scheduler_jobs.CleanupWatchlistActivity(s, db)
 	})
 
-	// Watchlist scheduled wheel spins, poll expirations, and Rating O/U betting auto-close (checks every minute)
+	// Watchlist scheduled wheel spins, poll expirations, Rating O/U auto-close, and custom bet auto-locks (every minute)
 	addJob("0 * * * * *", func() {
 		if spinErr := scheduler_jobs.CheckWatchlistSpins(s, db); spinErr != nil {
 			fmt.Println(spinErr)
@@ -116,6 +116,9 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		}
 		if betErr := scheduler_jobs.CheckWatchlistRatingBets(s, db); betErr != nil {
 			fmt.Println(betErr)
+		}
+		if customErr := scheduler_jobs.CheckCustomBetAutoLocks(s, db); customErr != nil {
+			fmt.Println(customErr)
 		}
 	})
 

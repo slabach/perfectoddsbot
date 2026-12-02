@@ -295,27 +295,42 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 		shareURL = auth.RequestBaseURL(r, h.BaseURL) + "/share/" + *g.WatchlistShareToken
 	}
 
+	memberRoles := h.resolveMemberRoles(guildID, gCtx.Session.UserID)
+	canCreateCustomBets := g.CanCreateCustomBet(gCtx.Mutual.IsAdmin, memberRoles)
+	canManageAllCustomBets := g.CanManageAllCustomBets(gCtx.Mutual.IsAdmin, memberRoles)
+	var unreviewedIntegrityAlerts int64
+	if gCtx.Mutual.IsAdmin {
+		h.DB.Model(&models.BetIntegrityAlert{}).
+			Where("guild_id = ? AND reviewed = ?", guildID, false).
+			Count(&unreviewedIntegrityAlerts)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"guild": map[string]interface{}{
-			"id":                         guildID,
-			"name":                       gCtx.Mutual.Name,
-			"iconUrl":                    gCtx.Mutual.IconURL,
-			"isAdmin":                    gCtx.Mutual.IsAdmin,
-			"isOwner":                    gCtx.Mutual.IsOwner,
-			"premiumEnabled":             g.PremiumEnabled,
-			"watchlistExpansion":         g.WatchlistExpansion,
-			"cardDrawingEnabled":         g.CardDrawingEnabled,
-			"tarotExpansion":             g.TarotExpansion,
-			"collegiateExpansion":        g.CollegiateExpansion,
-			"syndicateExpansion":         g.SyndicateExpansion,
-			"subscribedTeam":             g.SubscribedTeam,
-			"betChannelConfigured":       strings.TrimSpace(g.BetChannelID) != "",
-			"watchlistChannelConfigured": strings.TrimSpace(g.WatchlistChannelID) != "",
-			"pointsPerMessage":           g.PointsPerMessage,
-			"startingPoints":             g.StartingPoints,
-			"cardDrawCost":               g.CardDrawCost,
-			"cardDrawCooldownMinutes":    g.CardDrawCooldownMinutes,
-			"shareUrl":                   shareURL,
+			"id":                             guildID,
+			"name":                           gCtx.Mutual.Name,
+			"iconUrl":                        gCtx.Mutual.IconURL,
+			"isAdmin":                        gCtx.Mutual.IsAdmin,
+			"isOwner":                        gCtx.Mutual.IsOwner,
+			"premiumEnabled":                 g.PremiumEnabled,
+			"watchlistExpansion":             g.WatchlistExpansion,
+			"cardDrawingEnabled":             g.CardDrawingEnabled,
+			"tarotExpansion":                 g.TarotExpansion,
+			"collegiateExpansion":            g.CollegiateExpansion,
+			"syndicateExpansion":             g.SyndicateExpansion,
+			"subscribedTeam":                 g.SubscribedTeam,
+			"betChannelConfigured":           strings.TrimSpace(g.BetChannelID) != "",
+			"watchlistChannelConfigured":     strings.TrimSpace(g.WatchlistChannelID) != "",
+			"pointsPerMessage":               g.PointsPerMessage,
+			"startingPoints":                 g.StartingPoints,
+			"cardDrawCost":                   g.CardDrawCost,
+			"cardDrawCooldownMinutes":        g.CardDrawCooldownMinutes,
+			"shareUrl":                       shareURL,
+			"customBetsMode":                 g.NormalizedCustomBetsMode(),
+			"canCreateCustomBets":            canCreateCustomBets,
+			"canManageAllCustomBets":         canManageAllCustomBets,
+			"hasDesignatedCustomBetRole":     g.HasDesignatedCustomBetRole(memberRoles),
+			"unreviewedIntegrityAlertsCount": unreviewedIntegrityAlerts,
 		},
 		"counts": map[string]interface{}{
 			"titles":     titlesCount,

@@ -218,6 +218,7 @@ const ConsoleApp: React.FC = () => {
   }, [profileMenuOpen]);
 
   const authErrorParam = new URLSearchParams(window.location.search).get('auth_error');
+  const deepLinkAppliedRef = useRef(false);
 
   const checkSession = useCallback(async (manual = false) => {
     if (manual) setRetrying(true);
@@ -229,7 +230,38 @@ const ConsoleApp: React.FC = () => {
       if (res.authenticated) {
         try {
           const gRes = await apiFetch<{ guilds: MutualGuild[] }>('/api/guilds');
-          setGuilds(gRes.guilds || []);
+          const mutualGuilds = gRes.guilds || [];
+          setGuilds(mutualGuilds);
+
+          // Apply deep link params (?guild=<id>&tab=<tabKey>) once after login/guild load
+          if (!deepLinkAppliedRef.current) {
+            deepLinkAppliedRef.current = true;
+            const params = new URLSearchParams(window.location.search);
+            const targetGuild = params.get('guild');
+            const targetTab = params.get('tab') as TabKey | null;
+            const validTabs: TabKey[] = [
+              'overview',
+              'watchlist',
+              'insights',
+              'polls',
+              'activity',
+              'betting',
+              'leaderboard',
+              'cards',
+              'settings',
+              'bot-info',
+            ];
+            if (targetGuild && mutualGuilds.some((g) => g.id === targetGuild)) {
+              setSelectedGuildId(targetGuild);
+              if (targetTab && validTabs.includes(targetTab)) {
+                setTab(targetTab);
+              }
+              params.delete('guild');
+              params.delete('tab');
+              const nextQs = params.toString();
+              window.history.replaceState({}, '', `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}`);
+            }
+          }
         } catch (e) {
           setError(e instanceof Error ? e.message : 'Failed loading servers');
         }
@@ -286,6 +318,25 @@ const ConsoleApp: React.FC = () => {
 
   const isRealAdmin = Boolean(overview?.guild.isAdmin);
   const effectiveIsAdmin = isRealAdmin && !viewAsMember;
+  const unreviewedIntegrityAlertsCount = effectiveIsAdmin
+    ? overview?.guild.unreviewedIntegrityAlertsCount || 0
+    : 0;
+  const effectiveCanCreateCustomBets = useMemo(() => {
+    if (!overview) return false;
+    if (effectiveIsAdmin) return true;
+    const mode = overview.guild.customBetsMode || 'admins';
+    if (mode === 'everyone') return true;
+    if (mode === 'roles') return Boolean(overview.guild.hasDesignatedCustomBetRole);
+    return false;
+  }, [overview, effectiveIsAdmin]);
+  const effectiveCanManageAllCustomBets = useMemo(() => {
+    if (!overview) return false;
+    if (effectiveIsAdmin) return true;
+    return (
+      overview.guild.customBetsMode === 'roles' &&
+      Boolean(overview.guild.hasDesignatedCustomBetRole)
+    );
+  }, [overview, effectiveIsAdmin]);
   const effectiveOverview = useMemo(
     () =>
       overview
@@ -745,7 +796,7 @@ const ConsoleApp: React.FC = () => {
                         href="/auth/discord/login"
                         className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white font-semibold py-3 px-7 shadow-lg shadow-primary-500/20 transition"
                       >
-                        <LogIn className="w-4 h-4" /> Continue with Discord
+                        <LogIn className="w-4 h-4" /> Login with Discord
                       </a>
                     ) : (
                       <button
@@ -970,14 +1021,27 @@ const ConsoleApp: React.FC = () => {
                       <button
                         key={item.key}
                         onClick={() => setTab(item.key)}
-                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition cursor-pointer ${
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-sm font-medium transition cursor-pointer ${
                           tab === item.key
                             ? 'bg-primary-500 text-white'
                             : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)] hover:bg-[var(--pf-card)]'
                         }`}
                       >
-                        {item.icon}
-                        {item.label}
+                        <span className="inline-flex items-center gap-2.5 min-w-0">
+                          {item.icon}
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.key === 'settings' && unreviewedIntegrityAlertsCount > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono shrink-0 ${
+                              tab === item.key
+                                ? 'bg-white/25 text-white'
+                                : 'bg-red-500 text-white'
+                            }`}
+                          >
+                            {unreviewedIntegrityAlertsCount}
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -1017,6 +1081,15 @@ const ConsoleApp: React.FC = () => {
                   >
                     {item.icon}
                     {item.label}
+                    {item.key === 'settings' && unreviewedIntegrityAlertsCount > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono ${
+                          tab === item.key ? 'bg-white/25 text-white' : 'bg-red-500 text-white'
+                        }`}
+                      >
+                        {unreviewedIntegrityAlertsCount}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -1067,6 +1140,10 @@ const ConsoleApp: React.FC = () => {
                       isAdmin={effectiveIsAdmin}
                       premiumEnabled={effectiveOverview.guild.premiumEnabled}
                       watchlistExpansion={effectiveOverview.guild.watchlistExpansion}
+                      customBetsMode={effectiveOverview.guild.customBetsMode || 'admins'}
+                      canCreateCustomBets={effectiveCanCreateCustomBets}
+                      canManageAllCustomBets={effectiveCanManageAllCustomBets}
+                      currentUserId={auth?.user?.id || ''}
                     />
                   )}
                   {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}

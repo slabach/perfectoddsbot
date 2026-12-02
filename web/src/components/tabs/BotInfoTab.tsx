@@ -187,9 +187,8 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
   // Admin Controls
   {
     command: '/create-bet',
-    description: 'Create a custom bet with two options and American odds.',
-    category: 'admin',
-    adminOnly: true,
+    description: 'Create a custom bet with two options, American odds, and an optional auto-lock timer (e.g. 30m, 2d, 1w, up to 90d). Admin-only by default; configurable in Server Settings.',
+    category: 'betting',
   },
   {
     command: '/give-points',

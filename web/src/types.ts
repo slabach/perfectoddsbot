@@ -70,6 +70,36 @@ export interface OverviewActiveEffect {
   expiresAt: string;
 }
 
+export type CustomBetsMode = 'admins' | 'roles' | 'everyone';
+
+export interface GuildRoleOption {
+  id: string;
+  name: string;
+  color: number;
+  position: number;
+}
+
+export interface BetIntegrityAlertDTO {
+  id: number;
+  betId: number;
+  betDescription: string;
+  winningOption: number;
+  winningOptionName: string;
+  createdByDiscordId: string;
+  createdByUsername: string;
+  resolvedByDiscordId: string;
+  resolvedByUsername: string;
+  resolverCreatedBet: boolean;
+  severity: 'high' | 'medium' | string;
+  straightPayoutWon: number;
+  winningParlayCount: number;
+  source: string;
+  reviewed: boolean;
+  reviewedByDiscordId?: string;
+  reviewedAt?: string | null;
+  createdAt: string;
+}
+
 export interface GuildOverview {
   guild: {
     id: string;
@@ -91,6 +121,11 @@ export interface GuildOverview {
     cardDrawCost?: number;
     cardDrawCooldownMinutes?: number;
     shareUrl: string;
+    customBetsMode?: CustomBetsMode;
+    canCreateCustomBets?: boolean;
+    canManageAllCustomBets?: boolean;
+    hasDesignatedCustomBetRole?: boolean;
+    unreviewedIntegrityAlertsCount?: number;
   };
   counts: {
     titles: number;
@@ -313,8 +348,12 @@ export interface GuildSettingsPayload {
     collegiateExpansion: boolean;
     syndicateExpansion: boolean;
     broadcastAnnouncementsEnabled: boolean;
+    customBetsMode: CustomBetsMode;
+    customBetRoleIds: string[];
   };
   channels: Array<{ id: string; name: string }>;
+  roles: GuildRoleOption[];
+  betIntegrityAlerts: BetIntegrityAlertDTO[];
 }
 
 export interface LeaderboardRow {
@@ -345,9 +384,72 @@ export interface BetDTO {
   ratingOverUnder?: number | null;
   cfbdId?: string | null;
   espnId?: string | null;
+  createdByDiscordId?: string | null;
+  canManage?: boolean;
   closesAt?: string | null;
   createdAt: string;
   myEntries: Array<{ id: number; option: number; amount: number }>;
+}
+
+export interface ParlayLegDTO {
+  id: number;
+  betId: number;
+  description: string;
+  selectedOption: 1 | 2;
+  selectedOptionName: string;
+  americanOdds: number;
+  spread?: number | null;
+  resolved: boolean;
+  won?: boolean | null;
+  betActive: boolean;
+  betPaid: boolean;
+}
+
+export interface ParlayTicketDTO {
+  id: number;
+  amount: number;
+  totalOdds: number;
+  americanOdds: number;
+  formattedOdds: string;
+  potentialPayout: number;
+  status: 'pending' | 'partial' | 'won' | 'lost' | string;
+  insured: boolean;
+  wonLegs: number;
+  lostLegs: number;
+  pendingLegs: number;
+  createdAt: string;
+  legs: ParlayLegDTO[];
+}
+
+export interface StraightTicketDTO {
+  id: number;
+  betId: number;
+  description: string;
+  option: 1 | 2;
+  optionName: string;
+  odds: number;
+  spread?: number | null;
+  amount: number;
+  potentialPayout: number;
+  status: 'open' | 'locked' | 'resolved';
+  betType: 'cfb' | 'cbb' | 'rating-ou' | 'custom';
+  closesAt?: string | null;
+  createdAt: string;
+}
+
+export interface MyBetsResponse {
+  straightBets: StraightTicketDTO[];
+  parlays: ParlayTicketDTO[];
+  userPoints: number;
+}
+
+export interface SlipLeg {
+  betId: number;
+  option: 1 | 2;
+  optionName: string;
+  odds: number;
+  description: string;
+  betType: 'cfb' | 'cbb' | 'rating-ou' | 'custom';
 }
 
 export interface SportsGameOption {

@@ -23,8 +23,9 @@ type Bet struct {
 	CfbdID        *string
 	EspnID        *string
 	GameStartDate *time.Time
-	AdminCreated   bool
-	Spread          *float64
+	AdminCreated       bool
+	CreatedByDiscordID *string  `gorm:"size:64;index"`
+	Spread             *float64
 	OpeningSpread   *float64
 	WatchlistItemID *uint    `gorm:"index"`
 	RatingOverUnder *float64

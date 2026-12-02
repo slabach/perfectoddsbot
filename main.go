@@ -10,6 +10,7 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/scheduler"
 	"perfectOddsBot/services"
+	"perfectOddsBot/services/betService"
 	cardService "perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
@@ -114,7 +115,7 @@ func runApp() {
 	err = db.AutoMigrate(
 		&models.Migration{}, &models.Guild{}, &models.User{},
 		&models.CardRarity{}, &models.Card{}, &models.CardOption{},
-		&models.Bet{}, &models.BetEntry{}, &models.BetMessage{},
+		&models.Bet{}, &models.BetEntry{}, &models.BetMessage{}, &models.BetIntegrityAlert{},
 		&models.Parlay{}, &models.ParlayEntry{}, &models.UserInventory{},
 		&models.ErrorLog{}, &models.CardPlayHistory{}, &models.CardDrawHistory{}, &models.BroadcastLog{}, &models.ContactMessage{},
 		&models.PortalUserDaily{}, &models.PortalHourlyStat{}, &models.PortalFeatureDaily{},
@@ -257,7 +258,12 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 
 func interactionCreate(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	if i.Type == discordgo.InteractionApplicationCommandAutocomplete {
-		watchlistService.HandleAutocomplete(s, i, db)
+		switch i.ApplicationCommandData().Name {
+		case "create-bet":
+			betService.HandleCreateBetAutocomplete(s, i)
+		default:
+			watchlistService.HandleAutocomplete(s, i, db)
+		}
 		return
 	}
 

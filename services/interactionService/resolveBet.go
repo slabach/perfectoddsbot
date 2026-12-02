@@ -3,24 +3,40 @@ package interactionService
 import (
 	"errors"
 	"fmt"
-	"perfectOddsBot/services/common"
+	"perfectOddsBot/models"
 	"strconv"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
+	"gorm.io/gorm"
 )
 
-func ResolveBet(s *discordgo.Session, i *discordgo.InteractionCreate, customID string) error {
+func ResolveBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
 	betID, err := strconv.Atoi(strings.TrimPrefix(customID, "resolve_bet_"))
 	if err != nil {
 		return err
 	}
 
-	if !common.IsAdmin(s, i) {
+	var bet models.Bet
+	if err := db.First(&bet, "id = ? AND guild_id = ?", betID, i.GuildID).Error; err != nil || bet.ID == 0 {
+		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "Bet not found.",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
+	}
+
+	allowed, permErr := canManageBetInteraction(s, i, db, bet)
+	if permErr != nil {
+		return permErr
+	}
+	if !allowed {
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "You are not authorized to use this command.",
+				Content: "You are not authorized to resolve this bet.",
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})

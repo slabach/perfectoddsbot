@@ -670,6 +670,7 @@ func TestHandleDangerWipeServer(t *testing.T) {
 			"parlays",
 			"bet_entries",
 			"bet_messages",
+			"bet_integrity_alerts",
 			"bets",
 		} {
 			mock.ExpectExec("DELETE FROM `" + tbl + "`").WillReturnResult(sqlmock.NewResult(0, 1))
@@ -751,6 +752,10 @@ func TestHandleGuildOverview_EnrichedPayload(t *testing.T) {
 	mock.ExpectQuery("SELECT \\* FROM `watchlist_activities` WHERE .*category IN").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "category", "action", "actor_name", "target_title"}).
 			AddRow(1, "g1", "bet", "create_cfb_bet", "Byron", "Purdue @ Indiana"))
+
+	// Unreviewed integrity alerts count (admin overview)
+	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `bet_integrity_alerts`").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/guilds/g1/overview", nil)
 	req = auth.WithGuildCtx(req, &auth.GuildRequestContext{

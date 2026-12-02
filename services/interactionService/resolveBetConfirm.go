@@ -18,21 +18,53 @@ func ResolveBetConfirm(s *discordgo.Session, i *discordgo.InteractionCreate, db 
 		return errors.New(fmt.Sprintf("Error parsing bet ID: %v", err))
 	}
 
-	selectedOption := i.ModalSubmitData().Components[0].(*discordgo.ActionsRow).Components[0].(*discordgo.TextInput).Value
+	selectedOption := strings.TrimSpace(i.ModalSubmitData().Components[0].(*discordgo.ActionsRow).Components[0].(*discordgo.TextInput).Value)
 	winningOption, err := strconv.Atoi(selectedOption)
-	if err != nil {
-		return errors.New(fmt.Sprintf("Error parsing selected option: %v", err))
+	if err != nil || (winningOption != 1 && winningOption != 2) {
+		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "Please enter 1 or 2 for the winning option.",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
+	}
+
+	var bet models.Bet
+	if err := db.First(&bet, "id = ? AND guild_id = ?", betID, i.GuildID).Error; err != nil || bet.ID == 0 {
+		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "Bet not found.",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
+	}
+	allowed, permErr := canManageBetInteraction(s, i, db, bet)
+	if permErr != nil {
+		return permErr
+	}
+	if !allowed {
+		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "You are not authorized to resolve this bet.",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
 	}
 
 	betService.ResolveBetByID(s, i, betID, winningOption, db)
 
-	_, err = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
-		ID:         i.Message.ID,
-		Channel:    i.ChannelID,
-		Components: &[]discordgo.MessageComponent{},
-	})
-	if err != nil {
-		return errors.New(fmt.Sprintf("Error removing buttons from the message: %v", err))
+	if i.Message != nil {
+		_, err = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+			ID:         i.Message.ID,
+			Channel:    i.ChannelID,
+			Components: &[]discordgo.MessageComponent{},
+		})
+		if err != nil {
+			return errors.New(fmt.Sprintf("Error removing buttons from the message: %v", err))
+		}
 	}
 
 	var secondaryMsgs []models.BetMessage

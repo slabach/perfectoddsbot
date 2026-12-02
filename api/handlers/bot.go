@@ -9,6 +9,7 @@ import (
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/betService"
+	"perfectOddsBot/services/cardService/cards"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/messageService"
 	"perfectOddsBot/services/watchlistService"
@@ -83,8 +84,21 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
 	guildID := gCtx.Guild.GuildID
 
-	var bets []models.Bet
-	h.DB.Where("guild_id = ?", guildID).Order("paid ASC, active DESC, created_at DESC").Limit(50).Find(&bets)
+	// Return ALL open bets (no 50-bet cutoff for high-volume servers) plus up to 30 recent locked/resolved bets.
+	var openBets []models.Bet
+	h.DB.Where("guild_id = ? AND active = ? AND paid = ?", guildID, true, false).
+		Order("created_at DESC").
+		Find(&openBets)
+
+	var closedBets []models.Bet
+	h.DB.Where("guild_id = ? AND (active = ? OR paid = ?)", guildID, false, true).
+		Order("paid ASC, created_at DESC").
+		Limit(30).
+		Find(&closedBets)
+
+	bets := make([]models.Bet, 0, len(openBets)+len(closedBets))
+	bets = append(bets, openBets...)
+	bets = append(bets, closedBets...)
 
 	var currentUser models.User
 	h.DB.Where("guild_id = ? AND discord_id = ?", guildID, gCtx.Session.UserID).First(&currentUser)
@@ -95,24 +109,28 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 		Amount int  `json:"amount"`
 	}
 	type betDTO struct {
-		ID              uint          `json:"id"`
-		Description     string        `json:"description"`
-		Option1         string        `json:"option1"`
-		Option2         string        `json:"option2"`
-		Odds1           int           `json:"odds1"`
-		Odds2           int           `json:"odds2"`
-		Active          bool          `json:"active"`
-		Paid            bool          `json:"paid"`
-		BetsOption1     int           `json:"betsOption1"`
-		BetsOption2     int           `json:"betsOption2"`
-		WatchlistItemID *uint         `json:"watchlistItemId"`
-		RatingOverUnder *float64      `json:"ratingOverUnder"`
-		CfbdID          *string       `json:"cfbdId"`
-		EspnID          *string       `json:"espnId"`
-		ClosesAt        *time.Time    `json:"closesAt"`
-		CreatedAt       time.Time     `json:"createdAt"`
-		MyEntries       []betEntryDTO `json:"myEntries"`
+		ID                 uint          `json:"id"`
+		Description        string        `json:"description"`
+		Option1            string        `json:"option1"`
+		Option2            string        `json:"option2"`
+		Odds1              int           `json:"odds1"`
+		Odds2              int           `json:"odds2"`
+		Active             bool          `json:"active"`
+		Paid               bool          `json:"paid"`
+		BetsOption1        int           `json:"betsOption1"`
+		BetsOption2        int           `json:"betsOption2"`
+		WatchlistItemID    *uint         `json:"watchlistItemId"`
+		RatingOverUnder    *float64      `json:"ratingOverUnder"`
+		CfbdID             *string       `json:"cfbdId"`
+		EspnID             *string       `json:"espnId"`
+		CreatedByDiscordID *string       `json:"createdByDiscordId"`
+		CanManage          bool          `json:"canManage"`
+		ClosesAt           *time.Time    `json:"closesAt"`
+		CreatedAt          time.Time     `json:"createdAt"`
+		MyEntries          []betEntryDTO `json:"myEntries"`
 	}
+
+	memberRoles := h.resolveMemberRoles(guildID, gCtx.Session.UserID)
 
 	outBets := make([]betDTO, 0, len(bets))
 	betOpt1 := make(map[uint]int, len(bets))
@@ -159,45 +177,79 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 			opt1Count = b.BetsOption1
 			opt2Count = b.BetsOption2
 		}
+		isCustomBet := b.CfbdID == nil && b.EspnID == nil && !(b.WatchlistItemID != nil && b.RatingOverUnder != nil)
+		canManage := false
+		if isCustomBet {
+			canManage = gCtx.Guild.CanManageCustomBet(gCtx.Mutual.IsAdmin, gCtx.Session.UserID, memberRoles, b.CreatedByDiscordID)
+		} else if b.WatchlistItemID != nil && b.RatingOverUnder != nil {
+			canManage = gCtx.Mutual.IsAdmin
+		}
 		outBets = append(outBets, betDTO{
-			ID:              b.ID,
-			Description:     b.Description,
-			Option1:         b.Option1,
-			Option2:         b.Option2,
-			Odds1:           b.Odds1,
-			Odds2:           b.Odds2,
-			Active:          b.Active,
-			Paid:            b.Paid,
-			BetsOption1:     opt1Count,
-			BetsOption2:     opt2Count,
-			WatchlistItemID: b.WatchlistItemID,
-			RatingOverUnder: b.RatingOverUnder,
-			CfbdID:          b.CfbdID,
-			EspnID:          b.EspnID,
-			ClosesAt:        b.GameStartDate,
-			CreatedAt:       b.CreatedAt,
-			MyEntries:       myEntries,
+			ID:                 b.ID,
+			Description:        b.Description,
+			Option1:            b.Option1,
+			Option2:            b.Option2,
+			Odds1:              b.Odds1,
+			Odds2:              b.Odds2,
+			Active:             b.Active,
+			Paid:               b.Paid,
+			BetsOption1:        opt1Count,
+			BetsOption2:        opt2Count,
+			WatchlistItemID:    b.WatchlistItemID,
+			RatingOverUnder:    b.RatingOverUnder,
+			CfbdID:             b.CfbdID,
+			EspnID:             b.EspnID,
+			CreatedByDiscordID: b.CreatedByDiscordID,
+			CanManage:          canManage,
+			ClosesAt:           b.GameStartDate,
+			CreatedAt:          b.CreatedAt,
+			MyEntries:          myEntries,
 		})
 	}
 
 	var spinPools []models.WatchlistSpinPool
 	h.DB.Preload("Wagers").Where("guild_id = ?", guildID).Order("resolved ASC, created_at DESC").Limit(10).Find(&spinPools)
 
+	var myOpenTicketsCount int64
+	if currentUser.ID > 0 {
+		var openStraightCnt int64
+		h.DB.Model(&models.BetEntry{}).
+			Joins("JOIN bets ON bets.id = bet_entries.bet_id AND bets.deleted_at IS NULL").
+			Where("bet_entries.user_id = ? AND bets.guild_id = ? AND bets.paid = ?", currentUser.ID, guildID, false).
+			Count(&openStraightCnt)
+
+		var openParlayCnt int64
+		h.DB.Model(&models.Parlay{}).
+			Where("user_id = ? AND guild_id = ? AND status IN ?", currentUser.ID, guildID, []string{"pending", "partial"}).
+			Count(&openParlayCnt)
+
+		myOpenTicketsCount = openStraightCnt + openParlayCnt
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"bets":       outBets,
-		"spinPools":  spinPools,
-		"userPoints": math.Round(currentUser.Points*10) / 10,
+		"bets":               outBets,
+		"spinPools":          spinPools,
+		"userPoints":         math.Round(currentUser.Points*10) / 10,
+		"myOpenTicketsCount": myOpenTicketsCount,
 	})
 }
 
 func (h *Handler) HandleCreateWebBet(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
+	memberRoles := h.resolveMemberRoles(gCtx.Guild.GuildID, gCtx.Session.UserID)
+	if !gCtx.Guild.CanCreateCustomBet(gCtx.Mutual.IsAdmin, memberRoles) {
+		writeError(w, http.StatusForbidden, betService.CustomBetCreateDeniedMessage(gCtx.Guild))
+		return
+	}
+
 	var body struct {
-		Description string `json:"description"`
-		Option1     string `json:"option1"`
-		Option2     string `json:"option2"`
-		Odds1       int    `json:"odds1"`
-		Odds2       int    `json:"odds2"`
+		Description   string   `json:"description"`
+		Option1       string   `json:"option1"`
+		Option2       string   `json:"option2"`
+		Odds1         int      `json:"odds1"`
+		Odds2         int      `json:"odds2"`
+		AutoLockHours *float64 `json:"autoLockHours,omitempty"`
+		ClosesAt      *string  `json:"closesAt,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -225,21 +277,64 @@ func (h *Handler) HandleCreateWebBet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var gameStartDate *time.Time
+	nowUTC := time.Now().UTC()
+	if body.ClosesAt != nil && strings.TrimSpace(*body.ClosesAt) != "" {
+		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.ClosesAt))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "closesAt must be a valid RFC3339 timestamp")
+			return
+		}
+		parsedUTC := parsed.UTC()
+		diff := parsedUTC.Sub(nowUTC)
+		if diff < 4*time.Minute {
+			writeError(w, http.StatusBadRequest, "Auto-lock time must be at least 5 minutes in the future")
+			return
+		}
+		if diff > betService.MaxCustomBetAutoLock+time.Minute {
+			writeError(w, http.StatusBadRequest, "Auto-lock time cannot be more than 90 days in the future")
+			return
+		}
+		gameStartDate = &parsedUTC
+	} else if body.AutoLockHours != nil {
+		hrs := *body.AutoLockHours
+		if math.IsNaN(hrs) || math.IsInf(hrs, 0) || hrs < 0 {
+			writeError(w, http.StatusBadRequest, "autoLockHours must be a valid positive number")
+			return
+		}
+		if hrs > 0 {
+			dur := time.Duration(math.Round(hrs * float64(time.Hour)))
+			if dur < betService.MinCustomBetAutoLock {
+				writeError(w, http.StatusBadRequest, "Auto-lock duration must be at least 5 minutes")
+				return
+			}
+			if dur > betService.MaxCustomBetAutoLock {
+				writeError(w, http.StatusBadRequest, "Auto-lock duration cannot exceed 90 days (2160 hours)")
+				return
+			}
+			lockAt := nowUTC.Add(dur)
+			gameStartDate = &lockAt
+		}
+	}
+
 	channelID := gCtx.Guild.BetChannelID
 	if channelID == "" {
 		channelID = gCtx.Guild.WatchlistChannelID
 	}
 
+	creatorID := gCtx.Session.UserID
 	bet := models.Bet{
-		Description:  body.Description,
-		Option1:      body.Option1,
-		Option2:      body.Option2,
-		Odds1:        body.Odds1,
-		Odds2:        body.Odds2,
-		Active:       true,
-		GuildID:      gCtx.Guild.GuildID,
-		ChannelID:    channelID,
-		AdminCreated: true,
+		Description:        body.Description,
+		Option1:            body.Option1,
+		Option2:            body.Option2,
+		Odds1:              body.Odds1,
+		Odds2:              body.Odds2,
+		Active:             true,
+		GuildID:            gCtx.Guild.GuildID,
+		ChannelID:          channelID,
+		AdminCreated:       gCtx.Mutual.IsAdmin,
+		CreatedByDiscordID: &creatorID,
+		GameStartDate:      gameStartDate,
 	}
 	if err := h.DB.Create(&bet).Error; err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -247,24 +342,13 @@ func (h *Handler) HandleCreateWebBet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.Session != nil && channelID != "" {
-		embed := &discordgo.MessageEmbed{
-			Title:       "📢 New Bet Created",
-			Description: bet.Description,
-			Fields: []*discordgo.MessageEmbedField{
-				{Name: fmt.Sprintf("1️⃣ %s", bet.Option1), Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(bet.Odds1)))},
-				{Name: fmt.Sprintf("2️⃣ %s", bet.Option2), Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(bet.Odds2)))},
-			},
-			Color: 0xff7346,
-		}
-		var buttons []discordgo.MessageComponent
-		for _, b := range messageService.GetBetButtons(bet.Option1, bet.Option2, bet.ID) {
-			buttons = append(buttons, b)
-		}
-		buttons = append(buttons, messageService.GetLockButton(bet.ID), messageService.GetResolveButton(bet.ID))
+		footer := fmt.Sprintf("Created by %s via web portal", gCtx.Session.DisplayName)
+		embed := betService.BuildCustomBetEmbed(bet, footer, false, 0xff7346)
+		components := betService.GetCustomBetComponents(bet, false)
 
 		if msg, sendErr := h.Session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
 			Embeds:     []*discordgo.MessageEmbed{embed},
-			Components: []discordgo.MessageComponent{discordgo.ActionsRow{Components: buttons}},
+			Components: components,
 		}); sendErr == nil && msg != nil {
 			msgID := msg.ID
 			bet.MessageID = &msgID
@@ -272,10 +356,17 @@ func (h *Handler) HandleCreateWebBet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	activityDetails := "Created from web console"
+	if bet.GameStartDate != nil {
+		activityDetails = fmt.Sprintf("Created from web console (auto-locks %s UTC)", bet.GameStartDate.UTC().Format("Jan 2 15:04"))
+	}
 	watchlistService.LogActivity(h.DB, gCtx.Guild.GuildID, nil, gCtx.Session.UserID, gCtx.Session.DisplayName,
-		models.ActivityCategoryBet, "create_bet", bet.Description, "Created from web console")
+		models.ActivityCategoryBet, "create_bet", bet.Description, activityDetails)
 
-	writeJSON(w, http.StatusCreated, map[string]interface{}{"bet": bet})
+	writeJSON(w, http.StatusCreated, map[string]interface{}{
+		"bet":      bet,
+		"closesAt": bet.GameStartDate,
+	})
 }
 
 func (h *Handler) HandleCreateRatingOUBet(w http.ResponseWriter, r *http.Request) {
@@ -547,6 +638,58 @@ func (h *Handler) resolveBinaryBet(gCtx *auth.GuildRequestContext, bet *models.B
 	return winLabel, math.Round(totalPayout*10) / 10, nil
 }
 
+func (h *Handler) HandleLockWebBet(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	betID, err := strconv.ParseUint(r.PathValue("betId"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid bet ID")
+		return
+	}
+
+	var bet models.Bet
+	if err := h.DB.Where("id = ? AND guild_id = ?", betID, gCtx.Guild.GuildID).First(&bet).Error; err != nil {
+		writeError(w, http.StatusNotFound, "Bet not found")
+		return
+	}
+	if bet.CfbdID != nil || bet.EspnID != nil || (bet.WatchlistItemID != nil && bet.RatingOverUnder != nil) {
+		writeError(w, http.StatusBadRequest, "Sports and Movie Rating O/U bets lock automatically on schedule")
+		return
+	}
+
+	memberRoles := h.resolveMemberRoles(gCtx.Guild.GuildID, gCtx.Session.UserID)
+	if !gCtx.Guild.CanManageCustomBet(gCtx.Mutual.IsAdmin, gCtx.Session.UserID, memberRoles, bet.CreatedByDiscordID) {
+		writeError(w, http.StatusForbidden, "You are not authorized to lock this custom bet")
+		return
+	}
+
+	if bet.GameStartDate != nil {
+		writeError(w, http.StatusBadRequest, "Bets with an auto-lock timer cannot be locked early")
+		return
+	}
+	if bet.Paid || !bet.Active {
+		writeError(w, http.StatusConflict, "Bet is already locked or resolved")
+		return
+	}
+
+	locked, lockErr := betService.LockCustomBet(h.Session, h.DB, &bet, "")
+	if lockErr != nil {
+		writeError(w, http.StatusInternalServerError, lockErr.Error())
+		return
+	}
+	if !locked {
+		writeError(w, http.StatusConflict, "Bet is already locked or resolved")
+		return
+	}
+
+	watchlistService.LogActivity(h.DB, gCtx.Guild.GuildID, nil, gCtx.Session.UserID, gCtx.Session.DisplayName,
+		models.ActivityCategoryBet, "lock_bet", bet.Description, "Locked from web console")
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"locked": true,
+		"betId":  bet.ID,
+	})
+}
+
 func (h *Handler) HandleResolveWebBet(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
 	betID, err := strconv.ParseUint(r.PathValue("betId"), 10, 64)
@@ -581,6 +724,12 @@ func (h *Handler) HandleResolveWebBet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	memberRoles := h.resolveMemberRoles(gCtx.Guild.GuildID, gCtx.Session.UserID)
+	if !gCtx.Guild.CanManageCustomBet(gCtx.Mutual.IsAdmin, gCtx.Session.UserID, memberRoles, bet.CreatedByDiscordID) {
+		writeError(w, http.StatusForbidden, "You are not authorized to resolve this bet")
+		return
+	}
+
 	winLabelPreview := bet.Option1
 	if body.WinningOption == 2 {
 		winLabelPreview = bet.Option2
@@ -595,6 +744,17 @@ func (h *Handler) HandleResolveWebBet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	betService.RecordBetIntegrityAlertIfNeeded(
+		h.DB,
+		bet,
+		body.WinningOption,
+		winLabel,
+		gCtx.Session.UserID,
+		gCtx.Session.DisplayName,
+		gCtx.Mutual.IsAdmin,
+		"web",
+	)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":          true,
@@ -908,5 +1068,283 @@ func (h *Handler) HandleGuildCards(w http.ResponseWriter, r *http.Request) {
 			"collegiateExpansion": gCtx.Guild.CollegiateExpansion,
 			"syndicateExpansion":  gCtx.Guild.SyndicateExpansion,
 		},
+	})
+}
+
+type parlayLegDTO struct {
+	ID                 uint     `json:"id"`
+	BetID              uint     `json:"betId"`
+	Description        string   `json:"description"`
+	SelectedOption     int      `json:"selectedOption"`
+	SelectedOptionName string   `json:"selectedOptionName"`
+	AmericanOdds       int      `json:"americanOdds"`
+	Spread             *float64 `json:"spread,omitempty"`
+	Resolved           bool     `json:"resolved"`
+	Won                *bool    `json:"won"`
+	BetActive          bool     `json:"betActive"`
+	BetPaid            bool     `json:"betPaid"`
+}
+
+type parlayTicketDTO struct {
+	ID              uint           `json:"id"`
+	Amount          int            `json:"amount"`
+	TotalOdds       float64        `json:"totalOdds"`
+	AmericanOdds    int            `json:"americanOdds"`
+	FormattedOdds   string         `json:"formattedOdds"`
+	PotentialPayout float64        `json:"potentialPayout"`
+	Status          string         `json:"status"`
+	Insured         bool           `json:"insured"`
+	WonLegs         int            `json:"wonLegs"`
+	LostLegs        int            `json:"lostLegs"`
+	PendingLegs     int            `json:"pendingLegs"`
+	CreatedAt       time.Time      `json:"createdAt"`
+	Legs            []parlayLegDTO `json:"legs"`
+}
+
+type straightTicketDTO struct {
+	ID              uint       `json:"id"`
+	BetID           uint       `json:"betId"`
+	Description     string     `json:"description"`
+	Option          int        `json:"option"`
+	OptionName      string     `json:"optionName"`
+	Odds            int        `json:"odds"`
+	Spread          *float64   `json:"spread,omitempty"`
+	Amount          int        `json:"amount"`
+	PotentialPayout float64    `json:"potentialPayout"`
+	Status          string     `json:"status"` // "open", "locked", "resolved"
+	BetType         string     `json:"betType"`
+	ClosesAt        *time.Time `json:"closesAt,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+}
+
+func classifyBetType(b models.Bet) string {
+	if b.WatchlistItemID != nil && b.RatingOverUnder != nil {
+		return "rating-ou"
+	}
+	if b.CfbdID != nil {
+		return "cfb"
+	}
+	if b.EspnID != nil {
+		return "cbb"
+	}
+	return "custom"
+}
+
+func buildParlayTicketDTO(p models.Parlay, insured bool) parlayTicketDTO {
+	legs := make([]parlayLegDTO, 0, len(p.ParlayEntries))
+	wonLegs, lostLegs, pendingLegs := 0, 0, 0
+	for _, entry := range p.ParlayEntries {
+		optName := entry.Bet.Option1
+		if entry.SelectedOption == 2 {
+			optName = entry.Bet.Option2
+		}
+		odds := entry.AmericanOdds
+		if odds == 0 && entry.Bet.ID != 0 {
+			odds = common.GetOddsFromBet(entry.Bet, entry.SelectedOption)
+		}
+		if entry.Resolved {
+			if entry.Won != nil && *entry.Won {
+				wonLegs++
+			} else {
+				lostLegs++
+			}
+		} else {
+			pendingLegs++
+		}
+		legs = append(legs, parlayLegDTO{
+			ID:                 entry.ID,
+			BetID:              entry.BetID,
+			Description:        entry.Bet.Description,
+			SelectedOption:     entry.SelectedOption,
+			SelectedOptionName: optName,
+			AmericanOdds:       odds,
+			Spread:             entry.Spread,
+			Resolved:           entry.Resolved,
+			Won:                entry.Won,
+			BetActive:          entry.Bet.Active,
+			BetPaid:            entry.Bet.Paid,
+		})
+	}
+	return parlayTicketDTO{
+		ID:              p.ID,
+		Amount:          p.Amount,
+		TotalOdds:       math.Round(p.TotalOdds*100) / 100,
+		AmericanOdds:    common.ParlayMultiplierToAmerican(p.TotalOdds),
+		FormattedOdds:   common.FormatParlayOdds(p.TotalOdds),
+		PotentialPayout: math.Round(common.CalculateParlayPayout(p.Amount, p.TotalOdds)*10) / 10,
+		Status:          p.Status,
+		Insured:         insured,
+		WonLegs:         wonLegs,
+		LostLegs:        lostLegs,
+		PendingLegs:     pendingLegs,
+		CreatedAt:       p.CreatedAt,
+		Legs:            legs,
+	}
+}
+
+func (h *Handler) HandleMyBets(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	guildID := gCtx.Guild.GuildID
+
+	var currentUser models.User
+	if err := h.DB.Where("guild_id = ? AND discord_id = ?", guildID, gCtx.Session.UserID).First(&currentUser).Error; err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"straightBets": []straightTicketDTO{},
+			"parlays":      []parlayTicketDTO{},
+			"userPoints":   0,
+		})
+		return
+	}
+
+	// Straight wagers: all open/locked + up to 50 recent resolved
+	var openEntries []models.BetEntry
+	h.DB.Preload("Bet").
+		Joins("JOIN bets ON bets.id = bet_entries.bet_id AND bets.deleted_at IS NULL").
+		Where("bet_entries.user_id = ? AND bets.guild_id = ? AND bets.paid = ?", currentUser.ID, guildID, false).
+		Order("bet_entries.created_at DESC").
+		Find(&openEntries)
+
+	var settledEntries []models.BetEntry
+	h.DB.Preload("Bet").
+		Joins("JOIN bets ON bets.id = bet_entries.bet_id AND bets.deleted_at IS NULL").
+		Where("bet_entries.user_id = ? AND bets.guild_id = ? AND bets.paid = ?", currentUser.ID, guildID, true).
+		Order("bet_entries.created_at DESC").
+		Limit(50).
+		Find(&settledEntries)
+
+	allEntries := make([]models.BetEntry, 0, len(openEntries)+len(settledEntries))
+	allEntries = append(allEntries, openEntries...)
+	allEntries = append(allEntries, settledEntries...)
+
+	straightOut := make([]straightTicketDTO, 0, len(allEntries))
+	for _, entry := range allEntries {
+		bet := entry.Bet
+		optName := bet.Option1
+		if entry.Option == 2 {
+			optName = bet.Option2
+		}
+		odds := common.GetOddsFromBet(bet, entry.Option)
+		status := "resolved"
+		if !bet.Paid {
+			if bet.Active {
+				status = "open"
+			} else {
+				status = "locked"
+			}
+		}
+		payout := 0.0
+		if odds != 0 {
+			payout = common.CalculatePayout(entry.Amount, entry.Option, bet)
+		}
+		straightOut = append(straightOut, straightTicketDTO{
+			ID:              entry.ID,
+			BetID:           entry.BetID,
+			Description:     bet.Description,
+			Option:          entry.Option,
+			OptionName:      optName,
+			Odds:            odds,
+			Spread:          entry.Spread,
+			Amount:          entry.Amount,
+			PotentialPayout: math.Round(payout*10) / 10,
+			Status:          status,
+			BetType:         classifyBetType(bet),
+			ClosesAt:        bet.GameStartDate,
+			CreatedAt:       entry.CreatedAt,
+		})
+	}
+
+	// Parlays: all active (pending/partial) + up to 50 recent settled (won/lost)
+	var activeParlays []models.Parlay
+	h.DB.Preload("ParlayEntries").Preload("ParlayEntries.Bet").
+		Where("user_id = ? AND guild_id = ? AND status IN ?", currentUser.ID, guildID, []string{"pending", "partial"}).
+		Order("created_at DESC").
+		Find(&activeParlays)
+
+	var settledParlays []models.Parlay
+	h.DB.Preload("ParlayEntries").Preload("ParlayEntries.Bet").
+		Where("user_id = ? AND guild_id = ? AND status NOT IN ?", currentUser.ID, guildID, []string{"pending", "partial"}).
+		Order("created_at DESC").
+		Limit(50).
+		Find(&settledParlays)
+
+	allParlays := make([]models.Parlay, 0, len(activeParlays)+len(settledParlays))
+	allParlays = append(allParlays, activeParlays...)
+	allParlays = append(allParlays, settledParlays...)
+
+	// Batch-check Speakeasy Parlay insurance rows
+	insuredSet := make(map[uint]bool)
+	if len(allParlays) > 0 {
+		parlayIDs := make([]uint, 0, len(allParlays))
+		for _, p := range allParlays {
+			parlayIDs = append(parlayIDs, p.ID)
+		}
+		var insuredRows []models.UserInventory
+		h.DB.Select("target_parlay_id").
+			Where("card_id = ? AND target_parlay_id IN ?", cards.SpeakeasyParlayCardID, parlayIDs).
+			Find(&insuredRows)
+		for _, row := range insuredRows {
+			if row.TargetParlayID != nil {
+				insuredSet[*row.TargetParlayID] = true
+			}
+		}
+	}
+
+	parlaysOut := make([]parlayTicketDTO, 0, len(allParlays))
+	for _, p := range allParlays {
+		parlaysOut = append(parlaysOut, buildParlayTicketDTO(p, insuredSet[p.ID]))
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"straightBets": straightOut,
+		"parlays":      parlaysOut,
+		"userPoints":   math.Round(currentUser.Points*10) / 10,
+	})
+}
+
+func (h *Handler) HandleCreateWebParlay(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+
+	var body struct {
+		Amount int                         `json:"amount"`
+		Legs   []betService.ParlayLegInput `json:"legs"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+
+	placed, err := betService.PlaceParlay(
+		h.DB,
+		gCtx.Guild.GuildID,
+		gCtx.Session.UserID,
+		gCtx.Session.DisplayName,
+		gCtx.Guild.StartingPoints,
+		body.Amount,
+		body.Legs,
+	)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	bettorMention := fmt.Sprintf("<@%s>", gCtx.Session.UserID)
+	betService.AnnounceParlayToChannel(h.Session, h.DB, gCtx.Guild.GuildID, "", bettorMention, placed.Parlay, placed.BetsByID)
+
+	watchlistService.LogActivity(
+		h.DB,
+		gCtx.Guild.GuildID,
+		nil,
+		gCtx.Session.UserID,
+		gCtx.Session.DisplayName,
+		models.ActivityCategoryBet,
+		"create_parlay",
+		fmt.Sprintf("%d-Leg Parlay (%s)", len(placed.Parlay.ParlayEntries), common.FormatParlayOdds(placed.Parlay.TotalOdds)),
+		fmt.Sprintf("%d pts -> %.1f pts potential", placed.Parlay.Amount, placed.PotentialPayout),
+	)
+
+	writeJSON(w, http.StatusCreated, map[string]interface{}{
+		"ok":         true,
+		"parlay":     buildParlayTicketDTO(placed.Parlay, false),
+		"userPoints": placed.RemainingPoints,
 	})
 }

@@ -91,7 +91,7 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 		{"my-inventory", "View the cards currently in your hand", false, false},
 		{"play-card", "Play a card from your inventory", false, false},
 		{"recap", "View your card play history (last X days)", false, false},
-		{"create-bet", "Create a new bet", true, false},
+		{"create-bet", "Create a custom bet (admin-only by default; configurable in web portal)", false, false},
 		{"give-points", "Give points to a user", true, false},
 		{"reset-points", "Reset all users' points to a default value", true, false},
 		{"set-betting-channel", "Set the current channel as the main channel for payouts", true, false},
@@ -177,7 +177,7 @@ func RegisterCommands(s *discordgo.Session) error {
 		},
 		{
 			Name:        "create-bet",
-			Description: "🛡 Create a new bet - ADMIN ONLY",
+			Description: "Create a custom bet (admin-only by default; configurable in web portal)",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Name:        "description",
@@ -208,6 +208,13 @@ func RegisterCommands(s *discordgo.Session) error {
 					Description: "Odds for option 2 (e.g., +150 or -200) // *Optional: Default -110",
 					Type:        discordgo.ApplicationCommandOptionInteger,
 					Required:    false,
+				},
+				{
+					Name:         "auto-lock",
+					Description:  "Optional auto-lock timer (e.g. 30m, 2h, 2d, 1w, up to 90d) — blank for manual",
+					Type:         discordgo.ApplicationCommandOptionString,
+					Required:     false,
+					Autocomplete: true,
 				},
 			},
 		},

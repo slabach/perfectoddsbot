@@ -84,6 +84,8 @@ func GetGuildInfo(s *discordgo.Session, db *gorm.DB, guildID string, channelId s
 			WatchlistRewardVote:           2,
 			WatchlistRewardRate:           10,
 			BroadcastAnnouncementsEnabled: true,
+			CustomBetsMode:                models.CustomBetsModeAdmins,
+			CustomBetRoleIDs:              "[]",
 		}
 		if createErr := db.Create(newGuild).Error; createErr != nil {
 			if isDuplicateKeyError(createErr) {
