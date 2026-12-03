@@ -172,18 +172,14 @@ export const BettingTab: React.FC<Props> = ({
   const [myBetsLoading, setMyBetsLoading] = useState(false);
   const [myBetsLoaded, setMyBetsLoaded] = useState(false);
 
-  // Create mode
-  const [createMode, setCreateMode] = useState<CreateMode>(
-    isAdmin
-      ? watchlistExpansion
-        ? 'rating-ou'
-        : premiumEnabled
-        ? 'sports'
-        : 'custom'
-      : premiumEnabled
-      ? 'sports'
-      : 'custom'
-  );
+  // Create mode: Live Sports (when Premium/Trial active) -> Movie Rating O/U -> Custom Bet
+  const resolveDefaultCreateMode = (): CreateMode => {
+    if (premiumEnabled) return 'sports';
+    if (isAdmin && watchlistExpansion) return 'rating-ou';
+    if (canCreateCustom) return 'custom';
+    return 'sports';
+  };
+  const [createMode, setCreateMode] = useState<CreateMode>(resolveDefaultCreateMode);
   const [selectedSport, setSelectedSport] = useState<SportKey>('nfl');
 
   // Rating O/U form
@@ -218,17 +214,16 @@ export const BettingTab: React.FC<Props> = ({
   const [lockingBetId, setLockingBetId] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!isAdmin && createMode === 'rating-ou') {
-      setCreateMode(premiumEnabled ? 'sports' : 'custom');
+    if ((!isAdmin || !watchlistExpansion) && createMode === 'rating-ou') {
+      setCreateMode(premiumEnabled ? 'sports' : canCreateCustom ? 'custom' : 'sports');
     } else if (!canCreateCustom && createMode === 'custom') {
-      setCreateMode(isAdmin && watchlistExpansion ? 'rating-ou' : 'sports');
-    } else if (isAdmin && !watchlistExpansion && createMode === 'rating-ou') {
-      setCreateMode(premiumEnabled ? 'sports' : 'custom');
+      setCreateMode(premiumEnabled ? 'sports' : isAdmin && watchlistExpansion ? 'rating-ou' : 'sports');
     }
   }, [isAdmin, canCreateCustom, watchlistExpansion, premiumEnabled, createMode]);
 
   useEffect(() => {
     // Reset per-guild caches & slip when switching servers
+    setCreateMode(resolveDefaultCreateMode());
     setSportsGamesBySport({});
     setLoadedSports({});
     setOffseasonNotes({});
@@ -949,17 +944,6 @@ export const BettingTab: React.FC<Props> = ({
               </h3>
             </div>
             <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs gap-0.5">
-              {isAdmin && watchlistExpansion && (
-                <button
-                  type="button"
-                  onClick={() => setCreateMode('rating-ou')}
-                  className={`justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
-                    createMode === 'rating-ou' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-                  }`}
-                >
-                  <Film className="w-3.5 h-3.5 shrink-0" /> Movie Rating O/U
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
@@ -972,6 +956,17 @@ export const BettingTab: React.FC<Props> = ({
               >
                 {!premiumEnabled ? <Lock className="w-3 h-3 shrink-0" /> : <Trophy className="w-3.5 h-3.5 shrink-0" />} Live Sports
               </button>
+              {isAdmin && watchlistExpansion && (
+                <button
+                  type="button"
+                  onClick={() => setCreateMode('rating-ou')}
+                  className={`justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
+                    createMode === 'rating-ou' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  }`}
+                >
+                  <Film className="w-3.5 h-3.5 shrink-0" /> Movie Rating O/U
+                </button>
+              )}
               {canCreateCustom && (
                 <button
                   type="button"
