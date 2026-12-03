@@ -172,14 +172,8 @@ export const BettingTab: React.FC<Props> = ({
   const [myBetsLoading, setMyBetsLoading] = useState(false);
   const [myBetsLoaded, setMyBetsLoaded] = useState(false);
 
-  // Create mode: Live Sports (when Premium/Trial active) -> Movie Rating O/U -> Custom Bet
-  const resolveDefaultCreateMode = (): CreateMode => {
-    if (premiumEnabled) return 'sports';
-    if (isAdmin && watchlistExpansion) return 'rating-ou';
-    if (canCreateCustom) return 'custom';
-    return 'sports';
-  };
-  const [createMode, setCreateMode] = useState<CreateMode>(resolveDefaultCreateMode);
+  // Create mode: always default to Live Sports (tab order: Live Sports -> Movie Rating O/U -> Custom Bet)
+  const [createMode, setCreateMode] = useState<CreateMode>('sports');
   const [selectedSport, setSelectedSport] = useState<SportKey>('nfl');
 
   // Rating O/U form
@@ -215,15 +209,15 @@ export const BettingTab: React.FC<Props> = ({
 
   useEffect(() => {
     if ((!isAdmin || !watchlistExpansion) && createMode === 'rating-ou') {
-      setCreateMode(premiumEnabled ? 'sports' : canCreateCustom ? 'custom' : 'sports');
+      setCreateMode('sports');
     } else if (!canCreateCustom && createMode === 'custom') {
-      setCreateMode(premiumEnabled ? 'sports' : isAdmin && watchlistExpansion ? 'rating-ou' : 'sports');
+      setCreateMode('sports');
     }
-  }, [isAdmin, canCreateCustom, watchlistExpansion, premiumEnabled, createMode]);
+  }, [isAdmin, canCreateCustom, watchlistExpansion, createMode]);
 
   useEffect(() => {
     // Reset per-guild caches & slip when switching servers
-    setCreateMode(resolveDefaultCreateMode());
+    setCreateMode('sports');
     setSportsGamesBySport({});
     setLoadedSports({});
     setOffseasonNotes({});
