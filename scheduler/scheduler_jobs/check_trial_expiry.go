@@ -66,7 +66,7 @@ func CheckExpiredTrials(s *discordgo.Session, db *gorm.DB) (err error) {
 				"Unlock year-round automated betting across **NFL, NBA, MLB, NHL, UFC, CFB & CBB** for the entire server for **$4.99/mo**:",
 			Color: 0xf59e0b,
 			Footer: &discordgo.MessageEmbedFooter{
-				Text: "100% imaginary points • Manage anytime in /config",
+				Text: "Server Points • Manage anytime in /config",
 			},
 		}
 

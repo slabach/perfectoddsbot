@@ -997,7 +997,7 @@ export const BettingTab: React.FC<Props> = ({
                     </div>
                     <p className="leading-relaxed">
                       Unlock live spreads &amp; moneylines, automatic start-time locking, automatic payouts, push refunds, and auto-bet team &amp; UFC Main Event subscriptions across{' '}
-                      <strong className="text-[var(--pf-text)]">NFL, NBA, MLB, NHL, UFC, CFB &amp; CBB</strong> — 100% imaginary points.
+                      <strong className="text-[var(--pf-text)]">NFL, NBA, MLB, NHL, UFC, CFB &amp; CBB</strong> using Server Points.
                     </p>
                   </div>
                 </div>

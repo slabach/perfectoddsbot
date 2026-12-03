@@ -193,7 +193,7 @@ func SendPremiumRequired(s *discordgo.Session, i *discordgo.InteractionCreate, d
 		Description: desc,
 		Color:       0xf59e0b,
 		Footer: &discordgo.MessageEmbedFooter{
-			Text: "100% imaginary points • Manage anytime in /config",
+			Text: "Server Points • Manage anytime in /config",
 		},
 	}
 

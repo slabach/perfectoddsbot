@@ -60,7 +60,7 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
   },
   {
     command: '/my-points',
-    description: 'Display your current imaginary-point balance.',
+    description: 'Display your current Server Points balance.',
     category: 'betting',
     ephemeral: true,
   },
@@ -224,7 +224,7 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
   },
   {
     command: '/set-points-per-message',
-    description: 'Set how many imaginary points members earn for each message they send.',
+    description: 'Set how many Server Points members earn for each message they send.',
     category: 'admin',
     adminOnly: true,
     ephemeral: true,
@@ -380,7 +380,7 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
               <div className="pf-micro text-primary-500 dark:text-primary-400">Bot Reference &amp; Guide</div>
               <h2 className="pf-display text-lg font-bold mt-0.5">PerfectOddsBot</h2>
               <p className="text-xs sm:text-sm text-[var(--pf-muted)] mt-1 leading-relaxed">
-                Imaginary-points betting, collectible card games, and Movie Club watchlists—tailored below to what&apos;s
+                Server Points betting, collectible card games, and Movie Club watchlists—tailored below to what&apos;s
                 active in <strong className="text-[var(--pf-text)] font-semibold">{guild.name}</strong>.
               </p>
             </div>
@@ -643,13 +643,13 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
       <div className="pf-card p-5 space-y-2.5">
         <div className="flex items-center gap-2">
           <Shield className="w-4 h-4 text-primary-500" />
-          <h3 className="pf-display text-sm font-bold">Imaginary Points &amp; Privacy</h3>
+          <h3 className="pf-display text-sm font-bold">Server Points &amp; Privacy</h3>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-[var(--pf-muted)] leading-relaxed">
           <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-1">
             <div className="font-semibold text-[var(--pf-text)]">Zero Real Money</div>
             <p>
-              Every bet, parlay, and card draw uses server-scoped imaginary points (like Twitch channel points) purely for
+              Every bet, parlay, and card draw uses Server Points (like Twitch Channel Points) purely for
               fun and leaderboard bragging rights.
             </p>
           </div>

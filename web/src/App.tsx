@@ -843,8 +843,8 @@ const ConsoleApp: React.FC = () => {
                   </h2>
                   <p className="text-xs sm:text-sm text-[var(--pf-muted)] leading-relaxed">
                     PerfectOddsBot is a modular Discord bot paired with this web console designed to drive server engagement. Start with
-                    Twitch-style imaginary-points, betting, and leaderboards, then toggle on the chaotic Collectible Card
-                    Game, automated College Football &amp; Basketball lines, or a full Movie Club with shared watchlists,
+                    Twitch-style Server Points, betting, and leaderboards, then toggle on the chaotic Collectible Card
+                    Game, automated pro &amp; college sports lines (NFL, NBA, MLB, NHL, UFC, CFB &amp; CBB), or a full Movie Club with shared watchlists,
                     trailers, voting polls, and wheel spins whenever your server wants them.
                   </p>
                 </div>
@@ -875,7 +875,7 @@ const ConsoleApp: React.FC = () => {
 
                 <div className="pt-4 border-t border-[var(--pf-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <p className="text-xs text-[var(--pf-muted)]">
-                    100% imaginary points &bull; Free to add &bull; Optional Discord App Store expansions
+                    Server Points &bull; Free to add &bull; Optional Discord App Store expansions
                   </p>
                   <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                     <a
