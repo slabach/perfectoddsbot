@@ -67,7 +67,7 @@ const LANDING_FEATURES = [
   {
     icon: Coins,
     title: 'Betting & Parlays',
-    description: 'Create custom server wagers, track CFB & CBB odds, and resolve payouts automatically.',
+    description: 'Create custom server wagers, track sports odds for all major leagues, and resolve payouts automatically.',
   },
   {
     icon: Film,
