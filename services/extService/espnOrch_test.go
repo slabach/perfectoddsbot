@@ -1,9 +1,11 @@
 package extService
 
 import (
+	"encoding/json"
 	"perfectOddsBot/models/external"
 	"perfectOddsBot/services/common"
 	"testing"
+	"time"
 )
 
 func TestESPNLinesFromScoreboardOdds(t *testing.T) {
@@ -63,4 +65,120 @@ func TestESPNLinesFromScoreboardOdds(t *testing.T) {
 			t.Errorf("expected open fallback spread odds 100/-120, got %.0f/%.0f", picked.HomeTeamOdds.SpreadOdds, picked.AwayTeamOdds.SpreadOdds)
 		}
 	})
+
+	t.Run("maps UFC athlete odds into moneyline fields", func(t *testing.T) {
+		var o external.ESPN_Odds
+		o.Provider.Name = "DraftKings"
+		o.HomeAthleteOdds.Favorite = true
+		o.HomeAthleteOdds.MoneyLine = -180
+		o.HomeAthleteOdds.Athlete.ID = "4001"
+		o.AwayAthleteOdds.Underdog = true
+		o.AwayAthleteOdds.MoneyLine = 150
+		o.AwayAthleteOdds.Athlete.ID = "4002"
+
+		lines := ESPNLinesFromScoreboardOdds([]external.ESPN_Odds{o})
+		picked, err := common.PickESPNLine(lines)
+		if err != nil {
+			t.Fatalf("PickESPNLine returned err: %v", err)
+		}
+		if picked.HomeTeamOdds.MoneyLine != -180 || picked.AwayTeamOdds.MoneyLine != 150 {
+			t.Errorf("expected -180/150 athlete moneylines, got %d/%d", picked.HomeTeamOdds.MoneyLine, picked.AwayTeamOdds.MoneyLine)
+		}
+		if picked.HomeTeamOdds.Team.Ref != "/athletes/4001" {
+			t.Errorf("expected athlete ref /athletes/4001, got %q", picked.HomeTeamOdds.Team.Ref)
+		}
+	})
+}
+
+func TestIsCFBInSeasonAndSportRegistry(t *testing.T) {
+	inSeason := []time.Month{time.August, time.September, time.October, time.November, time.December, time.January, time.February}
+	for _, m := range inSeason {
+		dt := time.Date(2026, m, 15, 12, 0, 0, 0, time.UTC)
+		if !IsCFBInSeason(dt) {
+			t.Errorf("expected %s to be CFB in-season", m)
+		}
+	}
+	offSeason := []time.Month{time.March, time.April, time.May, time.June, time.July}
+	for _, m := range offSeason {
+		dt := time.Date(2026, m, 15, 12, 0, 0, 0, time.UTC)
+		if IsCFBInSeason(dt) {
+			t.Errorf("expected %s to be CFB offseason (zero paid CFBD calls)", m)
+		}
+	}
+
+	for _, key := range []string{"nfl", "nba", "mlb", "nhl", "mma", "ufc", "cfb", "cbb"} {
+		cfg, ok := GetSportConfig(key)
+		if !ok {
+			t.Errorf("expected sport %q in registry", key)
+		}
+		if cfg.Provider == "espn" && cfg.ScoreboardURL("", false) == "" {
+			t.Errorf("expected non-empty scoreboard URL for %q", key)
+		}
+	}
+}
+
+func TestPickUFCMainEventComp(t *testing.T) {
+	// Scoreboard order: prelims first, main event last (no cardSegment/matchNumber).
+	ev := external.ESPN_Event{
+		ID:   "60001",
+		Name: "UFC 320",
+		Competitions: []external.ESPN_Comp{
+			{
+				ID:          "bout-prelim",
+				Competitors: []external.ESPN_Competitor{{ID: "1"}, {ID: "2"}},
+			},
+			{
+				ID:          "bout-main",
+				Competitors: []external.ESPN_Competitor{{ID: "3"}, {ID: "4"}},
+			},
+		},
+	}
+	main, ok := PickUFCMainEventComp(ev)
+	if !ok || main.ID != "bout-main" {
+		t.Fatalf("expected bout-main, got ok=%v id=%q", ok, main.ID)
+	}
+
+	// Core schema: CardSegment.Name == "main" and MatchNumber == 1 marks the main event.
+	evCore := external.ESPN_Event{
+		ID: "60002",
+		Competitions: []external.ESPN_Comp{
+			{
+				ID:          "bout-main-core",
+				MatchNumber: 1,
+				CardSegment: &struct {
+					ID          string `json:"id"`
+					Name        string `json:"name"`
+					Description string `json:"description"`
+				}{ID: "173", Name: "main", Description: "Main Card"},
+				Competitors: []external.ESPN_Competitor{{ID: "1"}, {ID: "2"}},
+			},
+			{
+				ID:          "bout-comain-core",
+				MatchNumber: 2,
+				CardSegment: &struct {
+					ID          string `json:"id"`
+					Name        string `json:"name"`
+					Description string `json:"description"`
+				}{ID: "173", Name: "main", Description: "Main Card"},
+				Competitors: []external.ESPN_Competitor{{ID: "3"}, {ID: "4"}},
+			},
+		},
+	}
+	mainCore, ok := PickUFCMainEventComp(evCore)
+	if !ok || mainCore.ID != "bout-main-core" {
+		t.Fatalf("expected bout-main-core, got ok=%v id=%q", ok, mainCore.ID)
+	}
+}
+
+func TestESPNScoreboardCalendarObjectUnmarshal(t *testing.T) {
+	// NFL and UFC scoreboards return leagues[].calendar as an array of objects,
+	// whereas NBA/CBB return strings. Both must unmarshal cleanly.
+	raw := `{"leagues":[{"id":"28","name":"NFL","calendar":[{"label":"Week 13","value":"13"}]}],"events":[]}`
+	var sb external.ESPN_Scoreboard
+	if err := json.Unmarshal([]byte(raw), &sb); err != nil {
+		t.Fatalf("expected object calendar to unmarshal cleanly, got: %v", err)
+	}
+	if len(sb.Leagues) != 1 || len(sb.Leagues[0].Calendar) != 1 {
+		t.Fatalf("expected 1 league with 1 calendar entry, got %+v", sb.Leagues)
+	}
 }

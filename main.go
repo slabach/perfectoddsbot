@@ -113,7 +113,7 @@ func runApp() {
 	}
 
 	err = db.AutoMigrate(
-		&models.Migration{}, &models.Guild{}, &models.User{},
+		&models.Migration{}, &models.Guild{}, &models.GuildSportSubscription{}, &models.User{},
 		&models.CardRarity{}, &models.Card{}, &models.CardOption{},
 		&models.Bet{}, &models.BetEntry{}, &models.BetMessage{}, &models.BetIntegrityAlert{},
 		&models.Parlay{}, &models.ParlayEntry{}, &models.UserInventory{},
@@ -150,6 +150,21 @@ func runApp() {
 		log.Fatalf("Error running user inventory card code backfill: %v", err)
 	}
 
+	err = services.RunBetSportBackfill(db)
+	if err != nil {
+		log.Fatalf("Error running bet sport backfill: %v", err)
+	}
+
+	err = services.RunSportSubscriptionsBackfill(db)
+	if err != nil {
+		log.Fatalf("Error running sport subscriptions backfill: %v", err)
+	}
+
+	err = services.RunManualPremiumOverrideBackfill(db)
+	if err != nil {
+		log.Fatalf("Error running manual premium override backfill: %v", err)
+	}
+
 	token := os.Getenv("DISCORD_BOT_TOKEN")
 	if token == "" {
 		log.Fatalf("DISCORD_BOT_TOKEN not set in environment variables")
@@ -163,11 +178,25 @@ func runApp() {
 	dg.AddHandler(interactionCreate)
 	dg.AddHandler(messageCreate)
 	dg.AddHandler(messageReactionAdd)
+	dg.AddHandler(func(s *discordgo.Session, e *discordgo.EntitlementCreate) {
+		guildService.HandleEntitlementCreate(s, db, e)
+	})
+	dg.AddHandler(func(s *discordgo.Session, e *discordgo.EntitlementUpdate) {
+		guildService.HandleEntitlementUpdate(s, db, e)
+	})
+	dg.AddHandler(func(s *discordgo.Session, e *discordgo.EntitlementDelete) {
+		guildService.HandleEntitlementDelete(s, db, e)
+	})
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.Ready) {
 		err := s.UpdateGameStatus(0, "bot.perfectfall.com")
 		if err != nil {
 			return
 		}
+		go func() {
+			if syncErr := guildService.SyncDiscordEntitlements(s, db); syncErr != nil {
+				log.Printf("Startup entitlement sync error: %v", syncErr)
+			}
+		}()
 	})
 
 	dg.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsGuildMessageReactions

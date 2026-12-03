@@ -14,10 +14,81 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
+
+func isESPNPostponedOrCancelled(statusName string) bool {
+	u := strings.ToUpper(strings.TrimSpace(statusName))
+	return u == "STATUS_POSTPONED" || u == "STATUS_CANCELED" || u == "STATUS_CANCELLED" || u == "STATUS_FORFEIT"
+}
+
+func isESPNCompleted(statusName string, completed bool) bool {
+	if completed {
+		return true
+	}
+	u := strings.ToUpper(strings.TrimSpace(statusName))
+	return u == "STATUS_FINAL" || u == "STATUS_FINAL_OT" || u == "STATUS_FINAL_SO" || u == "STATUS_FULL_TIME"
+}
+
+// PushAndRefundSportsBet refunds all straight wagers, voids/recalculates parlay legs,
+// and posts a clean push/refund embed when a game is postponed, cancelled, tied on ML, or a UFC Draw/NC.
+func PushAndRefundSportsBet(s *discordgo.Session, db *gorm.DB, bet models.Bet, reason string) error {
+	var refundedEntries []models.BetEntry
+	err := db.Transaction(func(tx *gorm.DB) error {
+		claim := tx.Model(&models.Bet{}).
+			Where("id = ? AND paid = ?", bet.ID, false).
+			Updates(map[string]interface{}{
+				"paid":   true,
+				"active": false,
+			})
+		if claim.Error != nil {
+			return claim.Error
+		}
+		if claim.RowsAffected == 0 {
+			return nil
+		}
+
+		if err := tx.Where("bet_id = ?", bet.ID).Find(&refundedEntries).Error; err != nil {
+			return err
+		}
+		for _, entry := range refundedEntries {
+			if err := tx.Model(&models.User{}).
+				Where("id = ?", entry.UserID).
+				UpdateColumn("points", gorm.Expr("points + ?", float64(entry.Amount))).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	_ = cardService.ClearBetAttachments(db, bet.ID)
+	if parlayErr := betService.VoidParlayLegsOnBetPush(s, db, bet.ID, reason); parlayErr != nil {
+		log.Printf("Error voiding parlay legs for pushed bet %d: %v", bet.ID, parlayErr)
+	}
+
+	if s != nil {
+		messageService.CloseBetMessages(s, db, bet, fmt.Sprintf("🤝 Bet Pushed / Voided (%s) — Wagers Refunded", reason))
+		guild, gErr := guildService.GetGuildInfo(s, db, bet.GuildID, bet.ChannelID)
+		if gErr == nil && strings.TrimSpace(guild.BetChannelID) != "" && len(refundedEntries) > 0 {
+			embed := &discordgo.MessageEmbed{
+				Title:       "🤝 Bet Pushed / Refunded",
+				Description: fmt.Sprintf("**%s**\n\n**Reason:** %s\nAll %d straight wager(s) have been refunded in full, and affected parlay legs were voided.", bet.Description, reason, len(refundedEntries)),
+				Color:       0x95a5a6,
+			}
+			_, _ = s.ChannelMessageSendComplex(guild.BetChannelID, &discordgo.MessageSend{
+				Embeds: []*discordgo.MessageEmbed{embed},
+			})
+		}
+	}
+	return nil
+}
 
 func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 	defer func() {
@@ -30,19 +101,37 @@ func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 
 	var dbBetList []models.Bet
 
-	result := db.Where("paid = 0 AND active = 0 AND (cfbd_id IS NOT NULL OR espn_id IS NOT NULL) AND deleted_at IS NULL").Find(&dbBetList)
+	result := db.Where("paid = 0 AND active = 0 AND (sport <> '' OR cfbd_id IS NOT NULL OR espn_id IS NOT NULL) AND deleted_at IS NULL").Find(&dbBetList)
 	if result.Error != nil {
 		return result.Error
 	}
+	if len(dbBetList) == 0 {
+		return nil
+	}
 
-	cbbCount := 0
 	cfbCount := 0
+	type espnFetchKey struct {
+		sport string
+		date  string // "" for current scoreboard, or "YYYYMMDD"
+	}
+	espnNeeded := make(map[espnFetchKey]bool)
+	est, _ := time.LoadLocation("America/New_York")
+
 	for _, cBet := range dbBetList {
-		if cBet.CfbdID != nil {
+		effSport := cBet.EffectiveSport()
+		if effSport == "cfb" || cBet.CfbdID != nil {
 			cfbCount++
+			continue
 		}
-		if cBet.EspnID != nil {
-			cbbCount++
+		if cBet.EspnID != nil && effSport != "" {
+			espnNeeded[espnFetchKey{sport: effSport, date: ""}] = true
+			if cBet.GameStartDate != nil {
+				t := *cBet.GameStartDate
+				if est != nil {
+					t = t.In(est)
+				}
+				espnNeeded[espnFetchKey{sport: effSport, date: t.Format("20060102")}] = true
+			}
 		}
 	}
 
@@ -55,18 +144,26 @@ func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 		cfbdList = cfbGameList
 	}
 
-	var espnList []external.ESPN_Event
-	if cbbCount > 0 {
-		cbbGameList, err := extService.GetCbbGames()
-		if err != nil {
-			return err
+	// Build per-sport event map from current + date-specific ESPN scoreboards.
+	espnEventsBySport := make(map[string]map[string]external.ESPN_Event)
+	for key := range espnNeeded {
+		var evs []external.ESPN_Event
+		var fetchErr error
+		if key.date == "" {
+			evs, fetchErr = extService.GetESPNGames(key.sport)
+		} else {
+			evs, fetchErr = extService.GetESPNGamesByDate(key.sport, key.date)
 		}
-		espnList = cbbGameList
-	}
-
-	cbbBetMap := make(map[string]external.ESPN_Event)
-	for _, obj := range espnList {
-		cbbBetMap[obj.ID] = obj
+		if fetchErr != nil {
+			log.Printf("CheckGameEnd ESPN fetch sport=%s date=%q error: %v", key.sport, key.date, fetchErr)
+			continue
+		}
+		if espnEventsBySport[key.sport] == nil {
+			espnEventsBySport[key.sport] = make(map[string]external.ESPN_Event, len(evs))
+		}
+		for _, ev := range evs {
+			espnEventsBySport[key.sport][ev.ID] = ev
+		}
 	}
 
 	cfbBetMap := make(map[int]external.CFBD_BettingLines)
@@ -75,25 +172,31 @@ func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 	}
 
 	for _, bet := range dbBetList {
+		effSport := bet.EffectiveSport()
 		if bet.CfbdID != nil {
 			betCfbdId, _ := strconv.Atoi(*bet.CfbdID)
 			if obj, found := cfbBetMap[betCfbdId]; found {
 				if obj.HomeScore != nil && obj.AwayScore != nil {
 					scoreDiff := *obj.HomeScore - *obj.AwayScore
 
+					if bet.Spread == nil && scoreDiff == 0 {
+						if pushErr := PushAndRefundSportsBet(s, db, bet, "Game ended in a tie"); pushErr != nil {
+							log.Printf("Error pushing tied CFB bet %d: %v", bet.ID, pushErr)
+						}
+						continue
+					}
+
 					var betEntries []models.BetEntry
 					entriesResult := db.Where("bet_id = ?", bet.ID).Find(&betEntries)
 
 					winningOption := 0
 					if bet.Spread == nil {
-						// Option 1 is home team, Option 2 is away team
 						if scoreDiff > 0 {
 							winningOption = 1
 						} else if scoreDiff < 0 {
 							winningOption = 2
 						}
 					} else {
-						// Option 1 is home team + spread, Option 2 is away team - spread
 						if common.CalculateBetEntryWin(1, scoreDiff, *bet.Spread) {
 							winningOption = 1
 						} else {
@@ -145,103 +248,218 @@ func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 					}
 				}
 			}
+			continue
 		}
-		if bet.EspnID != nil {
+
+		if bet.EspnID != nil && effSport != "" {
 			betEspnId := *bet.EspnID
-			if obj, found := cbbBetMap[betEspnId]; found {
-				if obj.Status.Type.Name == "STATUS_FINAL" {
-					var betEntries []models.BetEntry
-					entriesResult := db.Where("bet_id = ?", bet.ID).Find(&betEntries)
-
-					op1Name := common.GetSchoolName(bet.Option1)
-					var score1, score2 int
-					var matched bool
-
-					for _, comp := range obj.Competitions[0].Competitors {
-						if comp.Team.ShortDisplayName == op1Name {
-							score1, _ = strconv.Atoi(comp.Score)
-							matched = true
-						} else {
-							score2, _ = strconv.Atoi(comp.Score)
-						}
+			obj, found := espnEventsBySport[effSport][betEspnId]
+			if !found {
+				// Fallback to single-event summary endpoint when a game has rolled off the scoreboard.
+				if summaryEv, sErr := extService.GetESPNEventSummary(effSport, betEspnId); sErr == nil {
+					obj = summaryEv
+					found = true
+					if espnEventsBySport[effSport] == nil {
+						espnEventsBySport[effSport] = make(map[string]external.ESPN_Event)
 					}
+					espnEventsBySport[effSport][betEspnId] = obj
+				}
+			}
+			if !found || len(obj.Competitions) == 0 {
+				continue
+			}
 
-					if !matched {
-						homeTeam := external.ESPN_Competitor{}
-						awayTeam := external.ESPN_Competitor{}
-
-						for _, comp := range obj.Competitions[0].Competitors {
-							if comp.HomeAway == "home" {
-								homeTeam = comp
-							}
-							if comp.HomeAway == "away" {
-								awayTeam = comp
-							}
-						}
-						score1, _ = strconv.Atoi(homeTeam.Score)
-						score2, _ = strconv.Atoi(awayTeam.Score)
-					}
-
-					scoreDiff := score1 - score2
-
-					winningOption := 0
-					if bet.Spread == nil {
-						if scoreDiff > 0 {
-							winningOption = 1
-						} else if scoreDiff < 0 {
-							winningOption = 2
-						}
-					} else {
-						if common.CalculateBetEntryWin(1, scoreDiff, *bet.Spread) {
-							winningOption = 1
-						} else {
-							winningOption = 2
-						}
-					}
-
-					if entriesResult.RowsAffected == 0 {
-						if winningOption > 0 {
-							updateErr := betService.UpdateParlaysOnBetResolution(s, db, bet.ID, winningOption, scoreDiff)
-							if updateErr != nil {
-								log.Printf("Error updating parlays for bet %d: %v\n", bet.ID, updateErr)
-							}
-						}
-						bet.Paid = true
-						bet.Active = false
-						db.Save(&bet)
+			// UFC / MMA bout resolution (uses ExternalSubID + competitor.Winner).
+			if effSport == "mma" {
+				var comp *external.ESPN_Comp
+				for idx := range obj.Competitions {
+					if bet.ExternalSubID != nil && *bet.ExternalSubID != "" && obj.Competitions[idx].ID != *bet.ExternalSubID {
 						continue
 					}
+					comp = &obj.Competitions[idx]
+					break
+				}
+				if comp == nil {
+					continue
+				}
+				if isESPNPostponedOrCancelled(comp.Status.Type.Name) {
+					if pushErr := PushAndRefundSportsBet(s, db, bet, "Fight cancelled or postponed"); pushErr != nil {
+						log.Printf("Error pushing cancelled UFC bet %d: %v", bet.ID, pushErr)
+					}
+					continue
+				}
+				if !isESPNCompleted(comp.Status.Type.Name, comp.Status.Type.Completed) {
+					continue
+				}
 
-					for _, entry := range betEntries {
-						var won bool
-						if bet.Spread == nil {
-							if entry.Option == 1 {
-								won = scoreDiff > 0
-							} else {
-								won = scoreDiff < 0
-							}
+				winningOption := 0
+				for _, competitor := range comp.Competitors {
+					if !competitor.Winner {
+						continue
+					}
+					wName := extService.CompetitorDisplayName(competitor)
+					if strings.EqualFold(strings.TrimSpace(wName), strings.TrimSpace(bet.Option1)) {
+						winningOption = 1
+						break
+					}
+					if strings.EqualFold(strings.TrimSpace(wName), strings.TrimSpace(bet.Option2)) {
+						winningOption = 2
+						break
+					}
+				}
+
+				if winningOption == 0 {
+					// Draw or No Contest -> Push & refund!
+					if pushErr := PushAndRefundSportsBet(s, db, bet, "Fight ended in a Draw / No Contest"); pushErr != nil {
+						log.Printf("Error pushing drawn UFC bet %d: %v", bet.ID, pushErr)
+					}
+					continue
+				}
+
+				scoreDiff := 1
+				if winningOption == 2 {
+					scoreDiff = -1
+				}
+
+				var betEntries []models.BetEntry
+				entriesResult := db.Where("bet_id = ?", bet.ID).Find(&betEntries)
+				if entriesResult.RowsAffected == 0 {
+					if updateErr := betService.UpdateParlaysOnBetResolution(s, db, bet.ID, winningOption, scoreDiff); updateErr != nil {
+						log.Printf("Error updating parlays for UFC bet %d: %v", bet.ID, updateErr)
+					}
+					bet.Paid = true
+					bet.Active = false
+					db.Save(&bet)
+					continue
+				}
+
+				for _, entry := range betEntries {
+					if entry.Option == winningOption {
+						entry.AutoCloseWin = true
+						db.Save(&entry)
+					}
+				}
+				if resolveErr := ResolveCFBBBet(s, bet, db, winningOption, scoreDiff); resolveErr != nil {
+					return resolveErr
+				}
+				continue
+			}
+
+			// ESPN Team Sport resolution (CBB, NFL, NBA, MLB, NHL).
+			comp := obj.Competitions[0]
+			statusName := comp.Status.Type.Name
+			if statusName == "" {
+				statusName = obj.Status.Type.Name
+			}
+			completed := comp.Status.Type.Completed || obj.Status.Type.Completed
+
+			if isESPNPostponedOrCancelled(statusName) {
+				if pushErr := PushAndRefundSportsBet(s, db, bet, "Game postponed or cancelled"); pushErr != nil {
+					log.Printf("Error pushing postponed bet %d: %v", bet.ID, pushErr)
+				}
+				continue
+			}
+
+			if isESPNCompleted(statusName, completed) {
+				var betEntries []models.BetEntry
+				entriesResult := db.Where("bet_id = ?", bet.ID).Find(&betEntries)
+
+				op1Name := common.GetSchoolName(bet.Option1)
+				var score1, score2 int
+				var matched bool
+
+				for _, competitor := range comp.Competitors {
+					if strings.EqualFold(strings.TrimSpace(extService.CompetitorDisplayName(competitor)), strings.TrimSpace(op1Name)) {
+						score1, _ = strconv.Atoi(competitor.Score)
+						matched = true
+					} else {
+						score2, _ = strconv.Atoi(competitor.Score)
+					}
+				}
+
+				if !matched {
+					homeTeam := external.ESPN_Competitor{}
+					awayTeam := external.ESPN_Competitor{}
+
+					for _, competitor := range comp.Competitors {
+						if competitor.HomeAway == "home" {
+							homeTeam = competitor
+						}
+						if competitor.HomeAway == "away" {
+							awayTeam = competitor
+						}
+					}
+					score1, _ = strconv.Atoi(homeTeam.Score)
+					score2, _ = strconv.Atoi(awayTeam.Score)
+				}
+
+				scoreDiff := score1 - score2
+
+				// Moneyline tie (e.g., NFL tie) -> Push & refund!
+				if bet.Spread == nil && scoreDiff == 0 {
+					if pushErr := PushAndRefundSportsBet(s, db, bet, "Game ended in a tie"); pushErr != nil {
+						log.Printf("Error pushing tied bet %d: %v", bet.ID, pushErr)
+					}
+					continue
+				}
+
+				winningOption := 0
+				if bet.Spread == nil {
+					if scoreDiff > 0 {
+						winningOption = 1
+					} else if scoreDiff < 0 {
+						winningOption = 2
+					}
+				} else {
+					if common.CalculateBetEntryWin(1, scoreDiff, *bet.Spread) {
+						winningOption = 1
+					} else {
+						winningOption = 2
+					}
+				}
+
+				if entriesResult.RowsAffected == 0 {
+					if winningOption > 0 {
+						updateErr := betService.UpdateParlaysOnBetResolution(s, db, bet.ID, winningOption, scoreDiff)
+						if updateErr != nil {
+							log.Printf("Error updating parlays for bet %d: %v\n", bet.ID, updateErr)
+						}
+					}
+					bet.Paid = true
+					bet.Active = false
+					db.Save(&bet)
+					continue
+				}
+
+				for _, entry := range betEntries {
+					var won bool
+					if bet.Spread == nil {
+						if entry.Option == 1 {
+							won = scoreDiff > 0
 						} else {
-							var spread float64
-							if entry.Spread != nil {
-								spread = *entry.Spread
-							} else if bet.Spread != nil {
-								spread = *bet.Spread
-							} else {
-								spread = 0.0
-							}
-							won = common.CalculateBetEntryWin(entry.Option, scoreDiff, spread)
+							won = scoreDiff < 0
 						}
-
-						if won {
-							entry.AutoCloseWin = true
-							db.Save(&entry)
+					} else {
+						var spread float64
+						if entry.Spread != nil {
+							spread = *entry.Spread
+						} else if bet.Spread != nil {
+							spread = *bet.Spread
+						} else {
+							spread = 0.0
 						}
+						won = common.CalculateBetEntryWin(entry.Option, scoreDiff, spread)
 					}
 
-					resolveErr := ResolveCFBBBet(s, bet, db, winningOption, scoreDiff)
-					if resolveErr != nil {
-						return resolveErr
+					if won {
+						entry.AutoCloseWin = true
+						db.Save(&entry)
 					}
+				}
+
+				resolveErr := ResolveCFBBBet(s, bet, db, winningOption, scoreDiff)
+				if resolveErr != nil {
+					return resolveErr
 				}
 			}
 		}
@@ -294,7 +512,7 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 		}
 
 		if entry.AutoCloseWin {
-			payout := common.CalculatePayout(entry.Amount, entry.Option, bet)
+			payout := common.CalculateEntryPayout(entry, bet)
 			if diced, diceOn, diceErr := cardService.ApplyLoadedDice(db, user, entry.ID, payout); diceErr == nil && diceOn {
 				payout = diced
 			}
@@ -453,7 +671,7 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			}
 
 			if unoApplied && isWinAfterUno {
-				payout := common.CalculatePayout(entry.Amount, entry.Option, bet)
+				payout := common.CalculateEntryPayout(entry, bet)
 				if diced, diceOn, diceErr := cardService.ApplyLoadedDice(db, user, entry.ID, payout); diceErr == nil && diceOn {
 					payout = diced
 				}

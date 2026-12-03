@@ -2,12 +2,15 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
 	"perfectOddsBot/models/external"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/extService"
+	"perfectOddsBot/services/guildService"
 	"perfectOddsBot/services/watchlistService"
 	"sort"
 	"strconv"
@@ -20,11 +23,14 @@ import (
 )
 
 type teamOptionDTO struct {
+	ID           string `json:"id"`
 	Name         string `json:"name"`
+	ShortName    string `json:"shortName,omitempty"`
 	Mascot       string `json:"mascot"`
 	Conference   string `json:"conference"`
 	Abbreviation string `json:"abbreviation"`
 	LogoURL      string `json:"logoUrl"`
+	Sport        string `json:"sport"`
 }
 
 var (
@@ -34,6 +40,34 @@ var (
 )
 
 func (h *Handler) HandleListTeams(w http.ResponseWriter, r *http.Request) {
+	sport := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sport")))
+	if sport == "" || sport == "cfb" || sport == "cbb" {
+		sport = "college"
+	}
+
+	if sport != "college" {
+		espnTeams, err := extService.GetESPNTeams(sport)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load %s team list: %v", strings.ToUpper(sport), err))
+			return
+		}
+		out := make([]teamOptionDTO, 0, len(espnTeams))
+		for _, t := range espnTeams {
+			out = append(out, teamOptionDTO{
+				ID:           t.ID,
+				Name:         t.Name,
+				ShortName:    t.ShortName,
+				Mascot:       t.Mascot,
+				Conference:   t.Conference,
+				Abbreviation: t.Abbreviation,
+				LogoURL:      t.LogoURL,
+				Sport:        t.Sport,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"teams": out})
+		return
+	}
+
 	teamCacheMu.RLock()
 	if len(teamCacheItems) > 0 && time.Now().Before(teamCacheExpiresAt) {
 		cached := make([]teamOptionDTO, len(teamCacheItems))
@@ -64,11 +98,14 @@ func (h *Handler) HandleListTeams(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		teams = append(teams, teamOptionDTO{
+			ID:           name,
 			Name:         name,
+			ShortName:    name,
 			Mascot:       strings.TrimSpace(t.Mascot),
 			Conference:   strings.TrimSpace(t.Conference),
 			Abbreviation: strings.TrimSpace(t.Abbreviation),
 			LogoURL:      strings.TrimSpace(t.LogoURL),
+			Sport:        "college",
 		})
 	}
 	sort.Slice(teams, func(i, j int) bool {
@@ -253,6 +290,33 @@ func (h *Handler) loadBetIntegrityAlerts(guildID string) []betIntegrityAlertDTO 
 	return out
 }
 
+type sportSubscriptionDTO struct {
+	ID       uint   `json:"id"`
+	Sport    string `json:"sport"`
+	TeamID   string `json:"teamId"`
+	TeamName string `json:"teamName"`
+	LogoURL  string `json:"logoUrl"`
+}
+
+func (h *Handler) loadGuildSportSubscriptions(guildID string) []sportSubscriptionDTO {
+	if h.DB == nil {
+		return []sportSubscriptionDTO{}
+	}
+	var subs []models.GuildSportSubscription
+	h.DB.Where("guild_id = ?", guildID).Order("sport ASC, id ASC").Find(&subs)
+	out := make([]sportSubscriptionDTO, 0, len(subs))
+	for _, s := range subs {
+		out = append(out, sportSubscriptionDTO{
+			ID:       s.ID,
+			Sport:    s.Sport,
+			TeamID:   s.TeamID,
+			TeamName: s.TeamName,
+			LogoURL:  s.LogoURL,
+		})
+	}
+	return out
+}
+
 func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
 	g := gCtx.Guild
@@ -280,7 +344,10 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"pointsPerMessage":              g.PointsPerMessage,
 			"startingPoints":                g.StartingPoints,
 			"cardDrawingEnabled":            g.CardDrawingEnabled,
-			"premiumEnabled":                g.PremiumEnabled,
+			"premiumEnabled":                g.HasPremiumAccess(),
+			"premiumStatus":                 g.PremiumStatus(),
+			"premiumTrialEndsAt":            g.PremiumTrialEndsAt,
+			"premiumTrialAvailable":         g.CanStartPremiumTrial(),
 			"subscribedTeam":                subscribedTeam,
 			"tarotExpansion":                g.TarotExpansion,
 			"collegiateExpansion":           g.CollegiateExpansion,
@@ -289,6 +356,7 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"customBetsMode":                g.NormalizedCustomBetsMode(),
 			"customBetRoleIds":              g.CustomBetRoleIDsSlice(),
 		},
+		"sportSubscriptions": h.loadGuildSportSubscriptions(g.GuildID),
 		"channels":           h.fetchGuildTextChannels(g.GuildID),
 		"roles":              h.fetchGuildRoles(g.GuildID),
 		"betIntegrityAlerts": h.loadBetIntegrityAlerts(g.GuildID),
@@ -399,7 +467,7 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if trimmed == "" {
 			g.SubscribedTeam = nil
 		} else {
-			if !g.PremiumEnabled {
+			if !g.HasPremiumAccess() {
 				writeError(w, http.StatusForbidden, "Premium subscription is required to set a subscribed team")
 				return
 			}
@@ -416,6 +484,98 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		models.ActivityCategoryConsole, "update_settings", g.GuildName, "Updated server settings from web console")
 
 	h.HandleGetSettings(w, r)
+}
+
+func (h *Handler) HandleAddSportSubscription(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	if !gCtx.Guild.HasPremiumAccess() {
+		writeError(w, http.StatusForbidden, "Premium subscription (or active 14-day trial) is required to manage sports subscriptions")
+		return
+	}
+
+	var body struct {
+		Sport    string `json:"sport"`
+		TeamID   string `json:"teamId"`
+		TeamName string `json:"teamName"`
+		LogoURL  string `json:"logoUrl"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+
+	sub, err := guildService.AddGuildSportSubscription(h.DB, gCtx.Guild.GuildID, body.Sport, body.TeamID, body.TeamName, body.LogoURL)
+	if err != nil {
+		if errors.Is(err, guildService.ErrSubAlreadyExists) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	watchlistService.LogActivity(h.DB, gCtx.Guild.GuildID, nil, gCtx.Session.UserID, gCtx.Session.DisplayName,
+		models.ActivityCategoryConsole, "add_sport_subscription", sub.TeamName,
+		fmt.Sprintf("Subscribed to %s (%s) auto-bets", sub.TeamName, extService.SubscriptionSportLabel(sub.Sport)))
+
+	writeJSON(w, http.StatusCreated, map[string]interface{}{
+		"subscription": sportSubscriptionDTO{
+			ID:       sub.ID,
+			Sport:    sub.Sport,
+			TeamID:   sub.TeamID,
+			TeamName: sub.TeamName,
+			LogoURL:  sub.LogoURL,
+		},
+		"sportSubscriptions": h.loadGuildSportSubscriptions(gCtx.Guild.GuildID),
+	})
+}
+
+func (h *Handler) HandleRemoveSportSubscription(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	subID, err := strconv.ParseUint(r.PathValue("subId"), 10, 64)
+	if err != nil || subID == 0 {
+		writeError(w, http.StatusBadRequest, "Invalid subscription ID")
+		return
+	}
+
+	if err := guildService.RemoveGuildSportSubscription(h.DB, gCtx.Guild.GuildID, uint(subID)); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotFound, "Subscription not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":                 true,
+		"sportSubscriptions": h.loadGuildSportSubscriptions(gCtx.Guild.GuildID),
+	})
+}
+
+func (h *Handler) HandleStartPremiumTrial(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	endsAt, err := guildService.StartPremiumTrial(h.DB, gCtx.Guild)
+	if err != nil {
+		if errors.Is(err, guildService.ErrTrialNotEligible) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	watchlistService.LogActivity(h.DB, gCtx.Guild.GuildID, nil, gCtx.Session.UserID, gCtx.Session.DisplayName,
+		models.ActivityCategoryConsole, "start_premium_trial", gCtx.Guild.GuildName,
+		fmt.Sprintf("Activated 14-day All-Sports Premium trial (ends %s)", endsAt.Format("Jan 2, 2006")))
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":                    true,
+		"premiumEnabled":        true,
+		"premiumStatus":         models.PremiumStatusTrial,
+		"premiumTrialEndsAt":    endsAt,
+		"premiumTrialAvailable": false,
+	})
 }
 
 func (h *Handler) HandleDismissIntegrityAlert(w http.ResponseWriter, r *http.Request) {
@@ -705,6 +865,9 @@ func (h *Handler) HandleDangerWipeServer(w http.ResponseWriter, r *http.Request)
 			return err
 		}
 		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.ErrorLog{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.GuildSportSubscription{}).Error; err != nil {
 			return err
 		}
 

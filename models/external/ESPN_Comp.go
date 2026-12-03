@@ -8,7 +8,14 @@ type ESPN_Comp struct {
 	Type       struct {
 		ID           string `json:"id"`
 		Abbreviation string `json:"abbreviation"`
+		Text         string `json:"text"`
 	} `json:"type"`
+	MatchNumber int `json:"matchNumber,omitempty"`
+	CardSegment *struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	} `json:"cardSegment,omitempty"`
 	TimeValid             bool              `json:"timeValid"`
 	NeutralSite           bool              `json:"neutralSite"`
 	ConferenceCompetition bool              `json:"conferenceCompetition"`
@@ -68,14 +75,26 @@ type ESPN_Comp struct {
 	Highlights []any       `json:"highlights"`
 }
 
+type ESPN_Athlete struct {
+	ID          string `json:"id"`
+	FullName    string `json:"fullName"`
+	DisplayName string `json:"displayName"`
+	ShortName   string `json:"shortName"`
+	Flag        struct {
+		Href string `json:"href"`
+	} `json:"flag"`
+}
+
 type ESPN_Competitor struct {
-	ID          string    `json:"id"`
-	UID         string    `json:"uid"`
-	Type        string    `json:"type"`
-	Order       int       `json:"order"`
-	HomeAway    string    `json:"homeAway"`
-	Team        ESPN_Team `json:"team"`
-	Score       string    `json:"score"`
+	ID          string        `json:"id"`
+	UID         string        `json:"uid"`
+	Type        string        `json:"type"`
+	Order       int           `json:"order"`
+	HomeAway    string        `json:"homeAway"`
+	Winner      bool          `json:"winner"`
+	Team        ESPN_Team     `json:"team"`
+	Athlete     *ESPN_Athlete `json:"athlete,omitempty"`
+	Score       string        `json:"score"`
 	CuratedRank struct {
 		Current int `json:"current"`
 	} `json:"curatedRank"`

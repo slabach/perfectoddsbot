@@ -21,8 +21,10 @@ type ESPN_Line struct {
 	Spread       float64  `json:"spread"`
 	OverOdds     float64  `json:"overOdds"`
 	UnderOdds    float64  `json:"underOdds"`
-	AwayTeamOdds TeamOdds `json:"awayTeamOdds,omitempty"`
-	HomeTeamOdds TeamOdds `json:"homeTeamOdds,omitempty"`
+	AwayTeamOdds    TeamOdds `json:"awayTeamOdds,omitempty"`
+	HomeTeamOdds    TeamOdds `json:"homeTeamOdds,omitempty"`
+	AwayAthleteOdds TeamOdds `json:"awayAthleteOdds,omitempty"`
+	HomeAthleteOdds TeamOdds `json:"homeAthleteOdds,omitempty"`
 	Links        []struct {
 		Language   string   `json:"language"`
 		Rel        []string `json:"rel"`
@@ -75,6 +77,9 @@ type TeamOdds struct {
 	Team struct {
 		Ref string `json:"$ref"`
 	} `json:"team"`
+	Athlete struct {
+		Ref string `json:"$ref"`
+	} `json:"athlete"`
 }
 
 type PointsSpread struct {

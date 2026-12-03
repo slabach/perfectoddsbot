@@ -28,11 +28,11 @@ type ESPN_Scoreboard struct {
 			Rel         []string `json:"rel"`
 			LastUpdated string   `json:"lastUpdated"`
 		} `json:"logos"`
-		CalendarType        string   `json:"calendarType"`
-		CalendarIsWhitelist bool     `json:"calendarIsWhitelist"`
-		CalendarStartDate   string   `json:"calendarStartDate"`
-		CalendarEndDate     string   `json:"calendarEndDate"`
-		Calendar            []string `json:"calendar"`
+		CalendarType        string `json:"calendarType"`
+		CalendarIsWhitelist bool   `json:"calendarIsWhitelist"`
+		CalendarStartDate   string `json:"calendarStartDate"`
+		CalendarEndDate     string `json:"calendarEndDate"`
+		Calendar            []any  `json:"calendar"`
 	} `json:"leagues"`
 	Day struct {
 		Date string `json:"date"`

@@ -437,14 +437,7 @@ func (h *Handler) loadRecentAdminFeeds(liveMap map[string]botLiveGuild) ([]botAd
 		}
 	}
 	for _, b := range bets {
-		betType := "custom"
-		if b.CfbdID != nil && *b.CfbdID != "" {
-			betType = "cfb"
-		} else if b.EspnID != nil && *b.EspnID != "" {
-			betType = "cbb"
-		} else if b.WatchlistItemID != nil && b.RatingOverUnder != nil {
-			betType = "rating-ou"
-		}
+		betType := classifyBetType(b)
 		status := "open"
 		if b.Paid {
 			status = "resolved"
@@ -775,7 +768,7 @@ func (h *Handler) HandleBotAdminServers(w http.ResponseWriter, r *http.Request) 
 		}
 		if dbg != nil {
 			row.TotalCardDraws = dbg.TotalCardDraws
-			row.PremiumEnabled = dbg.PremiumEnabled
+			row.PremiumEnabled = dbg.HasPremiumAccess()
 			row.TarotExpansion = dbg.TarotExpansion
 			row.CollegiateExpansion = dbg.CollegiateExpansion
 			row.SyndicateExpansion = dbg.SyndicateExpansion
@@ -913,7 +906,9 @@ func (h *Handler) HandleBotAdminUpdateEntitlements(w http.ResponseWriter, r *htt
 	updates := make(map[string]interface{})
 	if body.PremiumEnabled != nil {
 		guild.PremiumEnabled = *body.PremiumEnabled
+		guild.ManualPremiumOverride = *body.PremiumEnabled
 		updates["premium_enabled"] = *body.PremiumEnabled
+		updates["manual_premium_override"] = *body.PremiumEnabled
 	}
 	if body.TarotExpansion != nil {
 		guild.TarotExpansion = *body.TarotExpansion

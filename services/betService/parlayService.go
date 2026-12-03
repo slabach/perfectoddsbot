@@ -1377,6 +1377,9 @@ func UpdateParlaysOnBetResolution(s *discordgo.Session, db *gorm.DB, betID uint,
 			if pe.ID == entry.ID {
 				continue
 			}
+			if pe.Pushed {
+				continue
+			}
 			if !pe.Resolved {
 				allResolved = false
 			}
@@ -1503,7 +1506,7 @@ func UpdateParlaysOnBetResolution(s *discordgo.Session, db *gorm.DB, betID uint,
 
 func speakeasyLegDecimal(parlay models.Parlay) float64 {
 	for _, leg := range parlay.ParlayEntries {
-		if leg.Won != nil && !*leg.Won {
+		if !leg.Pushed && leg.Won != nil && !*leg.Won {
 			odds := leg.AmericanOdds
 			if odds == 0 && leg.Bet.ID != 0 {
 				odds = common.GetOddsFromBet(leg.Bet, leg.SelectedOption)
@@ -1512,6 +1515,184 @@ func speakeasyLegDecimal(parlay models.Parlay) float64 {
 		}
 	}
 	return 0
+}
+
+// VoidParlayLegsOnBetPush handles a pushed/cancelled/postponed sports bet using standard sportsbook rules:
+// voids the pushed leg, recalculates parlay multiplier from the remaining non-pushed legs, settles the parlay
+// if all remaining legs have already resolved, or refunds the stake if every leg in the parlay was voided.
+func VoidParlayLegsOnBetPush(s *discordgo.Session, db *gorm.DB, betID uint, reason string) error {
+	var parlayEntries []models.ParlayEntry
+	if err := db.Where("bet_id = ? AND resolved = ?", betID, false).Find(&parlayEntries).Error; err != nil {
+		return err
+	}
+
+	for _, entry := range parlayEntries {
+		var parlay models.Parlay
+		if err := db.Preload("ParlayEntries").Preload("ParlayEntries.Bet").First(&parlay, entry.ParlayID).Error; err != nil {
+			continue
+		}
+		previousStatus := parlay.Status
+		if previousStatus == "won" || previousStatus == "lost" || previousStatus == "push" {
+			entry.Resolved = true
+			entry.Pushed = true
+			entry.Won = nil
+			db.Save(&entry)
+			continue
+		}
+
+		entry.Resolved = true
+		entry.Pushed = true
+		entry.Won = nil
+		db.Save(&entry)
+
+		remainingOdds := make([]int, 0, len(parlay.ParlayEntries))
+		activeLegs := 0
+		allResolved := true
+		hasLoss := false
+		lossCount := 0
+		for idx := range parlay.ParlayEntries {
+			pe := &parlay.ParlayEntries[idx]
+			if pe.ID == entry.ID {
+				pe.Resolved = true
+				pe.Pushed = true
+				pe.Won = nil
+			}
+			if pe.Pushed {
+				continue
+			}
+			activeLegs++
+			odds := pe.AmericanOdds
+			if odds == 0 && pe.Bet.ID != 0 {
+				odds = common.GetOddsFromBet(pe.Bet, pe.SelectedOption)
+			}
+			if odds != 0 {
+				remainingOdds = append(remainingOdds, odds)
+			}
+			if !pe.Resolved {
+				allResolved = false
+			}
+			if pe.Won != nil && !*pe.Won {
+				hasLoss = true
+				lossCount++
+			}
+		}
+
+		// Case 1: All legs in the parlay pushed/voided -> full stake refund.
+		if activeLegs == 0 {
+			parlay.TotalOdds = 1.0
+			parlay.Status = "push"
+			db.Save(&parlay)
+
+			var user models.User
+			if err := db.First(&user, parlay.UserID).Error; err == nil && user.ID != 0 {
+				user.Points += float64(parlay.Amount)
+				db.Save(&user)
+			}
+			sendParlayPushRefundNotification(s, db, parlay, reason)
+			continue
+		}
+
+		// Recalculate parlay multiplier from the remaining non-pushed legs.
+		parlay.TotalOdds = common.CalculateParlayOddsMultiplier(remainingOdds)
+
+		speakeasy, speakeasyErr := cardService.ParlayHasSpeakeasy(db, parlay.ID)
+		if speakeasyErr != nil {
+			speakeasy = false
+		}
+
+		if allResolved && (!hasLoss || (speakeasy && lossCount == 1)) {
+			parlay.Status = "won"
+			db.Save(&parlay)
+
+			var user models.User
+			db.First(&user, parlay.UserID)
+			payout := common.CalculateParlayPayout(parlay.Amount, parlay.TotalOdds)
+			if speakeasy && lossCount == 1 {
+				legDecimal := speakeasyLegDecimal(parlay)
+				if repriced, ok := cards.SpeakeasyPayout(parlay.Amount, parlay.TotalOdds, legDecimal); ok {
+					payout = repriced
+				} else {
+					parlay.Status = "lost"
+					db.Save(&parlay)
+					_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
+					user.TotalBetsLost++
+					user.TotalPointsLost += float64(parlay.Amount)
+					db.Save(&user)
+					_, _ = cardService.ApplyDonLossBill(db, user, float64(parlay.Amount))
+					if guild, guildErr := guildService.GetGuildInfo(s, db, parlay.GuildID, ""); guildErr == nil {
+						db.Model(&models.Guild{}).Where("id = ?", guild.ID).UpdateColumn("pool", gorm.Expr("pool + ?", float64(parlay.Amount)))
+					}
+					SendParlayResolutionNotification(s, db, parlay, false)
+					continue
+				}
+				_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
+			}
+			var err error
+			payout, _, err = cardService.ApplyHeismanCampaignIfApplicable(db, user, payout)
+			if err != nil {
+				log.Printf("Error applying Heisman Campaign card for pushed parlay %d: %v", parlay.ID, err)
+			}
+			payout, _, err = cardService.ApplyDonWinTax(db, user, float64(parlay.Amount), payout)
+			if err != nil {
+				log.Printf("Error applying The Don's Favor to pushed parlay %d: %v", parlay.ID, err)
+			}
+			user.Points += payout
+			user.TotalBetsWon++
+			user.TotalPointsWon += payout
+			db.Save(&user)
+			SendParlayResolutionNotification(s, db, parlay, true, payout)
+		} else if allResolved && hasLoss {
+			parlay.Status = "lost"
+			db.Save(&parlay)
+			if speakeasy {
+				_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
+			}
+			var user models.User
+			db.First(&user, parlay.UserID)
+			user.TotalBetsLost++
+			user.TotalPointsLost += float64(parlay.Amount)
+			db.Save(&user)
+			_, _ = cardService.ApplyDonLossBill(db, user, float64(parlay.Amount))
+			if guild, guildErr := guildService.GetGuildInfo(s, db, parlay.GuildID, ""); guildErr == nil {
+				db.Model(&models.Guild{}).Where("id = ?", guild.ID).UpdateColumn("pool", gorm.Expr("pool + ?", float64(parlay.Amount)))
+			}
+			SendParlayResolutionNotification(s, db, parlay, false)
+		} else {
+			if parlay.Status == "pending" {
+				parlay.Status = "partial"
+			}
+			db.Save(&parlay)
+		}
+	}
+
+	return nil
+}
+
+func sendParlayPushRefundNotification(s *discordgo.Session, db *gorm.DB, parlay models.Parlay, reason string) {
+	if s == nil {
+		return
+	}
+	guild, err := guildService.GetGuildInfo(s, db, parlay.GuildID, "")
+	if err != nil || guild.BetChannelID == "" {
+		return
+	}
+	var user models.User
+	db.First(&user, parlay.UserID)
+	if user.ID == 0 {
+		return
+	}
+	desc := fmt.Sprintf("<@%s> All legs in your parlay pushed/voided — your **%d point** stake has been refunded.", user.DiscordID, parlay.Amount)
+	if strings.TrimSpace(reason) != "" {
+		desc += fmt.Sprintf("\n\n**Reason:** %s", reason)
+	}
+	embed := &discordgo.MessageEmbed{
+		Title:       "🤝 Parlay Refunded (Push / Void)",
+		Description: desc,
+		Color:       0x95a5a6,
+	}
+	_, _ = s.ChannelMessageSendComplex(guild.BetChannelID, &discordgo.MessageSend{
+		Embeds: []*discordgo.MessageEmbed{embed},
+	})
 }
 
 func SendParlayResolutionNotification(s *discordgo.Session, db *gorm.DB, parlay models.Parlay, won bool, actualPayoutWhenWon ...float64) {
@@ -1557,7 +1738,9 @@ func SendParlayResolutionNotification(s *discordgo.Session, db *gorm.DB, parlay 
 		}
 
 		status := "✅ Won"
-		if entry.Won != nil && !*entry.Won {
+		if entry.Pushed {
+			status = "🤝 Pushed (Void)"
+		} else if entry.Won != nil && !*entry.Won {
 			status = "❌ Lost"
 		} else if !entry.Resolved {
 			status = "⏳ Pending"
@@ -1632,7 +1815,9 @@ func MyParlays(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 			}
 
 			status := "⏳ Pending"
-			if entry.Resolved {
+			if entry.Pushed {
+				status = "🤝 Pushed (Void)"
+			} else if entry.Resolved {
 				if entry.Won != nil && *entry.Won {
 					status = "✅ Won"
 				} else {

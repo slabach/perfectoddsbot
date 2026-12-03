@@ -206,7 +206,7 @@ func TestAttachExistingSportsBets(t *testing.T) {
 		AddRow(101, "401715001", -5.5).
 		AddRow(102, "401715001", nil)
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `bets` WHERE (espn_id IS NOT NULL AND guild_id = ? AND paid = 0) AND `bets`.`deleted_at` IS NULL")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `bets` WHERE (espn_id IS NOT NULL AND guild_id = ? AND paid = 0 AND (sport = '' OR sport = 'cbb' OR sport IS NULL)) AND `bets`.`deleted_at` IS NULL")).
 		WithArgs("guild-1").
 		WillReturnRows(rows)
 
@@ -226,5 +226,89 @@ func TestAttachExistingSportsBets(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet sqlmock expectations: %v", err)
+	}
+}
+
+func TestBuildMLBAndUFCGameOptions(t *testing.T) {
+	now := time.Date(2026, 7, 15, 18, 0, 0, 0, time.UTC)
+	futureStr := now.Add(4 * time.Hour).Format(time.RFC3339)
+
+	// MLB game with asymmetric Run Line (-1.5 at +135 / +1.5 at -160)
+	mlbEv := external.ESPN_Event{
+		ID:   "401800001",
+		Date: futureStr,
+		Competitions: []external.ESPN_Comp{
+			{
+				ID:        "401800001",
+				Broadcast: "ESPN",
+				Competitors: []external.ESPN_Competitor{
+					{ID: "10", HomeAway: "home", Team: external.ESPN_Team{ShortDisplayName: "Yankees"}},
+					{ID: "2", HomeAway: "away", Team: external.ESPN_Team{ShortDisplayName: "Red Sox"}},
+				},
+			},
+		},
+	}
+	mlbLine := &external.ESPN_Line{
+		Spread: -1.5,
+		HomeTeamOdds: external.TeamOdds{
+			MoneyLine:  -145,
+			SpreadOdds: 135,
+		},
+		AwayTeamOdds: external.TeamOdds{
+			MoneyLine:  125,
+			SpreadOdds: -160,
+		},
+	}
+	mlbLine.Provider.Name = "DraftKings"
+
+	mlbOpt, ok := buildESPNTeamGameOption("mlb", mlbEv, mlbLine, now)
+	if !ok || mlbOpt == nil {
+		t.Fatalf("expected valid MLB option")
+	}
+	if mlbOpt.Sport != "mlb" || mlbOpt.Spread == nil || *mlbOpt.Spread != -1.5 {
+		t.Errorf("unexpected MLB sport/spread: %+v", mlbOpt)
+	}
+	if mlbOpt.HomeSpreadOdds != 135 || mlbOpt.AwaySpreadOdds != -160 {
+		t.Errorf("expected asymmetric MLB spread odds 135/-160, got %d/%d", mlbOpt.HomeSpreadOdds, mlbOpt.AwaySpreadOdds)
+	}
+
+	// UFC Main Event bout (ML-only, Athlete names)
+	ufcEv := external.ESPN_Event{
+		ID:   "600050001",
+		Name: "UFC 325",
+		Date: futureStr,
+	}
+	ufcComp := external.ESPN_Comp{
+		ID:   "401999111",
+		Date: futureStr,
+		Competitors: []external.ESPN_Competitor{
+			{
+				ID:      "3001",
+				Athlete: &external.ESPN_Athlete{ID: "3001", DisplayName: "Islam Makhachev"},
+			},
+			{
+				ID:      "3002",
+				Athlete: &external.ESPN_Athlete{ID: "3002", DisplayName: "Arman Tsarukyan"},
+			},
+		},
+	}
+	ufcLine := &external.ESPN_Line{
+		HomeTeamOdds: external.TeamOdds{MoneyLine: -240},
+		AwayTeamOdds: external.TeamOdds{MoneyLine: 195},
+	}
+	ufcLine.Provider.Name = "DraftKings"
+
+	ufcOpt, ok := buildUFCGameOption(ufcEv, ufcComp, true, ufcLine, now)
+	if !ok || ufcOpt == nil {
+		t.Fatalf("expected valid UFC option")
+	}
+	if !ufcOpt.IsCombat || ufcOpt.SupportsSpread || !ufcOpt.IsMainEvent {
+		t.Errorf("unexpected UFC flags: combat=%v spread=%v main=%v", ufcOpt.IsCombat, ufcOpt.SupportsSpread, ufcOpt.IsMainEvent)
+	}
+	if ufcOpt.HomeTeam != "Islam Makhachev" || ufcOpt.AwayTeam != "Arman Tsarukyan" {
+		t.Errorf("unexpected fighter names: %q vs %q", ufcOpt.HomeTeam, ufcOpt.AwayTeam)
+	}
+	if ufcOpt.HomeMoneyline == nil || *ufcOpt.HomeMoneyline != -240 || ufcOpt.AwayMoneyline == nil || *ufcOpt.AwayMoneyline != 195 {
+		t.Errorf("unexpected UFC moneylines: %v / %v", ufcOpt.HomeMoneyline, ufcOpt.AwayMoneyline)
 	}
 }

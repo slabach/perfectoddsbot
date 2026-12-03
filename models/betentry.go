@@ -12,5 +12,6 @@ type BetEntry struct {
 	Option       int
 	Amount       int
 	Spread       *float64
+	Odds         *int
 	AutoCloseWin bool
 }

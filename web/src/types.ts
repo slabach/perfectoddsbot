@@ -31,6 +31,19 @@ export interface OverviewMe {
   openWagersCount: number;
 }
 
+export type SportKey = 'nfl' | 'nba' | 'mlb' | 'nhl' | 'mma' | 'cfb' | 'cbb';
+export type SubscriptionSportKey = 'nfl' | 'nba' | 'mlb' | 'nhl' | 'college' | 'mma';
+export type BetCategory = SportKey | 'rating-ou' | 'custom';
+export type PremiumStatus = 'active' | 'trial' | 'none';
+
+export interface SportSubscriptionDTO {
+  id: number;
+  sport: SubscriptionSportKey;
+  teamId: string;
+  teamName: string;
+  logoUrl: string;
+}
+
 export interface OverviewOpenBet {
   id: number;
   description: string;
@@ -41,7 +54,7 @@ export interface OverviewOpenBet {
   betsOption1: number;
   betsOption2: number;
   closesAt?: string | null;
-  type: 'cfb' | 'cbb' | 'rating-ou' | 'custom';
+  type: BetCategory;
   myWagerTotal: number;
 }
 
@@ -108,12 +121,16 @@ export interface GuildOverview {
     isAdmin: boolean;
     isOwner: boolean;
     premiumEnabled: boolean;
+    premiumStatus?: PremiumStatus;
+    premiumTrialEndsAt?: string | null;
+    premiumTrialAvailable?: boolean;
     watchlistExpansion: boolean;
     cardDrawingEnabled: boolean;
     tarotExpansion?: boolean;
     collegiateExpansion?: boolean;
     syndicateExpansion?: boolean;
     subscribedTeam?: string | null;
+    sportSubscriptionsCount?: number;
     betChannelConfigured?: boolean;
     watchlistChannelConfigured?: boolean;
     pointsPerMessage?: number;
@@ -322,11 +339,14 @@ export interface GuildMemberOption {
 }
 
 export interface TeamOption {
+  id?: string;
   name: string;
+  shortName?: string;
   mascot: string;
   conference: string;
   abbreviation: string;
   logoUrl: string;
+  sport?: string;
 }
 
 export interface GuildSettingsPayload {
@@ -343,6 +363,9 @@ export interface GuildSettingsPayload {
     startingPoints: number;
     cardDrawingEnabled: boolean;
     premiumEnabled: boolean;
+    premiumStatus?: PremiumStatus;
+    premiumTrialEndsAt?: string | null;
+    premiumTrialAvailable?: boolean;
     subscribedTeam: string;
     tarotExpansion: boolean;
     collegiateExpansion: boolean;
@@ -351,6 +374,7 @@ export interface GuildSettingsPayload {
     customBetsMode: CustomBetsMode;
     customBetRoleIds: string[];
   };
+  sportSubscriptions?: SportSubscriptionDTO[];
   channels: Array<{ id: string; name: string }>;
   roles: GuildRoleOption[];
   betIntegrityAlerts: BetIntegrityAlertDTO[];
@@ -382,6 +406,7 @@ export interface BetDTO {
   betsOption2: number;
   watchlistItemId?: number | null;
   ratingOverUnder?: number | null;
+  sport?: string | null;
   cfbdId?: string | null;
   espnId?: string | null;
   createdByDiscordId?: string | null;
@@ -401,6 +426,7 @@ export interface ParlayLegDTO {
   spread?: number | null;
   resolved: boolean;
   won?: boolean | null;
+  pushed?: boolean;
   betActive: boolean;
   betPaid: boolean;
 }
@@ -432,7 +458,7 @@ export interface StraightTicketDTO {
   amount: number;
   potentialPayout: number;
   status: 'open' | 'locked' | 'resolved';
-  betType: 'cfb' | 'cbb' | 'rating-ou' | 'custom';
+  betType: BetCategory;
   closesAt?: string | null;
   createdAt: string;
 }
@@ -449,12 +475,18 @@ export interface SlipLeg {
   optionName: string;
   odds: number;
   description: string;
-  betType: 'cfb' | 'cbb' | 'rating-ou' | 'custom';
+  betType: BetCategory;
 }
 
 export interface SportsGameOption {
-  sport: 'cfb' | 'cbb';
+  sport: SportKey;
   gameId: string;
+  competitionId?: string;
+  eventName?: string;
+  weightClass?: string;
+  isMainEvent?: boolean;
+  isCombat?: boolean;
+  supportsSpread?: boolean;
   homeTeam: string;
   awayTeam: string;
   homeConference?: string;
@@ -519,7 +551,7 @@ export interface BotAdminRecentBet {
   active: boolean;
   paid: boolean;
   status: 'open' | 'locked' | 'resolved';
-  betType: 'cfb' | 'cbb' | 'rating-ou' | 'custom';
+  betType: BetCategory;
   createdAt: string;
 }
 

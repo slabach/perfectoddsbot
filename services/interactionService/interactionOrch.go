@@ -54,6 +54,54 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		return
 	}
 
+	if customID == "sub_remove_select" {
+		err := HandleTeamSubscribeRemove(s, i, db)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if customID == "premium_start_trial" {
+		err := HandleStartPremiumTrialButton(s, i, db)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "sports_bet_prev_") || strings.HasPrefix(customID, "sports_bet_next_") {
+		err := HandleSportsGamePagination(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "sports_bet_submit_") {
+		err := HandleSportsGameSubmit(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "sports_bet_cancel_") {
+		err := HandleSportsGameCancel(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "sports_bet_type_") {
+		err := HandleSportsBetTypeSelection(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
 	if strings.HasPrefix(customID, "create_cbb_bet_next_") || strings.HasPrefix(customID, "create_cbb_bet_previous_") {
 		err := HandleCBBGamePagination(s, i, db, customID)
 		if err != nil {

@@ -66,8 +66,8 @@ func CreateCBBBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 		common.SendError(s, i, err, db)
 		return
 	}
-	if !guild.PremiumEnabled {
-		common.SendError(s, i, fmt.Errorf("Your server must have the premium subscription in order to enable this feature"), db)
+	if !guild.HasPremiumAccess() {
+		common.SendPremiumRequired(s, i, db, guild)
 		return
 	}
 
@@ -154,6 +154,7 @@ func CreateCBBBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 			Active:        true,
 			GuildID:       guildID,
 			ChannelID:     i.ChannelID,
+			Sport:         "cbb",
 			GameStartDate: &utcTime,
 			EspnID:        &espnID,
 			AdminCreated:  common.IsAdmin(s, i),
@@ -227,8 +228,8 @@ func CreateCBBBetSelector(s *discordgo.Session, i *discordgo.InteractionCreate, 
 		common.SendError(s, i, err, db)
 		return
 	}
-	if !guild.PremiumEnabled {
-		common.SendError(s, i, fmt.Errorf("Your server must have the premium subscription in order to enable this feature"), db)
+	if !guild.HasPremiumAccess() {
+		common.SendPremiumRequired(s, i, db, guild)
 		return
 	}
 
@@ -473,8 +474,8 @@ func CreateCBBBetFromGameID(s *discordgo.Session, i *discordgo.InteractionCreate
 	if err != nil {
 		return err
 	}
-	if !guild.PremiumEnabled {
-		return fmt.Errorf("Your server must have the premium subscription in order to enable this feature")
+	if !guild.HasPremiumAccess() {
+		return ErrPremiumRequired
 	}
 
 	var dbBet models.Bet
@@ -579,6 +580,7 @@ func CreateCBBBetFromGameID(s *discordgo.Session, i *discordgo.InteractionCreate
 			Active:        true,
 			GuildID:       guildID,
 			ChannelID:     i.ChannelID,
+			Sport:         "cbb",
 			GameStartDate: &utcTime,
 			EspnID:        &espnID,
 			AdminCreated:  common.IsAdmin(s, i),
@@ -661,8 +663,8 @@ func AutoCreateCBBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 	if err != nil {
 		return err
 	}
-	if !guild.PremiumEnabled {
-		return fmt.Errorf("Your server must have the premium subscription in order to enable this feature")
+	if !guild.HasPremiumAccess() {
+		return ErrPremiumRequired
 	}
 	if strings.TrimSpace(guild.BetChannelID) == "" {
 		return fmt.Errorf("no betting channel configured for guild %s", guildId)
@@ -768,6 +770,7 @@ func AutoCreateCBBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 			Active:        true,
 			GuildID:       guildId,
 			ChannelID:     channelId,
+			Sport:         "cbb",
 			GameStartDate: &utcTime,
 			EspnID:        &gameId,
 			AdminCreated:  true,

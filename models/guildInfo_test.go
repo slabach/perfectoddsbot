@@ -1,6 +1,9 @@
 package models
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestGuildCustomBetPermissions(t *testing.T) {
 	u1 := "user-1"
@@ -52,5 +55,50 @@ func TestGuildCustomBetPermissions(t *testing.T) {
 	}
 	if !everyoneGuild.CanManageCustomBet(true, u2, nil, &u1) {
 		t.Errorf("admin should manage any bet in everyone mode")
+	}
+}
+
+func TestGuildPremiumTrialAndOverrides(t *testing.T) {
+	// Fresh free guild: no access, eligible for 14-day trial
+	free := &Guild{}
+	if free.HasPremiumAccess() || free.PremiumStatus() != PremiumStatusNone || !free.CanStartPremiumTrial() {
+		t.Fatalf("unexpected fresh free guild state: access=%v status=%s canTrial=%v",
+			free.HasPremiumAccess(), free.PremiumStatus(), free.CanStartPremiumTrial())
+	}
+
+	// Active 14-day trial
+	used := time.Now().UTC().Add(-24 * time.Hour)
+	future := time.Now().UTC().Add(13 * 24 * time.Hour)
+	trial := &Guild{PremiumTrialUsedAt: &used, PremiumTrialEndsAt: &future}
+	if !trial.HasPremiumAccess() || trial.PremiumStatus() != PremiumStatusTrial || trial.CanStartPremiumTrial() {
+		t.Fatalf("unexpected active trial state: access=%v status=%s canTrial=%v",
+			trial.HasPremiumAccess(), trial.PremiumStatus(), trial.CanStartPremiumTrial())
+	}
+
+	// Expired trial: no access, NOT eligible to re-start
+	past := time.Now().UTC().Add(-1 * time.Hour)
+	expired := &Guild{PremiumTrialUsedAt: &used, PremiumTrialEndsAt: &past}
+	if expired.HasPremiumAccess() || expired.PremiumStatus() != PremiumStatusNone || expired.CanStartPremiumTrial() {
+		t.Fatalf("unexpected expired trial state: access=%v status=%s canTrial=%v",
+			expired.HasPremiumAccess(), expired.PremiumStatus(), expired.CanStartPremiumTrial())
+	}
+
+	// Comped friend server (ManualPremiumOverride=true, even if PremiumEnabled=false)
+	comped := &Guild{ManualPremiumOverride: true}
+	if !comped.HasPremiumAccess() || comped.PremiumStatus() != PremiumStatusActive || comped.CanStartPremiumTrial() {
+		t.Fatalf("expected ManualPremiumOverride to grant active access")
+	}
+
+	// Bet.EffectiveSport fallback for legacy & multi-sport rows
+	cfbd := "123"
+	espn := "456"
+	if (Bet{CfbdID: &cfbd}).EffectiveSport() != "cfb" {
+		t.Errorf("expected legacy cfbd row to resolve to cfb")
+	}
+	if (Bet{EspnID: &espn}).EffectiveSport() != "cbb" {
+		t.Errorf("expected legacy espn row without sport to resolve to cbb")
+	}
+	if (Bet{Sport: "mma", EspnID: &espn}).EffectiveSport() != "mma" {
+		t.Errorf("expected explicit mma sport to be returned")
 	}
 }

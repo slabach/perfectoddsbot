@@ -12,6 +12,7 @@ import (
 	"perfectOddsBot/services/betService"
 	"perfectOddsBot/services/cardService/cards"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/messageService"
 	"perfectOddsBot/services/watchlistService"
 	"strconv"
@@ -122,6 +123,7 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 		BetsOption2        int           `json:"betsOption2"`
 		WatchlistItemID    *uint         `json:"watchlistItemId"`
 		RatingOverUnder    *float64      `json:"ratingOverUnder"`
+		Sport              string        `json:"sport,omitempty"`
 		CfbdID             *string       `json:"cfbdId"`
 		EspnID             *string       `json:"espnId"`
 		CreatedByDiscordID *string       `json:"createdByDiscordId"`
@@ -198,6 +200,7 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 			BetsOption2:        opt2Count,
 			WatchlistItemID:    b.WatchlistItemID,
 			RatingOverUnder:    b.RatingOverUnder,
+			Sport:              b.EffectiveSport(),
 			CfbdID:             b.CfbdID,
 			EspnID:             b.EspnID,
 			CreatedByDiscordID: b.CreatedByDiscordID,
@@ -579,6 +582,9 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 			s := *bet.Spread
 			entry.Spread = &s
 		}
+		if entryOdds := common.GetOddsFromBet(bet, body.Option); entryOdds != 0 {
+			entry.Odds = &entryOdds
+		}
 		if err := tx.Create(&entry).Error; err != nil {
 			return err
 		}
@@ -720,8 +726,8 @@ func (h *Handler) HandleResolveWebBet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Movie Rating Over/Under bets always resolve automatically from current server ratings")
 		return
 	}
-	if bet.CfbdID != nil || bet.EspnID != nil {
-		writeError(w, http.StatusBadRequest, "CFB and CBB bets resolve automatically when the game finishes")
+	if bet.IsSportsBet() {
+		writeError(w, http.StatusBadRequest, "Sports bets resolve automatically when the game finishes")
 		return
 	}
 
@@ -820,34 +826,41 @@ func (h *Handler) HandleAutoResolveRatingBet(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *Handler) HandleListCFBGames(w http.ResponseWriter, r *http.Request) {
-	gCtx := auth.GetGuildCtx(r)
-	if !gCtx.Guild.PremiumEnabled {
-		writeError(w, http.StatusForbidden, betService.ErrPremiumRequired.Error())
-		return
-	}
-	forceRefresh := gCtx.Mutual.IsAdmin && r.URL.Query().Get("refresh") == "1"
-	games, err := betService.ListUpcomingCFBGames(h.DB, gCtx.Guild.GuildID, forceRefresh)
-	if err != nil {
-		log.Printf("HandleListCFBGames guild=%s error: %v", gCtx.Guild.GuildID, err)
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load CFB games: %v", err))
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"games": games,
-	})
+	h.handleListSportsGamesForSport(w, r, "cfb")
 }
 
 func (h *Handler) HandleListCBBGames(w http.ResponseWriter, r *http.Request) {
+	h.handleListSportsGamesForSport(w, r, "cbb")
+}
+
+func (h *Handler) HandleListSportsGames(w http.ResponseWriter, r *http.Request) {
+	h.handleListSportsGamesForSport(w, r, r.PathValue("sport"))
+}
+
+func (h *Handler) handleListSportsGamesForSport(w http.ResponseWriter, r *http.Request, sportParam string) {
 	gCtx := auth.GetGuildCtx(r)
-	if !gCtx.Guild.PremiumEnabled {
+	if !gCtx.Guild.HasPremiumAccess() {
 		writeError(w, http.StatusForbidden, betService.ErrPremiumRequired.Error())
 		return
 	}
+	cfg, ok := extService.GetSportConfig(sportParam)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Unsupported sport")
+		return
+	}
+	if cfg.Key == "cfb" && !extService.IsCFBInSeason(time.Now().UTC()) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"games":     []betService.SportsGameOption{},
+			"offseason": true,
+			"message":   extService.ErrCFBOffseason.Error(),
+		})
+		return
+	}
 	forceRefresh := gCtx.Mutual.IsAdmin && r.URL.Query().Get("refresh") == "1"
-	games, err := betService.ListUpcomingCBBGames(h.DB, gCtx.Guild.GuildID, forceRefresh)
+	games, err := betService.ListUpcomingSportsGames(h.DB, gCtx.Guild.GuildID, cfg.Key, forceRefresh)
 	if err != nil {
-		log.Printf("HandleListCBBGames guild=%s error: %v", gCtx.Guild.GuildID, err)
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load CBB games: %v", err))
+		log.Printf("HandleListSportsGames(%s) guild=%s error: %v", cfg.Key, gCtx.Guild.GuildID, err)
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load %s games: %v", cfg.DisplayName, err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -863,28 +876,40 @@ func (h *Handler) HandleCreateCBBBet(w http.ResponseWriter, r *http.Request) {
 	h.handleCreateSportsBet(w, r, "cbb")
 }
 
+func (h *Handler) HandleCreateSportsBet(w http.ResponseWriter, r *http.Request) {
+	h.handleCreateSportsBet(w, r, r.PathValue("sport"))
+}
+
 func (h *Handler) handleCreateSportsBet(w http.ResponseWriter, r *http.Request, sport string) {
 	gCtx := auth.GetGuildCtx(r)
-	if !gCtx.Guild.PremiumEnabled {
+	if !gCtx.Guild.HasPremiumAccess() {
 		writeError(w, http.StatusForbidden, betService.ErrPremiumRequired.Error())
+		return
+	}
+	cfg, ok := extService.GetSportConfig(sport)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Unsupported sport")
 		return
 	}
 
 	var body struct {
-		GameID  string `json:"gameId"`
-		BetType string `json:"betType"` // "ats" or "moneyline"
+		GameID        string `json:"gameId"`
+		CompetitionID string `json:"competitionId,omitempty"`
+		BetType       string `json:"betType"` // "ats" or "moneyline"
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
-	gameID, err := strconv.Atoi(strings.TrimSpace(body.GameID))
-	if err != nil || gameID <= 0 {
+	gameID := strings.TrimSpace(body.GameID)
+	if gameID == "" {
 		writeError(w, http.StatusBadRequest, "Valid gameId is required")
 		return
 	}
 	betType := strings.ToLower(strings.TrimSpace(body.BetType))
-	if betType == "" {
+	if cfg.IsCombat {
+		betType = "moneyline"
+	} else if betType == "" {
 		betType = "ats"
 	}
 	if betType != "ats" && betType != "moneyline" && betType != "ml" {
@@ -892,12 +917,7 @@ func (h *Handler) handleCreateSportsBet(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	var bet *models.Bet
-	if sport == "cfb" {
-		bet, err = betService.CreateCFBBetForGuild(h.Session, h.DB, gCtx.Guild, gameID, betType, gCtx.Mutual.IsAdmin)
-	} else {
-		bet, err = betService.CreateCBBBetForGuild(h.Session, h.DB, gCtx.Guild, gameID, betType, gCtx.Mutual.IsAdmin)
-	}
+	bet, err := betService.CreateSportsBetForGuild(h.Session, h.DB, gCtx.Guild, cfg.Key, gameID, strings.TrimSpace(body.CompetitionID), betType, gCtx.Mutual.IsAdmin)
 	if err != nil {
 		if errors.Is(err, betService.ErrPremiumRequired) {
 			writeError(w, http.StatusForbidden, err.Error())
@@ -911,17 +931,14 @@ func (h *Handler) handleCreateSportsBet(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	action := "create_cfb_bet"
-	if sport == "cbb" {
-		action = "create_cbb_bet"
-	}
+	action := fmt.Sprintf("create_%s_bet", cfg.Key)
 	typeLabel := "ATS"
 	if bet.Spread == nil {
 		typeLabel = "Moneyline"
 	}
 	watchlistService.LogActivity(h.DB, gCtx.Guild.GuildID, nil, gCtx.Session.UserID, gCtx.Session.DisplayName,
 		models.ActivityCategoryBet, action, bet.Description,
-		fmt.Sprintf("Opened %s %s bet (#%d) from web portal", strings.ToUpper(sport), typeLabel, bet.ID))
+		fmt.Sprintf("Opened %s %s bet (#%d) from web portal", cfg.DisplayName, typeLabel, bet.ID))
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
 		"bet": bet,
@@ -1084,6 +1101,7 @@ type parlayLegDTO struct {
 	Spread             *float64 `json:"spread,omitempty"`
 	Resolved           bool     `json:"resolved"`
 	Won                *bool    `json:"won"`
+	Pushed             bool     `json:"pushed,omitempty"`
 	BetActive          bool     `json:"betActive"`
 	BetPaid            bool     `json:"betPaid"`
 }
@@ -1124,11 +1142,8 @@ func classifyBetType(b models.Bet) string {
 	if b.WatchlistItemID != nil && b.RatingOverUnder != nil {
 		return "rating-ou"
 	}
-	if b.CfbdID != nil {
-		return "cfb"
-	}
-	if b.EspnID != nil {
-		return "cbb"
+	if eff := b.EffectiveSport(); eff != "" {
+		return eff
 	}
 	return "custom"
 }
@@ -1164,6 +1179,7 @@ func buildParlayTicketDTO(p models.Parlay, insured bool) parlayTicketDTO {
 			Spread:             entry.Spread,
 			Resolved:           entry.Resolved,
 			Won:                entry.Won,
+			Pushed:             entry.Pushed,
 			BetActive:          entry.Bet.Active,
 			BetPaid:            entry.Bet.Paid,
 		})

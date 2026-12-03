@@ -17,6 +17,10 @@ type Guild struct {
 	PointsPerMessage        float64
 	StartingPoints          float64
 	PremiumEnabled          bool
+	ManualPremiumOverride   bool `gorm:"default:false"`
+	PremiumTrialEndsAt      *time.Time
+	PremiumTrialUsedAt      *time.Time
+	PremiumTrialNotifiedAt  *time.Time
 	SubscribedTeam          *string
 	Pool                    float64 `gorm:"default:0"`
 	CardDrawCost            float64 `gorm:"default:10"`
@@ -225,4 +229,54 @@ func (g *Guild) RestrictedDrawCardIDsSlice() ([]uint, error) {
 	}
 
 	return cardIDs, nil
+}
+
+const (
+	PremiumTrialDuration = 14 * 24 * time.Hour
+
+	PremiumStatusActive = "active"
+	PremiumStatusTrial  = "trial"
+	PremiumStatusNone   = "none"
+)
+
+// IsPremiumTrialActive reports whether the guild's 14-day self-serve trial is currently active.
+func (g *Guild) IsPremiumTrialActive(now time.Time) bool {
+	if g == nil || g.PremiumTrialEndsAt == nil {
+		return false
+	}
+	return now.Before(*g.PremiumTrialEndsAt)
+}
+
+// HasPremiumAccess reports whether the guild can use Premium sports features
+// via a paid Discord entitlement, a manual bot-owner override, or an active 14-day trial.
+func (g *Guild) HasPremiumAccess() bool {
+	if g == nil {
+		return false
+	}
+	if g.PremiumEnabled || g.ManualPremiumOverride {
+		return true
+	}
+	return g.IsPremiumTrialActive(time.Now().UTC())
+}
+
+// CanStartPremiumTrial reports whether this guild is eligible to activate its 1-time 14-day trial.
+func (g *Guild) CanStartPremiumTrial() bool {
+	if g == nil {
+		return false
+	}
+	return !g.HasPremiumAccess() && g.PremiumTrialUsedAt == nil
+}
+
+// PremiumStatus returns "active" (paid/comped), "trial" (14-day trial), or "none".
+func (g *Guild) PremiumStatus() string {
+	if g == nil {
+		return PremiumStatusNone
+	}
+	if g.PremiumEnabled || g.ManualPremiumOverride {
+		return PremiumStatusActive
+	}
+	if g.IsPremiumTrialActive(time.Now().UTC()) {
+		return PremiumStatusTrial
+	}
+	return PremiumStatusNone
 }

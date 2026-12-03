@@ -53,8 +53,18 @@ func CreateCFBBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 		common.SendError(s, i, err, db)
 		return
 	}
-	if !guild.PremiumEnabled {
-		common.SendError(s, i, fmt.Errorf("Your server must have the premium subscription in order to enable this feature"), db)
+	if !guild.HasPremiumAccess() {
+		common.SendPremiumRequired(s, i, db, guild)
+		return
+	}
+	if !extService.IsCFBInSeason(time.Now().UTC()) {
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "College Football is currently in the offseason (Aug–Feb). Use `/sports-bet` for NFL, NBA, MLB, NHL, CBB, or UFC!",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
 		return
 	}
 
@@ -115,6 +125,7 @@ func CreateCFBBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 			Active:        true,
 			GuildID:       guildID,
 			ChannelID:     i.ChannelID,
+			Sport:         "cfb",
 			GameStartDate: &cfbdBet.StartDate,
 			CfbdID:        &cfbdBetID,
 			AdminCreated:  common.IsAdmin(s, i),
@@ -188,8 +199,18 @@ func CreateCFBBetSelector(s *discordgo.Session, i *discordgo.InteractionCreate, 
 		common.SendError(s, i, err, db)
 		return
 	}
-	if !guild.PremiumEnabled {
-		common.SendError(s, i, fmt.Errorf("Your server must have the premium subscription in order to enable this feature"), db)
+	if !guild.HasPremiumAccess() {
+		common.SendPremiumRequired(s, i, db, guild)
+		return
+	}
+	if !extService.IsCFBInSeason(time.Now().UTC()) {
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "College Football is currently in the offseason (Aug–Feb). Use `/sports-bet` for NFL, NBA, MLB, NHL, CBB, or UFC!",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
 		return
 	}
 
@@ -429,8 +450,8 @@ func CreateCFBBetFromGameID(s *discordgo.Session, i *discordgo.InteractionCreate
 	if err != nil {
 		return err
 	}
-	if !guild.PremiumEnabled {
-		return fmt.Errorf("Your server must have the premium subscription in order to enable this feature")
+	if !guild.HasPremiumAccess() {
+		return ErrPremiumRequired
 	}
 
 	var dbBet models.Bet
@@ -507,6 +528,7 @@ func CreateCFBBetFromGameID(s *discordgo.Session, i *discordgo.InteractionCreate
 			Active:        true,
 			GuildID:       guildID,
 			ChannelID:     i.ChannelID,
+			Sport:         "cfb",
 			GameStartDate: &cfbdBet.StartDate,
 			CfbdID:        &cfbdBetID,
 			AdminCreated:  common.IsAdmin(s, i),
@@ -589,8 +611,8 @@ func AutoCreateCFBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 	if err != nil {
 		return err
 	}
-	if !guild.PremiumEnabled {
-		return fmt.Errorf("Your server must have the premium subscription in order to enable this feature")
+	if !guild.HasPremiumAccess() {
+		return ErrPremiumRequired
 	}
 	if guild.BetChannelID == "" {
 		return fmt.Errorf("no betting channel configured for guild %s", guildId)
@@ -652,6 +674,7 @@ func AutoCreateCFBBet(s *discordgo.Session, db *gorm.DB, guildId string, channel
 			Active:        true,
 			GuildID:       guildId,
 			ChannelID:     channelId,
+			Sport:         "cfb",
 			GameStartDate: &cfbdBet.StartDate,
 			CfbdID:        &cfbdBetID,
 			AdminCreated:  true,

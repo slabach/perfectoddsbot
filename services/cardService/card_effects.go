@@ -5,6 +5,7 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/cardService/cards"
 	"perfectOddsBot/services/common"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -391,10 +392,22 @@ func ApplyEmotionalHedgeIfApplicable(db *gorm.DB, consumer CardConsumer, user mo
 	if err := db.Where("guild_id = ?", user.GuildID).First(&guild).Error; err != nil {
 		return 0, false, err
 	}
-	if guild.SubscribedTeam == nil || *guild.SubscribedTeam == "" {
+
+	subscribedTargets := make([]string, 0, 4)
+	if guild.SubscribedTeam != nil && strings.TrimSpace(*guild.SubscribedTeam) != "" {
+		subscribedTargets = append(subscribedTargets, strings.TrimSpace(*guild.SubscribedTeam))
+	}
+	var subs []models.GuildSportSubscription
+	if subErr := db.Where("guild_id = ?", user.GuildID).Find(&subs).Error; subErr == nil {
+		for _, sub := range subs {
+			if n := strings.TrimSpace(sub.TeamName); n != "" {
+				subscribedTargets = append(subscribedTargets, n)
+			}
+		}
+	}
+	if len(subscribedTargets) == 0 {
 		return 0, false, nil
 	}
-	subscribedTeam := *guild.SubscribedTeam
 
 	var userPickedTeamName string
 	if userPick == 1 {
@@ -403,13 +416,20 @@ func ApplyEmotionalHedgeIfApplicable(db *gorm.DB, consumer CardConsumer, user mo
 		userPickedTeamName = bet.Option2
 	}
 
-	userPickedTeamNameNormalized := common.GetSchoolName(userPickedTeamName)
-	subscribedTeamNormalized := common.GetSchoolName(subscribedTeam)
+	userPickedTeamNameNormalized := strings.ToLower(strings.TrimSpace(common.GetSchoolName(userPickedTeamName)))
+	userPickedRawLower := strings.ToLower(strings.TrimSpace(userPickedTeamName))
 
-	isBetOnSubscribedTeam := userPickedTeamNameNormalized == subscribedTeamNormalized
-
-	if !isBetOnSubscribedTeam {
-		isBetOnSubscribedTeam = (userPickedTeamName == subscribedTeam)
+	isBetOnSubscribedTeam := false
+	for _, target := range subscribedTargets {
+		targetNorm := strings.ToLower(strings.TrimSpace(common.GetSchoolName(target)))
+		targetLower := strings.ToLower(strings.TrimSpace(target))
+		if userPickedTeamNameNormalized == targetNorm ||
+			userPickedRawLower == targetLower ||
+			(targetNorm != "" && strings.Contains(targetNorm, userPickedTeamNameNormalized) && len(userPickedTeamNameNormalized) >= 4) ||
+			(userPickedTeamNameNormalized != "" && strings.Contains(userPickedTeamNameNormalized, targetNorm) && len(targetNorm) >= 4) {
+			isBetOnSubscribedTeam = true
+			break
+		}
 	}
 
 	if !isBetOnSubscribedTeam {

@@ -273,7 +273,7 @@ export const MyBetsPanel: React.FC<MyBetsPanelProps> = ({
               </span>
               {s.betType !== 'custom' && (
                 <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-500/15 text-blue-500 dark:text-blue-400">
-                  {s.betType === 'rating-ou' ? 'Rating O/U' : s.betType.toUpperCase()}
+                  {s.betType === 'rating-ou' ? 'Rating O/U' : s.betType === 'mma' ? 'UFC' : s.betType.toUpperCase()}
                 </span>
               )}
             </div>

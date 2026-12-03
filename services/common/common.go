@@ -141,12 +141,103 @@ func CalculatePayout(amount int, option int, bet models.Bet) float64 {
 	} else {
 		odds = bet.Odds2
 	}
+	return CalculatePayoutWithOdds(amount, odds)
+}
 
+func CalculatePayoutWithOdds(amount int, odds int) float64 {
+	if odds == 0 {
+		odds = -110
+	}
 	if odds > 0 {
 		return float64(amount + (amount*odds)/100)
 	}
 
 	return float64(amount + (amount*100)/-odds)
+}
+
+func CalculateEntryPayout(entry models.BetEntry, bet models.Bet) float64 {
+	if entry.Odds != nil && *entry.Odds != 0 {
+		return CalculatePayoutWithOdds(entry.Amount, *entry.Odds)
+	}
+	return CalculatePayout(entry.Amount, entry.Option, bet)
+}
+
+// PremiumSKUID returns the configured Discord Server Subscription SKU ID for Premium sports, if set.
+func PremiumSKUID() string {
+	return strings.Trim(strings.TrimSpace(os.Getenv("DISCORD_PREMIUM_SKU_ID")), `"'`)
+}
+
+// SendPremiumRequired responds ephemerally to a Discord interaction explaining Premium Sports
+// and attaching a 1-click Discord PremiumButton (when DISCORD_PREMIUM_SKU_ID is configured)
+// plus a 1-click "Start 14-Day Free Trial" button for eligible admins.
+func SendPremiumRequired(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild) {
+	if s == nil || i == nil {
+		return
+	}
+
+	skuID := PremiumSKUID()
+	isAdmin := IsAdmin(s, i)
+	canTrial := guild != nil && guild.CanStartPremiumTrial()
+
+	desc := "Live odds, auto-closing, and auto-resolving bets across **NFL, NBA, MLB, NHL, UFC, CFB & CBB** — plus automatic team & UFC Main Event subscriptions — require a **Premium Server Subscription** ($4.99/mo, unlocks for every member in the server)."
+	if canTrial {
+		if isAdmin {
+			desc += "\n\n🎁 **This server is eligible for a free 14-day trial** — click below to activate it immediately with no credit card required!"
+		} else {
+			desc += "\n\n🎁 Ask a server admin to activate this server's **free 14-day trial** in Discord or via `/config`."
+		}
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title:       "★ Premium All-Sports Subscription Required",
+		Description: desc,
+		Color:       0xf59e0b,
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "100% imaginary points • Manage anytime in /config",
+		},
+	}
+
+	var buttons []discordgo.MessageComponent
+	if skuID != "" {
+		buttons = append(buttons, discordgo.Button{
+			Style: discordgo.PremiumButton,
+			SKUID: skuID,
+		})
+	} else {
+		buttons = append(buttons, discordgo.Button{
+			Label: "View on Discord App Directory",
+			Style: discordgo.LinkButton,
+			URL:   "https://discord.com/discovery/applications/1277792972418711632",
+		})
+	}
+	if canTrial && isAdmin {
+		buttons = append(buttons, discordgo.Button{
+			Label:    "Start 14-Day Free Trial",
+			Style:    discordgo.SuccessButton,
+			CustomID: "premium_start_trial",
+		})
+	}
+
+	data := &discordgo.InteractionResponseData{
+		Embeds: []*discordgo.MessageEmbed{embed},
+		Flags:  discordgo.MessageFlagsEphemeral,
+	}
+	if len(buttons) > 0 {
+		data.Components = []discordgo.MessageComponent{
+			discordgo.ActionsRow{Components: buttons},
+		}
+	}
+
+	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: data,
+	}); err != nil {
+		_, _ = s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
+			Embeds:     data.Embeds,
+			Components: data.Components,
+			Flags:      discordgo.MessageFlagsEphemeral,
+		})
+	}
 }
 
 func CalculateSimplePayout(amount float64) float64 {

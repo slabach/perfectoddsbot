@@ -257,7 +257,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
                 <div className="text-sm font-medium">No open bets right now</div>
                 <p className="text-xs text-[var(--pf-muted)]">
                   {guild.premiumEnabled || guild.isAdmin
-                    ? 'Open the Betting tab to post a CFB, CBB, Movie Rating O/U, or custom bet.'
+                    ? 'Open the Betting tab to post an NFL, NBA, MLB, NHL, UFC, CFB, CBB, Movie Rating O/U, or custom bet.'
                     : 'Check back soon or browse recent settled results in the Betting tab.'}
                 </p>
               </div>
@@ -266,13 +266,13 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
                 {openBets.map((b) => {
                   const totalBettors = b.betsOption1 + b.betsOption2;
                   const typeBadge =
-                    b.type === 'cfb'
-                      ? { label: 'CFB', cls: 'bg-blue-500/15 text-blue-600 dark:text-blue-400' }
-                      : b.type === 'cbb'
-                      ? { label: 'CBB', cls: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400' }
-                      : b.type === 'rating-ou'
+                    b.type === 'rating-ou'
                       ? { label: 'Rating O/U', cls: 'bg-primary-500/15 text-primary-600 dark:text-primary-400' }
-                      : { label: 'Custom', cls: 'bg-[var(--pf-divider)]/60 text-[var(--pf-muted)]' };
+                      : b.type === 'custom'
+                      ? { label: 'Custom', cls: 'bg-[var(--pf-divider)]/60 text-[var(--pf-muted)]' }
+                      : b.type === 'mma'
+                      ? { label: 'UFC', cls: 'bg-red-500/15 text-red-600 dark:text-red-400' }
+                      : { label: b.type.toUpperCase(), cls: 'bg-blue-500/15 text-blue-600 dark:text-blue-400' };
                   return (
                     <button
                       key={b.id}

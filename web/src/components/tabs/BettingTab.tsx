@@ -4,21 +4,26 @@ import {
   CheckCircle2,
   Clock,
   Coins,
+  ExternalLink,
   Film,
   Layers,
   Lock,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Ticket,
   Trophy,
 } from 'lucide-react';
 import { apiFetch } from '../../api';
 import {
+  BetCategory,
   BetDTO,
   MyBetsResponse,
   ParlayTicketDTO,
+  PremiumStatus,
   SlipLeg,
+  SportKey,
   SportsGameOption,
   StraightTicketDTO,
   WatchlistItem,
@@ -69,17 +74,42 @@ function isBetOpen(bet: BetDTO): boolean {
   return bet.active && !bet.paid && (!bet.closesAt || new Date(bet.closesAt).getTime() > Date.now());
 }
 
-type CreateMode = 'rating-ou' | 'cfb' | 'cbb' | 'custom';
+const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
+
+const SPORT_TABS: Array<{ key: SportKey; label: string; fullName: string; startNoun: string }> = [
+  { key: 'nfl', label: 'NFL', fullName: 'NFL', startNoun: 'kickoff' },
+  { key: 'nba', label: 'NBA', fullName: 'NBA', startNoun: 'tipoff' },
+  { key: 'mlb', label: 'MLB', fullName: 'MLB', startNoun: 'first pitch' },
+  { key: 'nhl', label: 'NHL', fullName: 'NHL', startNoun: 'puck drop' },
+  { key: 'mma', label: 'UFC', fullName: 'UFC / MMA', startNoun: 'fight start' },
+  { key: 'cfb', label: 'CFB', fullName: 'College Football', startNoun: 'kickoff' },
+  { key: 'cbb', label: 'CBB', fullName: "Men's College Basketball", startNoun: 'tipoff' },
+];
+
+type CreateMode = 'rating-ou' | 'sports' | 'custom';
 
 interface Props {
   guildId: string;
   isAdmin: boolean;
   premiumEnabled: boolean;
+  premiumStatus?: PremiumStatus;
+  premiumTrialEndsAt?: string | null;
+  premiumTrialAvailable?: boolean;
+  onPremiumUpdated?: () => void;
   watchlistExpansion: boolean;
   customBetsMode?: 'admins' | 'roles' | 'everyone';
   canCreateCustomBets?: boolean;
   canManageAllCustomBets?: boolean;
   currentUserId?: string;
+}
+
+function sportOptionKey(g: SportsGameOption): string {
+  return g.competitionId ? `${g.gameId}:${g.competitionId}` : g.gameId;
+}
+
+function sportDisplayLabel(sport: string): string {
+  if (sport === 'mma') return 'UFC';
+  return sport.toUpperCase();
 }
 
 function formatRankedTeam(name: string, rank?: number): string {
@@ -100,6 +130,10 @@ export const BettingTab: React.FC<Props> = ({
   guildId,
   isAdmin,
   premiumEnabled,
+  premiumStatus = premiumEnabled ? 'active' : 'none',
+  premiumTrialEndsAt,
+  premiumTrialAvailable = false,
+  onPremiumUpdated,
   watchlistExpansion,
   customBetsMode = 'admins',
   canCreateCustomBets = isAdmin,
@@ -116,12 +150,13 @@ export const BettingTab: React.FC<Props> = ({
   const [refreshing, setRefreshing] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [startingTrial, setStartingTrial] = useState(false);
 
   // Sportsbook Board vs My Bets view + filters
   const [boardView, setBoardView] = useState<'board' | 'my-bets'>('board');
   const [boardSearch, setBoardSearch] = useState('');
   const [boardStatus, setBoardStatus] = useState<'open' | 'closed' | 'all'>('open');
-  const [boardCategory, setBoardCategory] = useState<'all' | 'cfb' | 'cbb' | 'rating-ou' | 'custom'>('all');
+  const [boardCategory, setBoardCategory] = useState<'all' | BetCategory>('all');
   const [myBetsStatus, setMyBetsStatus] = useState<TicketStatusFilter>('open');
   const [myBetsType, setMyBetsType] = useState<TicketTypeFilter>('all');
 
@@ -142,12 +177,13 @@ export const BettingTab: React.FC<Props> = ({
       ? watchlistExpansion
         ? 'rating-ou'
         : premiumEnabled
-        ? 'cfb'
+        ? 'sports'
         : 'custom'
       : premiumEnabled
-      ? 'cfb'
+      ? 'sports'
       : 'custom'
   );
+  const [selectedSport, setSelectedSport] = useState<SportKey>('nfl');
 
   // Rating O/U form
   const [selectedItemId, setSelectedItemId] = useState<number>(0);
@@ -157,12 +193,11 @@ export const BettingTab: React.FC<Props> = ({
   const [ouOddsOver, setOuOddsOver] = useState('-110');
   const [ouOddsUnder, setOuOddsUnder] = useState('-110');
 
-  // CFB & CBB sports bet forms
-  const [cfbGames, setCfbGames] = useState<SportsGameOption[]>([]);
-  const [cbbGames, setCbbGames] = useState<SportsGameOption[]>([]);
-  const [cfbLoaded, setCfbLoaded] = useState(false);
-  const [cbbLoaded, setCbbLoaded] = useState(false);
-  const [sportsLoading, setSportsLoading] = useState<'cfb' | 'cbb' | null>(null);
+  // Multi-sport games cache
+  const [sportsGamesBySport, setSportsGamesBySport] = useState<Partial<Record<SportKey, SportsGameOption[]>>>({});
+  const [loadedSports, setLoadedSports] = useState<Partial<Record<SportKey, boolean>>>({});
+  const [offseasonNotes, setOffseasonNotes] = useState<Partial<Record<SportKey, string>>>({});
+  const [sportsLoading, setSportsLoading] = useState<SportKey | null>(null);
   const [sportsError, setSportsError] = useState<string | null>(null);
   const [sportsSearch, setSportsSearch] = useState('');
   const [cfbPowerOnly, setCfbPowerOnly] = useState(true);
@@ -183,20 +218,19 @@ export const BettingTab: React.FC<Props> = ({
 
   useEffect(() => {
     if (!isAdmin && createMode === 'rating-ou') {
-      setCreateMode(premiumEnabled ? 'cfb' : 'custom');
+      setCreateMode(premiumEnabled ? 'sports' : 'custom');
     } else if (!canCreateCustom && createMode === 'custom') {
-      setCreateMode(isAdmin && watchlistExpansion ? 'rating-ou' : 'cfb');
+      setCreateMode(isAdmin && watchlistExpansion ? 'rating-ou' : 'sports');
     } else if (isAdmin && !watchlistExpansion && createMode === 'rating-ou') {
-      setCreateMode(premiumEnabled ? 'cfb' : 'custom');
+      setCreateMode(premiumEnabled ? 'sports' : 'custom');
     }
   }, [isAdmin, canCreateCustom, watchlistExpansion, premiumEnabled, createMode]);
 
   useEffect(() => {
     // Reset per-guild caches & slip when switching servers
-    setCfbGames([]);
-    setCbbGames([]);
-    setCfbLoaded(false);
-    setCbbLoaded(false);
+    setSportsGamesBySport({});
+    setLoadedSports({});
+    setOffseasonNotes({});
     setSelectedSportsGameId('');
     setSportsSearch('');
     setSportsError(null);
@@ -213,50 +247,47 @@ export const BettingTab: React.FC<Props> = ({
     setMyBetsLoaded(false);
   }, [guildId]);
 
-  const loadSportsGames = async (sport: 'cfb' | 'cbb', forceRefresh = false) => {
+  const loadSportsGames = async (sport: SportKey, forceRefresh = false) => {
     if (!premiumEnabled) return;
     setSportsLoading(sport);
     setSportsError(null);
     try {
       const qs = forceRefresh ? '?refresh=1' : '';
-      const res = await apiFetch<{ games: SportsGameOption[] }>(
+      const res = await apiFetch<{ games: SportsGameOption[]; offseason?: boolean; message?: string }>(
         `/api/guilds/${guildId}/sports/${sport}/games${qs}`
       );
-      const list = res.games || [];
-      if (sport === 'cfb') {
-        setCfbGames(list);
-        setCfbLoaded(true);
-      } else {
-        setCbbGames(list);
-        setCbbLoaded(true);
-      }
+      setSportsGamesBySport((prev) => ({ ...prev, [sport]: res.games || [] }));
+      setLoadedSports((prev) => ({ ...prev, [sport]: true }));
+      setOffseasonNotes((prev) => ({
+        ...prev,
+        [sport]: res.offseason ? res.message || `${sportDisplayLabel(sport)} is currently in the offseason.` : '',
+      }));
     } catch (e: any) {
-      setSportsError(e.message || `Failed to load ${sport.toUpperCase()} games.`);
+      setSportsError(e.message || `Failed to load ${sportDisplayLabel(sport)} matchups.`);
     } finally {
       setSportsLoading(null);
     }
   };
 
   useEffect(() => {
-    if (!premiumEnabled) return;
-    if (createMode === 'cfb' && !cfbLoaded) {
-      loadSportsGames('cfb', false);
-    } else if (createMode === 'cbb' && !cbbLoaded) {
-      loadSportsGames('cbb', false);
+    if (!premiumEnabled || createMode !== 'sports') return;
+    if (!loadedSports[selectedSport]) {
+      loadSportsGames(selectedSport, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [createMode, guildId, premiumEnabled, cfbLoaded, cbbLoaded]);
+  }, [createMode, selectedSport, guildId, premiumEnabled, loadedSports]);
 
-  const activeSportsGames = createMode === 'cfb' ? cfbGames : cbbGames;
+  const activeSportMeta = SPORT_TABS.find((t) => t.key === selectedSport) || SPORT_TABS[0];
+  const activeSportsGames = sportsGamesBySport[selectedSport] || [];
 
   const filteredSportsGames = useMemo(() => {
-    if (createMode !== 'cfb' && createMode !== 'cbb') return [];
+    if (createMode !== 'sports') return [];
     const q = sportsSearch.trim().toLowerCase();
     return activeSportsGames.filter((g) => {
-      if (createMode === 'cfb' && cfbPowerOnly && !g.isPowerConf) {
+      if (selectedSport === 'cfb' && cfbPowerOnly && !g.isPowerConf) {
         return false;
       }
-      if (createMode === 'cbb' && cbbTop25Only) {
+      if (selectedSport === 'cbb' && cbbTop25Only) {
         const isRanked =
           (g.homeRank && g.homeRank >= 1 && g.homeRank <= 25) ||
           (g.awayRank && g.awayRank >= 1 && g.awayRank <= 25);
@@ -266,6 +297,8 @@ export const BettingTab: React.FC<Props> = ({
       const hay = [
         g.awayTeam,
         g.homeTeam,
+        g.eventName || '',
+        g.weightClass || '',
         g.awayConference || '',
         g.homeConference || '',
         g.formattedSpread || '',
@@ -275,43 +308,66 @@ export const BettingTab: React.FC<Props> = ({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [activeSportsGames, createMode, sportsSearch, cfbPowerOnly, cbbTop25Only]);
+  }, [activeSportsGames, createMode, selectedSport, sportsSearch, cfbPowerOnly, cbbTop25Only]);
 
   useEffect(() => {
-    if (createMode !== 'cfb' && createMode !== 'cbb') return;
+    if (createMode !== 'sports') return;
     if (filteredSportsGames.length === 0) {
       setSelectedSportsGameId('');
       return;
     }
-    if (!filteredSportsGames.some((g) => g.gameId === selectedSportsGameId)) {
-      setSelectedSportsGameId(filteredSportsGames[0].gameId);
+    if (!filteredSportsGames.some((g) => sportOptionKey(g) === selectedSportsGameId)) {
+      setSelectedSportsGameId(sportOptionKey(filteredSportsGames[0]));
     }
   }, [filteredSportsGames, selectedSportsGameId, createMode]);
 
   const selectedSportsGame = useMemo(
-    () => filteredSportsGames.find((g) => g.gameId === selectedSportsGameId) || null,
+    () => filteredSportsGames.find((g) => sportOptionKey(g) === selectedSportsGameId) || null,
     [filteredSportsGames, selectedSportsGameId]
   );
 
-  const handleCreateSportsBet = async (sport: 'cfb' | 'cbb', betType: 'ats' | 'moneyline') => {
+  const handleStartTrial = async () => {
+    setStartingTrial(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await apiFetch<{ premiumTrialEndsAt: string }>(
+        `/api/guilds/${guildId}/premium/start-trial`,
+        { method: 'POST' }
+      );
+      const endLabel = new Date(res.premiumTrialEndsAt).toLocaleDateString();
+      setBanner(`14-Day All-Sports Premium trial activated! Full access enabled until ${endLabel}.`);
+      onPremiumUpdated?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to activate trial');
+    } finally {
+      setStartingTrial(false);
+    }
+  };
+
+  const handleCreateSportsBet = async (sport: SportKey, betType: 'ats' | 'moneyline') => {
     if (!selectedSportsGame) return;
     setPostingSportsBet(betType);
     setError(null);
     setBanner(null);
     try {
       const res = await apiFetch<{ bet: { ID: number; Description: string } }>(
-        `/api/guilds/${guildId}/bets/${sport}`,
+        `/api/guilds/${guildId}/sports/${sport}/bets`,
         {
           method: 'POST',
           body: JSON.stringify({
             gameId: selectedSportsGame.gameId,
+            competitionId: selectedSportsGame.competitionId || undefined,
             betType,
           }),
         }
       );
-      const label = betType === 'moneyline' ? 'Moneyline' : 'ATS';
+      const label = betType === 'moneyline' ? 'Moneyline' : 'Spread';
+      const matchup = selectedSportsGame.isCombat
+        ? `${selectedSportsGame.homeTeam} vs ${selectedSportsGame.awayTeam}`
+        : `${selectedSportsGame.awayTeam} @ ${selectedSportsGame.homeTeam}`;
       setBanner(
-        `Posted ${sport.toUpperCase()} ${label} bet (#${res.bet.ID}) for ${selectedSportsGame.awayTeam} @ ${selectedSportsGame.homeTeam} to Discord!`
+        `Posted ${sportDisplayLabel(sport)} ${label} bet (#${res.bet.ID}) for ${matchup} to Discord!`
       );
       await Promise.all([load(), loadSportsGames(sport, false)]);
     } catch (err: any) {
@@ -559,8 +615,11 @@ export const BettingTab: React.FC<Props> = ({
     }
   };
 
-  const classifyBet = (bet: BetDTO): 'cfb' | 'cbb' | 'rating-ou' | 'custom' => {
+  const classifyBet = (bet: BetDTO): BetCategory => {
     if (bet.watchlistItemId && bet.ratingOverUnder) return 'rating-ou';
+    if (bet.sport && ['nfl', 'nba', 'mlb', 'nhl', 'mma', 'cfb', 'cbb'].includes(bet.sport)) {
+      return bet.sport as SportKey;
+    }
     if (bet.cfbdId) return 'cfb';
     if (bet.espnId) return 'cbb';
     return 'custom';
@@ -793,7 +852,17 @@ export const BettingTab: React.FC<Props> = ({
   }, [slipLegs]);
 
   const categoryCounts = useMemo(() => {
-    const counts = { cfb: 0, cbb: 0, 'rating-ou': 0, custom: 0 };
+    const counts: Record<BetCategory, number> = {
+      nfl: 0,
+      nba: 0,
+      mlb: 0,
+      nhl: 0,
+      mma: 0,
+      cfb: 0,
+      cbb: 0,
+      'rating-ou': 0,
+      custom: 0,
+    };
     for (const b of bets) {
       const isOpen = isBetOpen(b);
       if (boardStatus === 'open' && !isOpen) continue;
@@ -854,22 +923,27 @@ export const BettingTab: React.FC<Props> = ({
         <div className="pf-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="pf-micro text-primary-400">
-                {createMode === 'cfb' || createMode === 'cbb'
-                  ? 'College Sports • Auto-Close & Auto-Resolve'
-                  : createMode === 'custom' && !isAdmin
-                  ? customBetsMode === 'roles'
-                    ? 'Designated Bet Manager'
-                    : 'Community Custom Bets'
-                  : 'Admin Controls'}
+              <div className="pf-micro text-primary-400 flex items-center gap-2">
+                <span>
+                  {createMode === 'sports'
+                    ? 'All-Sports • Auto-Close & Auto-Resolve'
+                    : createMode === 'custom' && !isAdmin
+                    ? customBetsMode === 'roles'
+                      ? 'Designated Bet Manager'
+                      : 'Community Custom Bets'
+                    : 'Admin Controls'}
+                </span>
+                {createMode === 'sports' && premiumStatus === 'trial' && premiumTrialEndsAt && (
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-100 dark:bg-pf-heat/20 text-amber-900 dark:text-amber-300">
+                    14-Day Trial • Ends {new Date(premiumTrialEndsAt).toLocaleDateString()}
+                  </span>
+                )}
               </div>
               <h3 className="pf-display text-base font-bold mt-0.5">
                 {createMode === 'rating-ou'
                   ? 'Movie Rating Over/Under Bet'
-                  : createMode === 'cfb'
-                  ? 'College Football (CFB) Bet'
-                  : createMode === 'cbb'
-                  ? 'College Basketball (CBB) Bet'
+                  : createMode === 'sports'
+                  ? `${activeSportMeta.fullName} Bet`
                   : 'Create Custom Bet'}
               </h3>
             </div>
@@ -889,25 +963,13 @@ export const BettingTab: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   setSportsSearch('');
-                  setCreateMode('cfb');
+                  setCreateMode('sports');
                 }}
                 className={`justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
-                  createMode === 'cfb' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  createMode === 'sports' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
                 }`}
               >
-                {!premiumEnabled ? <Lock className="w-3 h-3 shrink-0" /> : <Trophy className="w-3.5 h-3.5 shrink-0" />} CFB
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSportsSearch('');
-                  setCreateMode('cbb');
-                }}
-                className={`justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
-                  createMode === 'cbb' ? 'bg-primary-500 text-white' : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-                }`}
-              >
-                {!premiumEnabled ? <Lock className="w-3 h-3 shrink-0" /> : <Trophy className="w-3.5 h-3.5 shrink-0" />} CBB
+                {!premiumEnabled ? <Lock className="w-3 h-3 shrink-0" /> : <Trophy className="w-3.5 h-3.5 shrink-0" />} Live Sports
               </button>
               {canCreateCustom && (
                 <button
@@ -923,22 +985,70 @@ export const BettingTab: React.FC<Props> = ({
             </div>
           </div>
 
-          {createMode === 'cfb' || createMode === 'cbb' ? (
+          {createMode === 'sports' ? (
             !premiumEnabled ? (
-              <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 flex items-start gap-3 text-xs text-[var(--pf-muted)]">
-                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-primary-400" />
-                <div>
-                  <div className="font-semibold text-[var(--pf-text)]">Premium Subscription Required</div>
-                  <p className="mt-0.5">
-                    Live {createMode.toUpperCase()} spreads, moneylines, and automatic game-time closing &amp; settlement require a Premium server subscription.
-                  </p>
+              <div className="rounded-lg border border-primary-500/30 bg-[var(--pf-card-alt)] p-4 space-y-3 text-xs text-[var(--pf-muted)]">
+                <div className="flex items-start gap-3">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5 text-primary-400" />
+                  <div className="space-y-1">
+                    <div className="font-semibold text-sm text-[var(--pf-text)]">
+                      All-Sports Premium Subscription ($4.99/mo per server)
+                    </div>
+                    <p className="leading-relaxed">
+                      Unlock live spreads &amp; moneylines, automatic start-time locking, automatic payouts, push refunds, and auto-bet team &amp; UFC Main Event subscriptions across{' '}
+                      <strong className="text-[var(--pf-text)]">NFL, NBA, MLB, NHL, UFC, CFB &amp; CBB</strong> — 100% imaginary points.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-7">
+                  {isAdmin && premiumTrialAvailable && (
+                    <button
+                      type="button"
+                      disabled={startingTrial}
+                      onClick={() => void handleStartTrial()}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-pf-win hover:bg-green-700 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {startingTrial ? 'Activating Trial...' : 'Start 14-Day Free Trial'}
+                    </button>
+                  )}
+                  <a
+                    href={BOT_DISCOVERY_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
+                  >
+                    Subscribe on Discord ($4.99/mo) <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                  {!isAdmin && premiumTrialAvailable && (
+                    <span className="text-[11px] text-[var(--pf-muted)]">
+                      Ask a server admin to activate this server&apos;s free 14-day trial!
+                    </span>
+                  )}
                 </div>
               </div>
             ) : (
               <div className="space-y-3.5">
-                <p className="text-xs text-[var(--pf-muted)]">
-                  Pick an upcoming {createMode === 'cfb' ? 'College Football' : "Men's College Basketball"} game and post an ATS (Spread) or Moneyline bet straight to your server&apos;s Betting Channel. Bets auto-close at {createMode === 'cfb' ? 'kickoff' : 'tipoff'} and auto-resolve when final.
-                </p>
+                {/* Sport Selector Pills */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {SPORT_TABS.map((sp) => (
+                    <button
+                      key={sp.key}
+                      type="button"
+                      onClick={() => {
+                        setSportsSearch('');
+                        setSelectedSport(sp.key);
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        selectedSport === sp.key
+                          ? 'border-primary-500 bg-primary-500 text-white'
+                          : 'border-[var(--pf-border)] bg-[var(--pf-card-alt)] text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                      }`}
+                    >
+                      {sp.label}
+                    </button>
+                  ))}
+                </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
                   <div className="relative w-full sm:flex-1 sm:min-w-[200px]">
@@ -947,7 +1057,9 @@ export const BettingTab: React.FC<Props> = ({
                       value={sportsSearch}
                       onChange={(e) => setSportsSearch(e.target.value)}
                       placeholder={
-                        createMode === 'cfb'
+                        selectedSport === 'mma'
+                          ? 'Filter by fighter, card, or weight class...'
+                          : selectedSport === 'cfb'
                           ? 'Filter by team or conference...'
                           : 'Filter by team or broadcast...'
                       }
@@ -955,7 +1067,7 @@ export const BettingTab: React.FC<Props> = ({
                     />
                   </div>
 
-                  {createMode === 'cfb' ? (
+                  {selectedSport === 'cfb' && (
                     <div className="inline-flex rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs">
                       <button
                         type="button"
@@ -976,7 +1088,9 @@ export const BettingTab: React.FC<Props> = ({
                         All FBS
                       </button>
                     </div>
-                  ) : (
+                  )}
+
+                  {selectedSport === 'cbb' && (
                     <div className="inline-flex rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs">
                       <button
                         type="button"
@@ -1002,11 +1116,11 @@ export const BettingTab: React.FC<Props> = ({
                   {isAdmin && (
                     <button
                       type="button"
-                      disabled={sportsLoading === createMode}
-                      onClick={() => loadSportsGames(createMode, true)}
+                      disabled={sportsLoading === selectedSport}
+                      onClick={() => loadSportsGames(selectedSport, true)}
                       className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 px-3 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${sportsLoading === createMode ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 ${sportsLoading === selectedSport ? 'animate-spin' : ''}`} />
                       Refresh Lines
                     </button>
                   )}
@@ -1018,23 +1132,27 @@ export const BettingTab: React.FC<Props> = ({
                   </div>
                 )}
 
-                {sportsLoading === createMode && activeSportsGames.length === 0 ? (
+                {sportsLoading === selectedSport && activeSportsGames.length === 0 ? (
                   <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-4 py-6 text-center text-xs text-[var(--pf-muted)]">
-                    Loading upcoming {createMode.toUpperCase()} games &amp; odds...
+                    Loading upcoming {activeSportMeta.label} matchups &amp; odds...
                   </div>
-                ) : activeSportsGames.length === 0 ? (
+                ) : offseasonNotes[selectedSport] ? (
                   <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-4 py-6 text-center text-xs text-[var(--pf-muted)]">
-                    No upcoming {createMode.toUpperCase()} games with posted betting lines are available right now.
+                    {offseasonNotes[selectedSport]} Try another in-season sport above!
+                  </div>
+                ) : sportsError && activeSportsGames.length === 0 ? null : activeSportsGames.length === 0 ? (
+                  <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-4 py-6 text-center text-xs text-[var(--pf-muted)]">
+                    No upcoming {activeSportMeta.label} matchups with posted betting lines are available right now.
                   </div>
                 ) : (
                   <>
                     <div>
                       <div className="flex items-center justify-between text-xs mb-1">
                         <label className="font-medium">
-                          Select {createMode.toUpperCase()} Game
+                          Select {activeSportMeta.label} {selectedSport === 'mma' ? 'Fight' : 'Game'}
                         </label>
                         <span className="text-[var(--pf-muted)]">
-                          Showing {filteredSportsGames.length} of {activeSportsGames.length} game(s)
+                          Showing {filteredSportsGames.length} of {activeSportsGames.length} matchup(s)
                         </span>
                       </div>
                       <select
@@ -1044,9 +1162,10 @@ export const BettingTab: React.FC<Props> = ({
                         className="pf-input w-full px-3 py-2 text-sm"
                       >
                         {filteredSportsGames.length === 0 ? (
-                          <option value="">No games match your filter</option>
+                          <option value="">No matchups match your filter</option>
                         ) : (
                           filteredSportsGames.map((g) => {
+                            const key = sportOptionKey(g);
                             const away = formatRankedTeam(g.awayTeam, g.awayRank);
                             const home = formatRankedTeam(g.homeTeam, g.homeRank);
                             const timeLabel = formatShortGameTime(g.startTime);
@@ -1056,9 +1175,12 @@ export const BettingTab: React.FC<Props> = ({
                             ]
                               .filter(Boolean)
                               .join(', ');
+                            const title = g.isCombat
+                              ? `${g.isMainEvent ? '★ Main Event: ' : ''}${g.homeTeam} vs ${g.awayTeam}`
+                              : `${away} @ ${home}`;
                             return (
-                              <option key={g.gameId} value={g.gameId}>
-                                {away} @ {home}
+                              <option key={key} value={key}>
+                                {title}
                                 {g.formattedSpread ? ` — ${g.formattedSpread}` : ''}
                                 {timeLabel ? ` • ${timeLabel}` : ''}
                                 {liveTags ? ` [${liveTags}]` : ''}
@@ -1072,81 +1194,93 @@ export const BettingTab: React.FC<Props> = ({
                     {selectedSportsGame && (
                       <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <div className="font-semibold text-sm text-[var(--pf-text)]">
-                            {formatRankedTeam(selectedSportsGame.awayTeam, selectedSportsGame.awayRank)} @{' '}
-                            {formatRankedTeam(selectedSportsGame.homeTeam, selectedSportsGame.homeRank)}
+                          <div className="flex flex-wrap items-center gap-2 font-semibold text-sm text-[var(--pf-text)]">
+                            {selectedSportsGame.isMainEvent && (
+                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-red-500/20 text-red-500">
+                                Main Event
+                              </span>
+                            )}
+                            <span>
+                              {selectedSportsGame.isCombat
+                                ? `${selectedSportsGame.homeTeam} vs ${selectedSportsGame.awayTeam}`
+                                : `${formatRankedTeam(selectedSportsGame.awayTeam, selectedSportsGame.awayRank)} @ ${formatRankedTeam(selectedSportsGame.homeTeam, selectedSportsGame.homeRank)}`}
+                            </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 text-[var(--pf-muted)]">
+                            {selectedSportsGame.eventName && <span>{selectedSportsGame.eventName} •</span>}
+                            {selectedSportsGame.weightClass && <span>{selectedSportsGame.weightClass} •</span>}
                             <span>{new Date(selectedSportsGame.startTime).toLocaleString()}</span>
                             {selectedSportsGame.broadcast && <span>• {selectedSportsGame.broadcast}</span>}
                             {selectedSportsGame.provider && <span>• {selectedSportsGame.provider}</span>}
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                          {/* ATS Card */}
-                          <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] p-3 flex flex-col justify-between gap-3">
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs font-bold uppercase tracking-wider text-primary-400">
-                                  ATS (Spread)
-                                </span>
-                                {selectedSportsGame.existingAtsBetId && (
-                                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
-                                    Live #{selectedSportsGame.existingAtsBetId}
+                        <div className={`grid grid-cols-1 ${selectedSportsGame.isCombat ? '' : 'md:grid-cols-2'} gap-3`}>
+                          {/* ATS Card (team sports only) */}
+                          {!selectedSportsGame.isCombat && (
+                            <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] p-3 flex flex-col justify-between gap-3">
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-bold uppercase tracking-wider text-primary-400">
+                                    Spread (ATS)
                                   </span>
+                                  {selectedSportsGame.existingAtsBetId && (
+                                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
+                                      Live #{selectedSportsGame.existingAtsBetId}
+                                    </span>
+                                  )}
+                                </div>
+                                {selectedSportsGame.spread != null &&
+                                selectedSportsGame.homeSpreadOption &&
+                                selectedSportsGame.awaySpreadOption ? (
+                                  <div className="text-xs space-y-1">
+                                    <div className="flex items-center justify-between">
+                                      <span className="font-medium">1. {selectedSportsGame.homeSpreadOption}</span>
+                                      <span className="font-mono text-[var(--pf-muted)]">
+                                        {formatOdds(selectedSportsGame.homeSpreadOdds)}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between">
+                                      <span className="font-medium">2. {selectedSportsGame.awaySpreadOption}</span>
+                                      <span className="font-mono text-[var(--pf-muted)]">
+                                        {formatOdds(selectedSportsGame.awaySpreadOdds)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="text-xs text-[var(--pf-muted)] py-1">
+                                    No point spread available for this game.
+                                  </div>
                                 )}
                               </div>
-                              {selectedSportsGame.spread != null &&
-                              selectedSportsGame.homeSpreadOption &&
-                              selectedSportsGame.awaySpreadOption ? (
-                                <div className="text-xs space-y-1">
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-medium">1. {selectedSportsGame.homeSpreadOption}</span>
-                                    <span className="font-mono text-[var(--pf-muted)]">
-                                      {formatOdds(selectedSportsGame.homeSpreadOdds)}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-medium">2. {selectedSportsGame.awaySpreadOption}</span>
-                                    <span className="font-mono text-[var(--pf-muted)]">
-                                      {formatOdds(selectedSportsGame.awaySpreadOdds)}
-                                    </span>
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="text-xs text-[var(--pf-muted)] py-1">
-                                  No point spread available for this game.
-                                </div>
-                              )}
+                              <button
+                                type="button"
+                                disabled={
+                                  selectedSportsGame.spread == null ||
+                                  Boolean(selectedSportsGame.existingAtsBetId) ||
+                                  postingSportsBet !== null
+                                }
+                                onClick={() => handleCreateSportsBet(selectedSport, 'ats')}
+                                className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold py-2 px-3 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                {selectedSportsGame.existingAtsBetId
+                                  ? `Spread Bet Already Live (#${selectedSportsGame.existingAtsBetId})`
+                                  : selectedSportsGame.spread == null
+                                  ? 'Spread Unavailable'
+                                  : postingSportsBet === 'ats'
+                                  ? 'Posting Spread Bet...'
+                                  : 'Post Spread Bet to Discord'}
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              disabled={
-                                selectedSportsGame.spread == null ||
-                                Boolean(selectedSportsGame.existingAtsBetId) ||
-                                postingSportsBet !== null
-                              }
-                              onClick={() => handleCreateSportsBet(createMode, 'ats')}
-                              className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold py-2 px-3 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              {selectedSportsGame.existingAtsBetId
-                                ? `ATS Bet Already Live (#${selectedSportsGame.existingAtsBetId})`
-                                : selectedSportsGame.spread == null
-                                ? 'Spread Unavailable'
-                                : postingSportsBet === 'ats'
-                                ? 'Posting ATS Bet...'
-                                : 'Post ATS Bet to Discord'}
-                            </button>
-                          </div>
+                          )}
 
                           {/* Moneyline Card */}
                           <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] p-3 flex flex-col justify-between gap-3">
                             <div className="space-y-1.5">
                               <div className="flex items-center justify-between">
                                 <span className="text-xs font-bold uppercase tracking-wider text-green-400">
-                                  Moneyline
+                                  {selectedSportsGame.isCombat ? 'Fight Winner (Moneyline)' : 'Moneyline'}
                                 </span>
                                 {selectedSportsGame.existingMlBetId && (
                                   <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
@@ -1172,7 +1306,7 @@ export const BettingTab: React.FC<Props> = ({
                                 </div>
                               ) : (
                                 <div className="text-xs text-[var(--pf-muted)] py-1">
-                                  No moneyline odds available for this game.
+                                  No moneyline odds available for this matchup.
                                 </div>
                               )}
                             </div>
@@ -1184,7 +1318,7 @@ export const BettingTab: React.FC<Props> = ({
                                 Boolean(selectedSportsGame.existingMlBetId) ||
                                 postingSportsBet !== null
                               }
-                              onClick={() => handleCreateSportsBet(createMode, 'moneyline')}
+                              onClick={() => handleCreateSportsBet(selectedSport, 'moneyline')}
                               className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-pf-win hover:bg-green-700 text-white text-xs font-semibold py-2 px-3 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                             >
                               <Plus className="w-3.5 h-3.5" />
@@ -1194,6 +1328,8 @@ export const BettingTab: React.FC<Props> = ({
                                 ? 'Moneyline Unavailable'
                                 : postingSportsBet === 'moneyline'
                                 ? 'Posting Moneyline...'
+                                : selectedSportsGame.isCombat
+                                ? 'Post UFC Fight Bet to Discord'
                                 : 'Post Moneyline Bet to Discord'}
                             </button>
                           </div>
@@ -1528,11 +1664,18 @@ export const BettingTab: React.FC<Props> = ({
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px] py-0.5">
                 {([
                   ['all', 'All Markets'],
+                  ['nfl', `NFL${categoryCounts.nfl ? ` (${categoryCounts.nfl})` : ''}`],
+                  ['nba', `NBA${categoryCounts.nba ? ` (${categoryCounts.nba})` : ''}`],
+                  ['mlb', `MLB${categoryCounts.mlb ? ` (${categoryCounts.mlb})` : ''}`],
+                  ['nhl', `NHL${categoryCounts.nhl ? ` (${categoryCounts.nhl})` : ''}`],
+                  ['mma', `UFC${categoryCounts.mma ? ` (${categoryCounts.mma})` : ''}`],
                   ['cfb', `CFB${categoryCounts.cfb ? ` (${categoryCounts.cfb})` : ''}`],
                   ['cbb', `CBB${categoryCounts.cbb ? ` (${categoryCounts.cbb})` : ''}`],
                   ['rating-ou', `Movie O/U${categoryCounts['rating-ou'] ? ` (${categoryCounts['rating-ou']})` : ''}`],
                   ['custom', `Custom${categoryCounts.custom ? ` (${categoryCounts.custom})` : ''}`],
-                ] as Array<['all' | 'cfb' | 'cbb' | 'rating-ou' | 'custom', string]>).map(([cat, label]) => (
+                ] as Array<['all' | BetCategory, string]>)
+                  .filter(([cat]) => cat === 'all' || cat === 'custom' || cat === 'rating-ou' || boardCategory === cat || categoryCounts[cat as BetCategory] > 0)
+                  .map(([cat, label]) => (
                   <button
                     key={cat}
                     type="button"
@@ -1631,10 +1774,9 @@ export const BettingTab: React.FC<Props> = ({
               <div className="space-y-3">
                 {filteredBoardBets.map((bet) => {
                   const isOpen = isBetOpen(bet);
-                  const isRatingOU = Boolean(bet.watchlistItemId && bet.ratingOverUnder);
-                  const isCFB = Boolean(bet.cfbdId);
-                  const isCBB = Boolean(bet.espnId);
-                  const isSports = isCFB || isCBB;
+                  const cat = classifyBet(bet);
+                  const isRatingOU = cat === 'rating-ou';
+                  const isSports = cat !== 'custom' && cat !== 'rating-ou';
                   const canResolveCustom =
                     !isSports &&
                     !isRatingOU &&
@@ -1673,14 +1815,17 @@ export const BettingTab: React.FC<Props> = ({
                               Rating O/U
                             </span>
                           )}
-                          {isCFB && (
-                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400">
-                              CFB
-                            </span>
-                          )}
-                          {isCBB && (
-                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
-                              CBB
+                          {isSports && (
+                            <span
+                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                cat === 'mma'
+                                  ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                                  : cat === 'cbb'
+                                  ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                                  : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                              }`}
+                            >
+                              {sportDisplayLabel(cat)}
                             </span>
                           )}
                           {!isRatingOU && !isSports && (
@@ -1765,7 +1910,7 @@ export const BettingTab: React.FC<Props> = ({
                               {isSports ? (
                                 isOpen ? (
                                   <span>
-                                    Closes at {isCFB ? 'kickoff' : 'tipoff'}: {new Date(bet.closesAt).toLocaleString()} • Auto-resolves when final
+                                    Closes at {SPORT_TABS.find((t) => t.key === cat)?.startNoun || 'start'}: {new Date(bet.closesAt).toLocaleString()} • Auto-resolves when final
                                   </span>
                                 ) : (
                                   <span>Game in progress — auto-resolves when final</span>

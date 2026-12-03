@@ -42,16 +42,28 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 		extService.ListCFBGames(s, i, db)
 	case "create-cfb-bet":
 		betService.CreateCFBBetSelector(s, i, db)
+	case "list-cbb-games":
+		extService.ListCBBGames(s, i, db)
+	case "create-cbb-bet":
+		betService.CreateCBBBetSelector(s, i, db)
+	case "sports-lines":
+		sport := ""
+		if opts := i.ApplicationCommandData().Options; len(opts) > 0 {
+			sport = opts[0].StringValue()
+		}
+		extService.ListSportsGames(s, i, db, sport)
+	case "sports-bet":
+		sport := ""
+		if opts := i.ApplicationCommandData().Options; len(opts) > 0 {
+			sport = opts[0].StringValue()
+		}
+		betService.CreateSportsBetSelector(s, i, db, sport)
 	case "set-betting-channel":
 		guildService.SetBettingChannel(s, i, db)
 	case "set-points-per-message":
 		guildService.SetPointsPerMessage(s, i, db)
 	case "set-starting-points":
 		guildService.SetStartingPoints(s, i, db)
-	case "list-cbb-games":
-		extService.ListCBBGames(s, i, db)
-	case "create-cbb-bet":
-		betService.CreateCBBBetSelector(s, i, db)
 	case "subscribe-to-team":
 		interactionService.TeamSubscriptionMessage(s, i, db)
 	case "create-parlay":
@@ -97,11 +109,13 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 		{"set-betting-channel", "Set the current channel as the main channel for payouts", true, false},
 		{"set-points-per-message", "Set the amount of points users get per message", true, false},
 		{"set-starting-points", "Set the amount of points new users start with", true, false},
+		{"sports-bet", "Create an automated bet for NFL, NBA, MLB, NHL, UFC, CFB, or CBB", false, true},
+		{"sports-lines", "List upcoming games & live lines for NFL, NBA, MLB, NHL, UFC, CFB, or CBB", false, true},
 		{"list-cfb-games", "List this week's CFB games and their current lines", false, true},
 		{"list-cbb-games", "List the currently open CBB games", false, true},
 		{"create-cfb-bet", "Create a new College Football bet", false, true},
 		{"create-cbb-bet", "Create a new College Basketball bet", false, true},
-		{"subscribe-to-team", "Choose a College team to subscribe to all CFB & CBB events for", true, true},
+		{"subscribe-to-team", "Manage auto-bet team & UFC Main Event subscriptions (up to 2 teams/sport)", true, true},
 		{"toggle-card-drawing", "Toggle card drawing on/off for this server", true, false},
 		{"watchlist", "Manage server and cross-server personal movie/TV watchlists", false, false},
 	}
@@ -150,10 +164,55 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 }
 
 func RegisterCommands(s *discordgo.Session) error {
+	sportChoices := []*discordgo.ApplicationCommandOptionChoice{
+		{Name: "NFL", Value: "nfl"},
+		{Name: "NBA", Value: "nba"},
+		{Name: "MLB", Value: "mlb"},
+		{Name: "NHL", Value: "nhl"},
+		{Name: "UFC / MMA", Value: "mma"},
+		{Name: "College Football (CFB)", Value: "cfb"},
+		{Name: "College Basketball (CBB)", Value: "cbb"},
+	}
+
+	subSportChoices := []*discordgo.ApplicationCommandOptionChoice{
+		{Name: "NFL", Value: "nfl"},
+		{Name: "NBA", Value: "nba"},
+		{Name: "MLB", Value: "mlb"},
+		{Name: "NHL", Value: "nhl"},
+		{Name: "College (CFB & CBB)", Value: "college"},
+		{Name: "UFC (Main Event Only)", Value: "mma"},
+	}
+
 	commands := []*discordgo.ApplicationCommand{
 		{
 			Name:        "help",
 			Description: "Show all available commands and their descriptions",
+		},
+		{
+			Name:        "sports-bet",
+			Description: "★ Create an automated sports bet (NFL, NBA, MLB, NHL, UFC, CFB, CBB) (PREMIUM)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Name:        "sport",
+					Description: "Sport to browse matchups for",
+					Type:        discordgo.ApplicationCommandOptionString,
+					Required:    true,
+					Choices:     sportChoices,
+				},
+			},
+		},
+		{
+			Name:        "sports-lines",
+			Description: "★ List upcoming games & live lines for any supported sport (PREMIUM)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Name:        "sport",
+					Description: "Sport to list lines for",
+					Type:        discordgo.ApplicationCommandOptionString,
+					Required:    true,
+					Choices:     sportChoices,
+				},
+			},
 		},
 		{
 			Name:        "list-cfb-games",
@@ -278,7 +337,16 @@ func RegisterCommands(s *discordgo.Session) error {
 		},
 		{
 			Name:        "subscribe-to-team",
-			Description: "★ Choose a College team to subscribe to all CFB & CBB events for (PREMIUM)",
+			Description: "★ Manage auto-bet team & UFC Main Event subscriptions (max 2 teams/sport) (PREMIUM)",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Name:        "sport",
+					Description: "Sport to subscribe to (omit to manage current subscriptions)",
+					Type:        discordgo.ApplicationCommandOptionString,
+					Required:    false,
+					Choices:     subSportChoices,
+				},
+			},
 		},
 		{
 			Name:        "create-parlay",

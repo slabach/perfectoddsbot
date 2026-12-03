@@ -23,18 +23,24 @@ import (
 )
 
 var (
-	ErrPremiumRequired        = errors.New("your server must have a Premium subscription to use CFB & CBB betting")
+	ErrPremiumRequired        = errors.New("your server must have a Premium subscription (or active 14-day trial) to use automated sports betting")
 	ErrSportsBetAlreadyExists = errors.New("a bet of this type already exists for this game")
 )
 
 const (
-	sportsCacheTTL          = 2 * time.Minute
-	sportsRefreshCooldown   = 30 * time.Second
+	sportsCacheTTL        = 2 * time.Minute
+	sportsRefreshCooldown = 30 * time.Second
 )
 
 type SportsGameOption struct {
-	Sport            string    `json:"sport"` // "cfb" or "cbb"
+	Sport            string    `json:"sport"` // "nfl", "nba", "mlb", "nhl", "mma", "cfb", "cbb"
 	GameID           string    `json:"gameId"`
+	CompetitionID    string    `json:"competitionId,omitempty"`
+	EventName        string    `json:"eventName,omitempty"`
+	WeightClass      string    `json:"weightClass,omitempty"`
+	IsMainEvent      bool      `json:"isMainEvent,omitempty"`
+	IsCombat         bool      `json:"isCombat,omitempty"`
+	SupportsSpread   bool      `json:"supportsSpread"`
 	HomeTeam         string    `json:"homeTeam"`
 	AwayTeam         string    `json:"awayTeam"`
 	HomeConference   string    `json:"homeConference,omitempty"`
@@ -63,19 +69,21 @@ type sportsCacheEntry struct {
 }
 
 var (
-	sportsCacheMu  sync.RWMutex
-	cfbGamesCache  sportsCacheEntry
-	cbbGamesCache  sportsCacheEntry
-	cfbFetchMu     sync.Mutex
-	cbbFetchMu     sync.Mutex
-	sportsCreateMu sync.Map // map[string]*sync.Mutex keyed by guild:sport:gameId:betType
+	sportsCacheMu    sync.RWMutex
+	sportsGamesCache = make(map[string]sportsCacheEntry)
+	sportsFetchMu    sync.Map // map[string]*sync.Mutex keyed by sport
+	sportsCreateMu   sync.Map // map[string]*sync.Mutex keyed by guild:sport:gameId:compId:betType
 )
 
-func lockSportsBetCreation(key string) func() {
-	raw, _ := sportsCreateMu.LoadOrStore(key, &sync.Mutex{})
+func lockSportsKey(m *sync.Map, key string) func() {
+	raw, _ := m.LoadOrStore(key, &sync.Mutex{})
 	mu := raw.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
+}
+
+func lockSportsBetCreation(key string) func() {
+	return lockSportsKey(&sportsCreateMu, key)
 }
 
 func hasValidESPNSpread(line *external.ESPN_Line) bool {
@@ -133,6 +141,7 @@ func buildCFBGameOption(game external.CFBD_BettingLines, now time.Time) (*Sports
 	opt := &SportsGameOption{
 		Sport:            "cfb",
 		GameID:           strconv.Itoa(game.ID),
+		SupportsSpread:   true,
 		HomeTeam:         game.HomeTeam,
 		AwayTeam:         game.AwayTeam,
 		HomeConference:   game.HomeConference,
@@ -158,7 +167,7 @@ func buildCFBGameOption(game external.CFBD_BettingLines, now time.Time) (*Sports
 	return opt, true
 }
 
-func extractCBBTeamsAndRanks(event external.ESPN_Event, line *external.ESPN_Line) (homeTeam, awayTeam string, homeRank, awayRank int) {
+func extractESPNTeamsAndRanks(event external.ESPN_Event, line *external.ESPN_Line) (homeTeam, awayTeam string, homeRank, awayRank int) {
 	if len(event.Competitions) == 0 {
 		return "", "", 0, 0
 	}
@@ -179,11 +188,12 @@ func extractCBBTeamsAndRanks(event external.ESPN_Event, line *external.ESPN_Line
 			rank = competitor.CuratedRank.Current
 		}
 
+		name := extService.CompetitorDisplayName(competitor)
 		if isHome {
-			homeTeam = competitor.Team.ShortDisplayName
+			homeTeam = name
 			homeRank = rank
 		} else {
-			awayTeam = competitor.Team.ShortDisplayName
+			awayTeam = name
 			awayRank = rank
 		}
 	}
@@ -194,11 +204,12 @@ func extractCBBTeamsAndRanks(event external.ESPN_Event, line *external.ESPN_Line
 			if competitor.CuratedRank.Current >= 1 && competitor.CuratedRank.Current <= 25 {
 				rank = competitor.CuratedRank.Current
 			}
+			name := extService.CompetitorDisplayName(competitor)
 			if competitor.HomeAway == "home" {
-				homeTeam = competitor.Team.ShortDisplayName
+				homeTeam = name
 				homeRank = rank
 			} else if competitor.HomeAway == "away" {
-				awayTeam = competitor.Team.ShortDisplayName
+				awayTeam = name
 				awayRank = rank
 			}
 		}
@@ -206,7 +217,7 @@ func extractCBBTeamsAndRanks(event external.ESPN_Event, line *external.ESPN_Line
 	return homeTeam, awayTeam, homeRank, awayRank
 }
 
-func buildCBBGameOption(event external.ESPN_Event, line *external.ESPN_Line, now time.Time) (*SportsGameOption, bool) {
+func buildESPNTeamGameOption(sportKey string, event external.ESPN_Event, line *external.ESPN_Line, now time.Time) (*SportsGameOption, bool) {
 	if len(event.Competitions) == 0 || line == nil {
 		return nil, false
 	}
@@ -220,7 +231,7 @@ func buildCBBGameOption(event external.ESPN_Event, line *external.ESPN_Line, now
 		return nil, false
 	}
 
-	homeTeam, awayTeam, homeRank, awayRank := extractCBBTeamsAndRanks(event, line)
+	homeTeam, awayTeam, homeRank, awayRank := extractESPNTeamsAndRanks(event, line)
 	if homeTeam == "" || awayTeam == "" {
 		return nil, false
 	}
@@ -241,8 +252,9 @@ func buildCBBGameOption(event external.ESPN_Event, line *external.ESPN_Line, now
 	}
 
 	opt := &SportsGameOption{
-		Sport:          "cbb",
+		Sport:          sportKey,
 		GameID:         event.ID,
+		SupportsSpread: true,
 		HomeTeam:       homeTeam,
 		AwayTeam:       awayTeam,
 		HomeRank:       homeRank,
@@ -274,6 +286,109 @@ func buildCBBGameOption(event external.ESPN_Event, line *external.ESPN_Line, now
 	return opt, true
 }
 
+func buildCBBGameOption(event external.ESPN_Event, line *external.ESPN_Line, now time.Time) (*SportsGameOption, bool) {
+	return buildESPNTeamGameOption("cbb", event, line, now)
+}
+
+func extractUFCFightersAndOdds(comp external.ESPN_Comp, line *external.ESPN_Line) (fighter1, fighter2 string, odds1, odds2 int) {
+	if len(comp.Competitors) < 2 {
+		return "", "", 0, 0
+	}
+
+	c0 := comp.Competitors[0]
+	c1 := comp.Competitors[1]
+	fighter1 = extService.CompetitorDisplayName(c0)
+	fighter2 = extService.CompetitorDisplayName(c1)
+
+	if line == nil {
+		return fighter1, fighter2, 0, 0
+	}
+
+	// Match athlete ref if ESPN specifies which fighter corresponds to home/away odds.
+	homeRef := line.HomeTeamOdds.Team.Ref
+	if homeRef == "" {
+		homeRef = line.HomeAthleteOdds.Athlete.Ref
+	}
+	homeML := line.HomeTeamOdds.MoneyLine
+	awayML := line.AwayTeamOdds.MoneyLine
+	if homeML == 0 {
+		homeML = line.HomeAthleteOdds.MoneyLine
+	}
+	if awayML == 0 {
+		awayML = line.AwayAthleteOdds.MoneyLine
+	}
+
+	c0Token := "/" + c0.ID
+	c1Token := "/" + c1.ID
+	if homeRef != "" && (strings.HasSuffix(homeRef, c1Token) || strings.Contains(homeRef, c1Token+"?")) {
+		return fighter1, fighter2, awayML, homeML
+	}
+	if homeRef != "" && (strings.HasSuffix(homeRef, c0Token) || strings.Contains(homeRef, c0Token+"?")) {
+		return fighter1, fighter2, homeML, awayML
+	}
+	if strings.EqualFold(c1.HomeAway, "home") && !strings.EqualFold(c0.HomeAway, "home") {
+		return fighter1, fighter2, awayML, homeML
+	}
+	return fighter1, fighter2, homeML, awayML
+}
+
+func buildUFCGameOption(event external.ESPN_Event, comp external.ESPN_Comp, isMainEvent bool, line *external.ESPN_Line, now time.Time) (*SportsGameOption, bool) {
+	if len(comp.Competitors) < 2 || line == nil {
+		return nil, false
+	}
+	if !isPreGameESPNComp(comp) {
+		return nil, false
+	}
+
+	dateStr := comp.Date
+	if strings.TrimSpace(dateStr) == "" {
+		dateStr = comp.StartDate
+	}
+	if strings.TrimSpace(dateStr) == "" {
+		dateStr = event.Date
+	}
+	startTime, err := parseCBBGameStartTime(dateStr)
+	if err != nil || !startTime.After(now) {
+		return nil, false
+	}
+
+	f1, f2, ml1, ml2 := extractUFCFightersAndOdds(comp, line)
+	if f1 == "" || f2 == "" || ml1 == 0 || ml2 == 0 {
+		return nil, false
+	}
+
+	weightClass := strings.TrimSpace(comp.Type.Text)
+	if weightClass == "" {
+		weightClass = strings.TrimSpace(comp.Type.Abbreviation)
+	}
+
+	return &SportsGameOption{
+		Sport:           "mma",
+		GameID:          event.ID,
+		CompetitionID:   comp.ID,
+		EventName:       strings.TrimSpace(event.Name),
+		WeightClass:     weightClass,
+		IsMainEvent:     isMainEvent,
+		IsCombat:        true,
+		SupportsSpread:  false,
+		HomeTeam:        f1,
+		AwayTeam:        f2,
+		StartTime:       startTime.UTC(),
+		Broadcast:       comp.Broadcast,
+		Provider:        line.Provider.Name,
+		FormattedSpread: fmt.Sprintf("%s (%s) vs %s (%s)", f1, common.FormatOdds(float64(ml1)), f2, common.FormatOdds(float64(ml2))),
+		HomeMoneyline:   &ml1,
+		AwayMoneyline:   &ml2,
+	}, true
+}
+
+func sportsBetLookupKey(gameID, compID string) string {
+	if compID != "" {
+		return gameID + ":" + compID
+	}
+	return gameID
+}
+
 func attachExistingSportsBets(db *gorm.DB, guildID string, sport string, base []SportsGameOption) []SportsGameOption {
 	out := make([]SportsGameOption, len(base))
 	copy(out, base)
@@ -281,41 +396,50 @@ func attachExistingSportsBets(db *gorm.DB, guildID string, sport string, base []
 		return out
 	}
 
-	col := "cfbd_id"
-	if sport == "cbb" {
-		col = "espn_id"
-	}
-
+	sport = extService.NormalizeSportKey(sport)
 	var existing []models.Bet
-	if err := db.Where(fmt.Sprintf("%s IS NOT NULL AND guild_id = ? AND paid = 0", col), guildID).Find(&existing).Error; err != nil {
+	var err error
+	if sport == "cfb" {
+		err = db.Where("cfbd_id IS NOT NULL AND guild_id = ? AND paid = 0", guildID).Find(&existing).Error
+	} else if sport == "cbb" {
+		err = db.Where("espn_id IS NOT NULL AND guild_id = ? AND paid = 0 AND (sport = '' OR sport = 'cbb' OR sport IS NULL)", guildID).Find(&existing).Error
+	} else {
+		err = db.Where("espn_id IS NOT NULL AND guild_id = ? AND paid = 0 AND sport = ?", guildID, sport).Find(&existing).Error
+	}
+	if err != nil {
 		return out
 	}
 
 	atsMap := make(map[string]uint)
 	mlMap := make(map[string]uint)
 	for _, b := range existing {
-		var gid string
-		if sport == "cbb" && b.EspnID != nil {
-			gid = *b.EspnID
-		} else if sport == "cfb" && b.CfbdID != nil {
+		var gid, cid string
+		if sport == "cfb" && b.CfbdID != nil {
 			gid = *b.CfbdID
+		} else if b.EspnID != nil {
+			gid = *b.EspnID
+			if b.ExternalSubID != nil {
+				cid = *b.ExternalSubID
+			}
 		}
 		if gid == "" {
 			continue
 		}
+		key := sportsBetLookupKey(gid, cid)
 		if b.Spread != nil {
-			atsMap[gid] = b.ID
+			atsMap[key] = b.ID
 		} else {
-			mlMap[gid] = b.ID
+			mlMap[key] = b.ID
 		}
 	}
 
 	for i := range out {
-		if id, ok := atsMap[out[i].GameID]; ok {
+		key := sportsBetLookupKey(out[i].GameID, out[i].CompetitionID)
+		if id, ok := atsMap[key]; ok {
 			v := id
 			out[i].ExistingATSBetID = &v
 		}
-		if id, ok := mlMap[out[i].GameID]; ok {
+		if id, ok := mlMap[key]; ok {
 			v := id
 			out[i].ExistingMLBetID = &v
 		}
@@ -325,6 +449,11 @@ func attachExistingSportsBets(db *gorm.DB, guildID string, sport string, base []
 
 func sortSportsGames(games []SportsGameOption) {
 	sort.Slice(games, func(i, j int) bool {
+		if games[i].IsCombat && games[j].IsCombat {
+			if games[i].IsMainEvent != games[j].IsMainEvent {
+				return games[i].IsMainEvent
+			}
+		}
 		if !games[i].StartTime.Equal(games[j].StartTime) {
 			return games[i].StartTime.Before(games[j].StartTime)
 		}
@@ -335,39 +464,57 @@ func sortSportsGames(games []SportsGameOption) {
 	})
 }
 
-// ListUpcomingCFBGames returns upcoming College Football games with live lines,
-// cached for 2 minutes, with live per-guild duplicate bet annotations.
-func ListUpcomingCFBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]SportsGameOption, error) {
-	now := time.Now().UTC()
-
-	tryCached := func() ([]SportsGameOption, bool) {
-		sportsCacheMu.RLock()
-		cached := cfbGamesCache
-		sportsCacheMu.RUnlock()
-		if cached.fetchedAt.IsZero() {
-			return nil, false
-		}
-		age := now.Sub(cached.fetchedAt)
-		if (!forceRefresh && age < sportsCacheTTL) || (forceRefresh && age < sportsRefreshCooldown) {
-			filtered := make([]SportsGameOption, 0, len(cached.games))
-			for _, g := range cached.games {
-				if g.StartTime.After(now) {
-					filtered = append(filtered, g)
-				}
-			}
-			return attachExistingSportsBets(db, guildID, "cfb", filtered), true
-		}
+func tryCachedSportsGames(db *gorm.DB, guildID, sportKey string, now time.Time, forceRefresh bool) ([]SportsGameOption, bool) {
+	sportsCacheMu.RLock()
+	cached, ok := sportsGamesCache[sportKey]
+	sportsCacheMu.RUnlock()
+	if !ok || cached.fetchedAt.IsZero() {
 		return nil, false
 	}
+	age := now.Sub(cached.fetchedAt)
+	if (!forceRefresh && age < sportsCacheTTL) || (forceRefresh && age < sportsRefreshCooldown) {
+		filtered := make([]SportsGameOption, 0, len(cached.games))
+		for _, g := range cached.games {
+			if g.StartTime.After(now) {
+				filtered = append(filtered, g)
+			}
+		}
+		return attachExistingSportsBets(db, guildID, sportKey, filtered), true
+	}
+	return nil, false
+}
 
-	if res, ok := tryCached(); ok {
+// ListUpcomingSportsGames returns upcoming games/fights with live odds for any supported sport.
+func ListUpcomingSportsGames(db *gorm.DB, guildID, sportKey string, forceRefresh bool) ([]SportsGameOption, error) {
+	cfg, ok := extService.GetSportConfig(sportKey)
+	if !ok {
+		return nil, fmt.Errorf("unsupported sport: %s", sportKey)
+	}
+	if cfg.Key == "cfb" {
+		return ListUpcomingCFBGames(db, guildID, forceRefresh)
+	}
+	if cfg.IsCombat {
+		return listUpcomingUFCGames(db, guildID, cfg, forceRefresh)
+	}
+	return listUpcomingESPNTeamGames(db, guildID, cfg, forceRefresh)
+}
+
+// ListUpcomingCFBGames returns upcoming College Football games with live lines,
+// strictly guarded to Aug–Feb so zero paid CFBD requests fire in the offseason.
+func ListUpcomingCFBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]SportsGameOption, error) {
+	now := time.Now().UTC()
+	if !extService.IsCFBInSeason(now) {
+		return []SportsGameOption{}, nil
+	}
+
+	if res, ok := tryCachedSportsGames(db, guildID, "cfb", now, forceRefresh); ok {
 		return res, nil
 	}
 
-	cfbFetchMu.Lock()
-	defer cfbFetchMu.Unlock()
+	unlock := lockSportsKey(&sportsFetchMu, "cfb")
+	defer unlock()
 	now = time.Now().UTC()
-	if res, ok := tryCached(); ok {
+	if res, ok := tryCachedSportsGames(db, guildID, "cfb", now, forceRefresh); ok {
 		return res, nil
 	}
 
@@ -385,65 +532,19 @@ func ListUpcomingCFBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]Spo
 	sortSportsGames(games)
 
 	sportsCacheMu.Lock()
-	cfbGamesCache = sportsCacheEntry{games: games, fetchedAt: now}
+	sportsGamesCache["cfb"] = sportsCacheEntry{games: games, fetchedAt: now}
 	sportsCacheMu.Unlock()
 
 	return attachExistingSportsBets(db, guildID, "cfb", games), nil
 }
 
-// ListUpcomingCBBGames returns today's upcoming Men's CBB games with live ESPN lines,
-// fetched concurrently via a bounded worker pool and cached for 2 minutes.
-func ListUpcomingCBBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]SportsGameOption, error) {
-	now := time.Now().UTC()
-
-	tryCached := func() ([]SportsGameOption, bool) {
-		sportsCacheMu.RLock()
-		cached := cbbGamesCache
-		sportsCacheMu.RUnlock()
-		if cached.fetchedAt.IsZero() {
-			return nil, false
-		}
-		age := now.Sub(cached.fetchedAt)
-		if (!forceRefresh && age < sportsCacheTTL) || (forceRefresh && age < sportsRefreshCooldown) {
-			filtered := make([]SportsGameOption, 0, len(cached.games))
-			for _, g := range cached.games {
-				if g.StartTime.After(now) {
-					filtered = append(filtered, g)
-				}
-			}
-			return attachExistingSportsBets(db, guildID, "cbb", filtered), true
-		}
-		return nil, false
+func collectESPNTeamGames(cfg extService.SportConfig, events []external.ESPN_Event, now time.Time) []SportsGameOption {
+	if len(events) == 0 {
+		return []SportsGameOption{}
 	}
 
-	if res, ok := tryCached(); ok {
-		return res, nil
-	}
-
-	cbbFetchMu.Lock()
-	defer cbbFetchMu.Unlock()
-	now = time.Now().UTC()
-	if res, ok := tryCached(); ok {
-		return res, nil
-	}
-
-	events, err := extService.GetCbbGames()
-	if err != nil {
-		// ESPN returns an empty events slice on off-days which GetCbbGames wraps as an error.
-		if strings.Contains(strings.ToLower(err.Error()), "unable to fetch list of cbb games") {
-			sportsCacheMu.Lock()
-			cbbGamesCache = sportsCacheEntry{games: []SportsGameOption{}, fetchedAt: now}
-			sportsCacheMu.Unlock()
-			return []SportsGameOption{}, nil
-		}
-		return nil, err
-	}
-
-	// Prefer odds embedded directly in the scoreboard response to avoid hammering
-	// sports.core.api.espn.com with dozens of concurrent per-event requests.
 	type candidateEvent struct {
-		event   external.ESPN_Event
-		eventID int
+		event external.ESPN_Event
 	}
 	games := make([]SportsGameOption, 0, len(events))
 	fallbackCandidates := make([]candidateEvent, 0)
@@ -457,24 +558,15 @@ func ListUpcomingCBBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]Spo
 		}
 		if embedded := extService.ESPNLinesFromScoreboardOdds(ev.Competitions[0].Odds); len(embedded.Items) > 0 {
 			if picked, pickErr := common.PickESPNLine(embedded); pickErr == nil && picked != nil {
-				if opt, ok := buildCBBGameOption(ev, picked, now); ok {
+				if opt, ok := buildESPNTeamGameOption(cfg.Key, ev, picked, now); ok {
 					games = append(games, *opt)
 					continue
 				}
 			}
 		}
-		evID, convErr := strconv.Atoi(ev.ID)
-		if convErr != nil {
-			continue
-		}
-		fallbackCandidates = append(fallbackCandidates, candidateEvent{event: ev, eventID: evID})
+		fallbackCandidates = append(fallbackCandidates, candidateEvent{event: ev})
 	}
 
-	// Only fall back to per-event sports.core.api.espn.com calls when the
-	// scoreboard payload itself did not include embedded odds for any game.
-	// When embedded odds are present, events without them (e.g., non-D1
-	// matchups) have no posted sportsbook lines and querying them wastes
-	// requests and risks hitting HTTP server write timeouts / ESPN WAF limits.
 	if len(games) == 0 && len(fallbackCandidates) > 0 {
 		const maxWorkers = 4
 		jobs := make(chan candidateEvent, len(fallbackCandidates))
@@ -500,7 +592,11 @@ func ListUpcomingCBBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]Spo
 					if coreBlocked.Load() {
 						continue
 					}
-					linesList, linesErr := extService.GetCbbLines(job.eventID)
+					compID := job.event.ID
+					if len(job.event.Competitions) > 0 && job.event.Competitions[0].ID != "" {
+						compID = job.event.Competitions[0].ID
+					}
+					linesList, linesErr := extService.GetESPNLines(cfg.Key, job.event.ID, compID)
 					if linesErr != nil {
 						errMsg := linesErr.Error()
 						if strings.Contains(errMsg, "HTTP 403") || strings.Contains(errMsg, "HTTP 429") {
@@ -512,7 +608,151 @@ func ListUpcomingCBBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]Spo
 					if pickErr != nil || picked == nil {
 						continue
 					}
-					if opt, ok := buildCBBGameOption(job.event, picked, now); ok {
+					if opt, ok := buildESPNTeamGameOption(cfg.Key, job.event, picked, now); ok {
+						mu.Lock()
+						games = append(games, *opt)
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	return games
+}
+
+func listUpcomingESPNTeamGames(db *gorm.DB, guildID string, cfg extService.SportConfig, forceRefresh bool) ([]SportsGameOption, error) {
+	now := time.Now().UTC()
+
+	if res, ok := tryCachedSportsGames(db, guildID, cfg.Key, now, forceRefresh); ok {
+		return res, nil
+	}
+
+	unlock := lockSportsKey(&sportsFetchMu, cfg.Key)
+	defer unlock()
+	now = time.Now().UTC()
+	if res, ok := tryCachedSportsGames(db, guildID, cfg.Key, now, forceRefresh); ok {
+		return res, nil
+	}
+
+	events, err := extService.GetESPNGames(cfg.Key)
+	if err != nil {
+		return nil, err
+	}
+
+	games := collectESPNTeamGames(cfg, events, now)
+
+	// For daily-slate sports (NBA, MLB, NHL, CBB), if today's ET slate has no remaining
+	// upcoming games with posted lines (e.g., late night after tipoff or an off-day),
+	// check tomorrow's ET slate once so the user can already see and post tomorrow's matchups.
+	if cfg.IsDaily && len(games) == 0 {
+		tomorrow := extService.EasternDateString(now.AddDate(0, 0, 1))
+		if tomorrowEvents, tErr := extService.GetESPNGamesByDate(cfg.Key, tomorrow); tErr == nil && len(tomorrowEvents) > 0 {
+			games = collectESPNTeamGames(cfg, tomorrowEvents, now)
+		}
+	}
+
+	sortSportsGames(games)
+
+	sportsCacheMu.Lock()
+	sportsGamesCache[cfg.Key] = sportsCacheEntry{games: games, fetchedAt: now}
+	sportsCacheMu.Unlock()
+
+	return attachExistingSportsBets(db, guildID, cfg.Key, games), nil
+}
+
+func listUpcomingUFCGames(db *gorm.DB, guildID string, cfg extService.SportConfig, forceRefresh bool) ([]SportsGameOption, error) {
+	now := time.Now().UTC()
+
+	if res, ok := tryCachedSportsGames(db, guildID, cfg.Key, now, forceRefresh); ok {
+		return res, nil
+	}
+
+	unlock := lockSportsKey(&sportsFetchMu, cfg.Key)
+	defer unlock()
+	now = time.Now().UTC()
+	if res, ok := tryCachedSportsGames(db, guildID, cfg.Key, now, forceRefresh); ok {
+		return res, nil
+	}
+
+	events, err := extService.GetESPNGames(cfg.Key)
+	if err != nil {
+		return nil, err
+	}
+
+	type boutCandidate struct {
+		event       external.ESPN_Event
+		comp        external.ESPN_Comp
+		isMainEvent bool
+	}
+	games := make([]SportsGameOption, 0)
+	fallback := make([]boutCandidate, 0)
+
+	for _, ev := range events {
+		mainComp, hasMain := extService.PickUFCMainEventComp(ev)
+		// Iterate reverse so main card appears first.
+		for idx := len(ev.Competitions) - 1; idx >= 0; idx-- {
+			comp := ev.Competitions[idx]
+			if len(comp.Competitors) < 2 || !isPreGameESPNComp(comp) {
+				continue
+			}
+			isMain := hasMain && comp.ID == mainComp.ID
+			if embedded := extService.ESPNLinesFromScoreboardOdds(comp.Odds); len(embedded.Items) > 0 {
+				if picked, pickErr := common.PickESPNLine(embedded); pickErr == nil && picked != nil {
+					if opt, ok := buildUFCGameOption(ev, comp, isMain, picked, now); ok {
+						games = append(games, *opt)
+						continue
+					}
+				}
+			}
+			fallback = append(fallback, boutCandidate{event: ev, comp: comp, isMainEvent: isMain})
+		}
+	}
+
+	if len(games) == 0 && len(fallback) > 0 {
+		// Cap core odds requests to the top 10 bouts (main card + featured prelims) with low concurrency
+		// so we stay well below ESPN WAF/rate-limit thresholds on sports.core.api.espn.com.
+		if len(fallback) > 10 {
+			fallback = fallback[:10]
+		}
+		const maxWorkers = 2
+		jobs := make(chan boutCandidate, len(fallback))
+		for _, c := range fallback {
+			jobs <- c
+		}
+		close(jobs)
+
+		var (
+			wg          sync.WaitGroup
+			mu          sync.Mutex
+			coreBlocked atomic.Bool
+		)
+		workerCount := maxWorkers
+		if len(fallback) < workerCount {
+			workerCount = len(fallback)
+		}
+		for w := 0; w < workerCount; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					if coreBlocked.Load() {
+						continue
+					}
+					linesList, linesErr := extService.GetESPNLines(cfg.Key, job.event.ID, job.comp.ID)
+					if linesErr != nil {
+						errMsg := linesErr.Error()
+						if strings.Contains(errMsg, "HTTP 403") || strings.Contains(errMsg, "HTTP 429") {
+							coreBlocked.Store(true)
+						}
+						continue
+					}
+					picked, pickErr := common.PickESPNLine(linesList)
+					if pickErr != nil || picked == nil {
+						continue
+					}
+					if opt, ok := buildUFCGameOption(job.event, job.comp, job.isMainEvent, picked, now); ok {
 						mu.Lock()
 						games = append(games, *opt)
 						mu.Unlock()
@@ -526,10 +766,15 @@ func ListUpcomingCBBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]Spo
 	sortSportsGames(games)
 
 	sportsCacheMu.Lock()
-	cbbGamesCache = sportsCacheEntry{games: games, fetchedAt: now}
+	sportsGamesCache[cfg.Key] = sportsCacheEntry{games: games, fetchedAt: now}
 	sportsCacheMu.Unlock()
 
-	return attachExistingSportsBets(db, guildID, "cbb", games), nil
+	return attachExistingSportsBets(db, guildID, cfg.Key, games), nil
+}
+
+// ListUpcomingCBBGames returns today's upcoming Men's CBB games with live ESPN lines.
+func ListUpcomingCBBGames(db *gorm.DB, guildID string, forceRefresh bool) ([]SportsGameOption, error) {
+	return ListUpcomingSportsGames(db, guildID, "cbb", forceRefresh)
 }
 
 func resolveSportsBetChannel(guild *models.Guild) (string, error) {
@@ -589,11 +834,37 @@ func postSportsBetToDiscord(s *discordgo.Session, db *gorm.DB, channelID string,
 	}
 }
 
+// CreateSportsBetForGuild creates an auto-closing/auto-resolving bet for any supported sport
+// and posts it to the guild's configured betting channel.
+func CreateSportsBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild, sportKey, gameID, compID, betType string, isAdmin bool) (*models.Bet, error) {
+	cfg, ok := extService.GetSportConfig(sportKey)
+	if !ok {
+		return nil, fmt.Errorf("unsupported sport: %s", sportKey)
+	}
+	if guild == nil || !guild.HasPremiumAccess() {
+		return nil, ErrPremiumRequired
+	}
+	if cfg.Key == "cfb" {
+		idInt, err := strconv.Atoi(strings.TrimSpace(gameID))
+		if err != nil || idInt <= 0 {
+			return nil, errors.New("valid CFB gameId is required")
+		}
+		return CreateCFBBetForGuild(s, db, guild, idInt, betType, isAdmin)
+	}
+	if cfg.IsCombat {
+		return createUFCBetForGuild(s, db, guild, cfg, strings.TrimSpace(gameID), strings.TrimSpace(compID), isAdmin)
+	}
+	return createESPNTeamBetForGuild(s, db, guild, cfg, strings.TrimSpace(gameID), betType, isAdmin)
+}
+
 // CreateCFBBetForGuild creates an auto-closing/auto-resolving CFB bet (ATS or Moneyline)
 // from the web portal and posts it to the guild's configured betting channel.
 func CreateCFBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild, gameID int, betType string, isAdmin bool) (*models.Bet, error) {
-	if guild == nil || !guild.PremiumEnabled {
+	if guild == nil || !guild.HasPremiumAccess() {
 		return nil, ErrPremiumRequired
+	}
+	if !extService.IsCFBInSeason(time.Now().UTC()) {
+		return nil, extService.ErrCFBOffseason
 	}
 	channelID, err := resolveSportsBetChannel(guild)
 	if err != nil {
@@ -669,6 +940,7 @@ func CreateCFBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 		Active:        true,
 		GuildID:       guild.GuildID,
 		ChannelID:     channelID,
+		Sport:         "cfb",
 		GameStartDate: &cfbdBet.StartDate,
 		CfbdID:        &cfbdIDStr,
 		AdminCreated:  isAdmin,
@@ -687,10 +959,8 @@ func CreateCFBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 	return &bet, nil
 }
 
-// CreateCBBBetForGuild creates an auto-closing/auto-resolving CBB bet (ATS or Moneyline)
-// from the web portal and posts it to the guild's configured betting channel.
-func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild, gameID int, betType string, isAdmin bool) (*models.Bet, error) {
-	if guild == nil || !guild.PremiumEnabled {
+func createESPNTeamBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild, cfg extService.SportConfig, espnIDStr, betType string, isAdmin bool) (*models.Bet, error) {
+	if guild == nil || !guild.HasPremiumAccess() {
 		return nil, ErrPremiumRequired
 	}
 	channelID, err := resolveSportsBetChannel(guild)
@@ -699,13 +969,17 @@ func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 	}
 
 	isML := strings.EqualFold(betType, "moneyline") || strings.EqualFold(betType, "ml")
-	espnIDStr := strconv.Itoa(gameID)
-	lockKey := fmt.Sprintf("%s:cbb:%s:%v", guild.GuildID, espnIDStr, isML)
+	lockKey := fmt.Sprintf("%s:%s:%s:%v", guild.GuildID, cfg.Key, espnIDStr, isML)
 	unlock := lockSportsBetCreation(lockKey)
 	defer unlock()
 
 	var existing models.Bet
 	q := db.Where("espn_id = ? AND paid = 0 AND guild_id = ?", espnIDStr, guild.GuildID)
+	if cfg.Key == "cbb" {
+		q = q.Where("(sport = '' OR sport = 'cbb' OR sport IS NULL)")
+	} else {
+		q = q.Where("sport = ?", cfg.Key)
+	}
 	if isML {
 		q = q.Where("spread IS NULL")
 	} else {
@@ -715,7 +989,22 @@ func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 		return &existing, ErrSportsBetAlreadyExists
 	}
 
-	linesList, err := extService.GetCbbLines(gameID)
+	ev, err := extService.GetESPNGame(cfg.Key, espnIDStr)
+	if err != nil {
+		return nil, err
+	}
+	if len(ev.Competitions) == 0 {
+		return nil, errors.New("no competition data available for this game")
+	}
+	if !isPreGameESPNComp(ev.Competitions[0]) {
+		return nil, errors.New("cannot create a bet for a game that has already started, been postponed, or finished")
+	}
+
+	compID := ev.Competitions[0].ID
+	if compID == "" {
+		compID = espnIDStr
+	}
+	linesList, err := extService.GetESPNLines(cfg.Key, espnIDStr, compID)
 	if err != nil {
 		return nil, err
 	}
@@ -724,18 +1013,7 @@ func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 		return nil, err
 	}
 
-	cbbEvent, err := extService.GetCbbGame(espnIDStr)
-	if err != nil {
-		return nil, err
-	}
-	if len(cbbEvent.Competitions) == 0 {
-		return nil, errors.New("no competition data available for this game")
-	}
-	if !isPreGameESPNComp(cbbEvent.Competitions[0]) {
-		return nil, errors.New("cannot create a bet for a game that has already started, been postponed, or finished")
-	}
-
-	gameStartTime, err := parseCBBGameStartTime(cbbEvent.Date)
+	gameStartTime, err := parseCBBGameStartTime(ev.Date)
 	if err != nil {
 		return nil, err
 	}
@@ -743,7 +1021,7 @@ func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 		return nil, errors.New("cannot create a bet for a game that has already started or finished")
 	}
 
-	homeTeam, awayTeam, _, _ := extractCBBTeamsAndRanks(cbbEvent, line)
+	homeTeam, awayTeam, _, _ := extractESPNTeamsAndRanks(ev, line)
 	if homeTeam == "" || awayTeam == "" {
 		return nil, errors.New("unable to identify teams for this game")
 	}
@@ -785,7 +1063,7 @@ func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 	}
 
 	desc := fmt.Sprintf("%s @ %s (%s)", awayTeam, homeTeam, formattedTime)
-	if bcast := strings.TrimSpace(cbbEvent.Competitions[0].Broadcast); bcast != "" {
+	if bcast := strings.TrimSpace(ev.Competitions[0].Broadcast); bcast != "" {
 		desc += fmt.Sprintf("\n- Broadcast: %s", bcast)
 	}
 
@@ -798,6 +1076,7 @@ func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 		Active:        true,
 		GuildID:       guild.GuildID,
 		ChannelID:     channelID,
+		Sport:         cfg.Key,
 		GameStartDate: &gameStartTime,
 		EspnID:        &espnIDStr,
 		AdminCreated:  isAdmin,
@@ -812,6 +1091,145 @@ func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 		return nil, err
 	}
 
-	postSportsBetToDiscord(s, db, channelID, "CBB", &bet)
+	postSportsBetToDiscord(s, db, channelID, cfg.DisplayName, &bet)
 	return &bet, nil
+}
+
+func createUFCBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild, cfg extService.SportConfig, eventID, compID string, isAdmin bool) (*models.Bet, error) {
+	if guild == nil || !guild.HasPremiumAccess() {
+		return nil, ErrPremiumRequired
+	}
+	channelID, err := resolveSportsBetChannel(guild)
+	if err != nil {
+		return nil, err
+	}
+	if eventID == "" {
+		return nil, errors.New("valid UFC event ID is required")
+	}
+
+	ev, err := extService.GetESPNGame(cfg.Key, eventID)
+	if err != nil {
+		return nil, err
+	}
+	var targetComp *external.ESPN_Comp
+	if compID != "" {
+		for idx := range ev.Competitions {
+			if ev.Competitions[idx].ID == compID {
+				targetComp = &ev.Competitions[idx]
+				break
+			}
+		}
+	} else if mainComp, ok := extService.PickUFCMainEventComp(ev); ok {
+		targetComp = &mainComp
+		compID = mainComp.ID
+	}
+	if targetComp == nil {
+		return nil, errors.New("unable to find that UFC bout")
+	}
+	if !isPreGameESPNComp(*targetComp) {
+		return nil, errors.New("cannot create a bet for a fight that has already started or finished")
+	}
+
+	lockKey := fmt.Sprintf("%s:mma:%s:%s:ml", guild.GuildID, eventID, compID)
+	unlock := lockSportsBetCreation(lockKey)
+	defer unlock()
+
+	var existing models.Bet
+	if err := db.Where("espn_id = ? AND external_sub_id = ? AND sport = 'mma' AND paid = 0 AND guild_id = ?", eventID, compID, guild.GuildID).
+		First(&existing).Error; err == nil && existing.ID > 0 {
+		return &existing, ErrSportsBetAlreadyExists
+	}
+
+	linesList, err := extService.GetESPNLines(cfg.Key, eventID, compID)
+	if err != nil {
+		return nil, err
+	}
+	line, err := common.PickESPNLine(linesList)
+	if err != nil {
+		return nil, err
+	}
+
+	dateStr := targetComp.Date
+	if strings.TrimSpace(dateStr) == "" {
+		dateStr = targetComp.StartDate
+	}
+	if strings.TrimSpace(dateStr) == "" {
+		dateStr = ev.Date
+	}
+	startTime, err := parseCBBGameStartTime(dateStr)
+	if err != nil {
+		return nil, err
+	}
+	if !isFutureCBBGame(startTime) {
+		return nil, errors.New("cannot create a bet for a fight that has already started or finished")
+	}
+
+	f1, f2, ml1, ml2 := extractUFCFightersAndOdds(*targetComp, line)
+	if f1 == "" || f2 == "" || ml1 == 0 || ml2 == 0 {
+		return nil, errors.New("moneyline odds are not available for this fight")
+	}
+
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return nil, err
+	}
+	formattedTime := startTime.In(loc).Format("Mon 03:04 pm MST")
+	eventPrefix := strings.TrimSpace(ev.Name)
+	desc := fmt.Sprintf("%s vs %s (%s)", f1, f2, formattedTime)
+	if eventPrefix != "" {
+		desc = fmt.Sprintf("%s: %s vs %s (%s)", eventPrefix, f1, f2, formattedTime)
+	}
+	if wt := strings.TrimSpace(targetComp.Type.Text); wt != "" {
+		desc += fmt.Sprintf("\n- %s", wt)
+	}
+
+	subID := compID
+	bet := models.Bet{
+		Description:   desc,
+		Option1:       f1,
+		Option2:       f2,
+		Odds1:         ml1,
+		Odds2:         ml2,
+		Active:        true,
+		GuildID:       guild.GuildID,
+		ChannelID:     channelID,
+		Sport:         "mma",
+		GameStartDate: &startTime,
+		EspnID:        &eventID,
+		ExternalSubID: &subID,
+		AdminCreated:  isAdmin,
+		Spread:        nil,
+	}
+	if err := db.Create(&bet).Error; err != nil {
+		return nil, err
+	}
+
+	postSportsBetToDiscord(s, db, channelID, "UFC", &bet)
+	return &bet, nil
+}
+
+// CreateCBBBetForGuild creates an auto-closing/auto-resolving CBB bet (ATS or Moneyline)
+// from the web portal and posts it to the guild's configured betting channel.
+func CreateCBBBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.Guild, gameID int, betType string, isAdmin bool) (*models.Bet, error) {
+	return CreateSportsBetForGuild(s, db, guild, "cbb", strconv.Itoa(gameID), "", betType, isAdmin)
+}
+
+// AutoCreateSportsBet is used by scheduled team/UFC subscription jobs to post Spread (team sports)
+// or Moneyline (UFC Main Event) bets straight to the guild's Betting Payout Channel.
+func AutoCreateSportsBet(s *discordgo.Session, db *gorm.DB, guild *models.Guild, sportKey, gameID, compID string) error {
+	if guild == nil || !guild.HasPremiumAccess() {
+		return ErrPremiumRequired
+	}
+	if strings.TrimSpace(guild.BetChannelID) == "" {
+		return fmt.Errorf("no betting channel configured for guild %s", guild.GuildID)
+	}
+	betType := "ats"
+	if extService.NormalizeSportKey(sportKey) == "mma" {
+		betType = "moneyline"
+	}
+	_, err := CreateSportsBetForGuild(s, db, guild, sportKey, gameID, compID, betType, true)
+	if errors.Is(err, ErrSportsBetAlreadyExists) {
+		return nil
+	}
+	return err
 }

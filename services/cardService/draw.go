@@ -418,6 +418,12 @@ func DrawCard(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 	rarityMultiplier := calculateRarityMultiplier(distanceFromTop5)
 
 	hasSubscription := guild.SubscribedTeam != nil && *guild.SubscribedTeam != ""
+	if !hasSubscription {
+		var subCount int64
+		if subErr := tx.Model(&models.GuildSportSubscription{}).Where("guild_id = ?", guildID).Count(&subCount).Error; subErr == nil && subCount > 0 {
+			hasSubscription = true
+		}
+	}
 	var allowedCardIDs []uint
 	if guild.RestrictedDrawEnabled {
 		restrictedUserIDs, restrictedUserIDsErr := guild.RestrictedDrawUserIDsSlice()

@@ -1139,6 +1139,10 @@ const ConsoleApp: React.FC = () => {
                       guildId={selectedGuildId}
                       isAdmin={effectiveIsAdmin}
                       premiumEnabled={effectiveOverview.guild.premiumEnabled}
+                      premiumStatus={effectiveOverview.guild.premiumStatus}
+                      premiumTrialEndsAt={effectiveOverview.guild.premiumTrialEndsAt}
+                      premiumTrialAvailable={effectiveOverview.guild.premiumTrialAvailable}
+                      onPremiumUpdated={() => loadOverview(selectedGuildId)}
                       watchlistExpansion={effectiveOverview.guild.watchlistExpansion}
                       customBetsMode={effectiveOverview.guild.customBetsMode || 'admins'}
                       canCreateCustomBets={effectiveCanCreateCustomBets}

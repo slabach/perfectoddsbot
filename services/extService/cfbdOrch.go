@@ -9,6 +9,7 @@ import (
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
 	"runtime/debug"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
@@ -32,8 +33,18 @@ func ListCFBGames(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 		common.SendError(s, i, err, db)
 		return
 	}
-	if !guild.PremiumEnabled {
-		common.SendError(s, i, fmt.Errorf("Your server must have the premium subscription in order to enable this feature"), db)
+	if !guild.HasPremiumAccess() {
+		common.SendPremiumRequired(s, i, db, guild)
+		return
+	}
+	if !IsCFBInSeason(time.Now()) {
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: "College Football is currently in the offseason (Aug–Feb). Try `/sports-lines` for in-season sports like NBA, MLB, NHL, or UFC!",
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
 		return
 	}
 

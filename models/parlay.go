@@ -26,4 +26,5 @@ type ParlayEntry struct {
 	AmericanOdds   int
 	Resolved       bool `gorm:"default:false"`
 	Won            *bool
+	Pushed         bool `gorm:"default:false"`
 }

@@ -1,8 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, Trash2, Trophy, X } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
-import { CustomBetsMode, GuildSettingsPayload, TeamOption, WatchlistList } from '../../types';
+import { CustomBetsMode, GuildSettingsPayload, SportSubscriptionDTO, SubscriptionSportKey, TeamOption, WatchlistList } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
+
+const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
+
+const SUB_SPORTS: Array<{ key: SubscriptionSportKey; label: string; max: number }> = [
+  { key: 'nfl', label: 'NFL', max: 2 },
+  { key: 'nba', label: 'NBA', max: 2 },
+  { key: 'mlb', label: 'MLB', max: 2 },
+  { key: 'nhl', label: 'NHL', max: 2 },
+  { key: 'college', label: 'College (CFB & CBB)', max: 2 },
+  { key: 'mma', label: 'UFC (Main Event)', max: 1 },
+];
 
 interface Props {
   guildId: string;
@@ -90,9 +101,14 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const confirmDialog = useConfirm();
   const [data, setData] = useState<GuildSettingsPayload | null>(null);
   const [lists, setLists] = useState<WatchlistList[]>([]);
-  const [teams, setTeams] = useState<TeamOption[]>([]);
+  const [teamsBySport, setTeamsBySport] = useState<Partial<Record<SubscriptionSportKey, TeamOption[]>>>({});
+  const [teamsLoadingSport, setTeamsLoadingSport] = useState<SubscriptionSportKey | null>(null);
   const [teamsError, setTeamsError] = useState<string | null>(null);
+  const [subSport, setSubSport] = useState<SubscriptionSportKey>('nfl');
   const [teamQuery, setTeamQuery] = useState('');
+  const [selectedAddTeamId, setSelectedAddTeamId] = useState('');
+  const [mutatingSub, setMutatingSub] = useState(false);
+  const [startingTrial, setStartingTrial] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [savingList, setSavingList] = useState(false);
@@ -133,32 +149,112 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
 
   useEffect(() => {
     load();
-    apiFetch<{ teams: TeamOption[] }>('/api/teams')
-      .then((res) => {
-        setTeams(res.teams || []);
-        setTeamsError(null);
-      })
-      .catch((e: any) => setTeamsError(e.message || 'Unable to load teams list'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guildId]);
 
+  useEffect(() => {
+    if (subSport === 'mma') return;
+    if (teamsBySport[subSport]) return;
+    setTeamsLoadingSport(subSport);
+    setTeamsError(null);
+    apiFetch<{ teams: TeamOption[] }>(`/api/teams?sport=${subSport}`)
+      .then((res) => {
+        setTeamsBySport((prev) => ({ ...prev, [subSport]: res.teams || [] }));
+        setTeamsError(null);
+      })
+      .catch((e: any) => setTeamsError(e.message || `Unable to load ${subSport.toUpperCase()} teams`))
+      .finally(() => setTeamsLoadingSport(null));
+  }, [subSport, teamsBySport]);
+
+  const activeTeams = teamsBySport[subSport] || [];
+
   const filteredTeams = useMemo(() => {
     const q = teamQuery.trim().toLowerCase();
-    if (!q) return teams;
-    return teams.filter(
+    if (!q) return activeTeams;
+    return activeTeams.filter(
       (t) =>
         t.name.toLowerCase().includes(q) ||
         t.mascot.toLowerCase().includes(q) ||
         t.conference.toLowerCase().includes(q) ||
         t.abbreviation.toLowerCase().includes(q)
     );
-  }, [teams, teamQuery]);
+  }, [activeTeams, teamQuery]);
 
-  const selectedTeamInfo = useMemo(() => {
-    const current = data?.settings.subscribedTeam?.trim().toLowerCase();
-    if (!current) return null;
-    return teams.find((t) => t.name.toLowerCase() === current) || null;
-  }, [teams, data?.settings.subscribedTeam]);
+  const sportSubscriptions: SportSubscriptionDTO[] = data?.sportSubscriptions || [];
+
+  const handleAddSubscription = async (sport: SubscriptionSportKey, team?: TeamOption) => {
+    setMutatingSub(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const payload =
+        sport === 'mma'
+          ? { sport: 'mma', teamId: 'main_event', teamName: 'UFC Main Event', logoUrl: '' }
+          : {
+              sport,
+              teamId: team?.id || team?.name || '',
+              teamName: team?.name || '',
+              logoUrl: team?.logoUrl || '',
+            };
+      const res = await apiFetch<{ sportSubscriptions: SportSubscriptionDTO[] }>(
+        `/api/guilds/${guildId}/sport-subscriptions`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      setData((prev) => (prev ? { ...prev, sportSubscriptions: res.sportSubscriptions || [] } : prev));
+      setSelectedAddTeamId('');
+      setBanner(
+        sport === 'mma'
+          ? 'UFC Main Event auto-betting enabled!'
+          : `Subscribed to ${payload.teamName} (${sport.toUpperCase()})!`
+      );
+      onSettingsSaved?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to add subscription');
+    } finally {
+      setMutatingSub(false);
+    }
+  };
+
+  const handleRemoveSubscription = async (subId: number) => {
+    setMutatingSub(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await apiFetch<{ sportSubscriptions: SportSubscriptionDTO[] }>(
+        `/api/guilds/${guildId}/sport-subscriptions/${subId}`,
+        { method: 'DELETE' }
+      );
+      setData((prev) => (prev ? { ...prev, sportSubscriptions: res.sportSubscriptions || [] } : prev));
+      setBanner('Sports subscription removed.');
+      onSettingsSaved?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to remove subscription');
+    } finally {
+      setMutatingSub(false);
+    }
+  };
+
+  const handleStartTrial = async () => {
+    setStartingTrial(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await apiFetch<{ premiumTrialEndsAt: string }>(
+        `/api/guilds/${guildId}/premium/start-trial`,
+        { method: 'POST' }
+      );
+      setBanner(`14-Day All-Sports Premium trial activated! Full access enabled until ${new Date(res.premiumTrialEndsAt).toLocaleDateString()}.`);
+      await load();
+      onSettingsSaved?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to activate trial');
+    } finally {
+      setStartingTrial(false);
+    }
+  };
 
   const updateField = (key: string, val: any) => {
     if (!data) return;
@@ -198,8 +294,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         pointsPerMessage,
         startingPoints,
         cardDrawingEnabled,
-        premiumEnabled,
-        subscribedTeam,
         broadcastAnnouncementsEnabled,
         customBetsMode,
         customBetRoleIds,
@@ -220,9 +314,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         customBetsMode,
         customBetRoleIds,
       };
-      if (premiumEnabled || subscribedTeam === '') {
-        payload.subscribedTeam = subscribedTeam;
-      }
 
       const updated = await apiFetch<GuildSettingsPayload>(`/api/guilds/${guildId}/settings`, {
         method: 'PATCH',
@@ -1167,122 +1258,241 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           );
         })()}
 
-        {/* Subscribed Team (Auto-Bets) Card */}
+        {/* Multi-Sport Auto-Betting Subscriptions Card */}
         <div className="pf-card p-5 lg:col-span-2 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <div className="pf-micro text-primary-400">Sports Auto-Betting</div>
-              <h3 className="pf-display text-base font-bold mt-0.5">Subscribed Team</h3>
+              <div className="pf-micro text-primary-400">All-Sports Auto-Betting</div>
+              <h3 className="pf-display text-base font-bold mt-0.5">Sports Auto-Bet Subscriptions</h3>
               <p className="text-xs text-[var(--pf-muted)] mt-1">
-                Automatically creates CFB and Men&apos;s CBB spread bets in your Betting Payout Channel whenever your subscribed school has an upcoming game with posted odds.
+                Automatically posts Spread bets to your Betting Payout Channel for up to <strong>2 teams per sport</strong> (NFL, NBA, MLB, NHL &amp; College), plus optional <strong>UFC Main Event</strong> Moneyline auto-bets.
               </p>
             </div>
             <span
               className={`shrink-0 text-[10px] font-bold uppercase px-2.5 py-1 rounded inline-flex items-center gap-1 ${
-                s.premiumEnabled
+                s.premiumStatus === 'trial'
+                  ? 'bg-amber-100 dark:bg-pf-heat/20 text-amber-900 dark:text-amber-300'
+                  : s.premiumEnabled
                   ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
                   : 'bg-tertiary-700/60 text-[var(--pf-muted)]'
               }`}
             >
               {!s.premiumEnabled && <Lock className="w-3 h-3" />}
-              {s.premiumEnabled ? 'Premium Active' : 'Premium Required'}
+              {s.premiumStatus === 'trial' && s.premiumTrialEndsAt
+                ? `14-Day Trial • Ends ${new Date(s.premiumTrialEndsAt).toLocaleDateString()}`
+                : s.premiumEnabled
+                ? 'Premium Active'
+                : 'Premium Required'}
             </span>
           </div>
 
-          {/* Current Subscription Summary */}
-          <div className="rounded-md border border-[var(--pf-border)] p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              {selectedTeamInfo?.logoUrl ? (
-                <img
-                  src={selectedTeamInfo.logoUrl}
-                  alt={selectedTeamInfo.name}
-                  className="w-10 h-10 rounded-md object-contain bg-white/5 p-1 shrink-0"
-                />
-              ) : (
-                <div className="w-10 h-10 rounded-md bg-primary-500/15 border border-primary-500/30 text-primary-400 flex items-center justify-center shrink-0">
-                  <Trophy className="w-5 h-5" />
-                </div>
-              )}
-              <div className="min-w-0">
-                <div className="text-xs text-[var(--pf-muted)]">Current Subscribed Team</div>
-                <div className="font-semibold text-sm truncate">
-                  {s.subscribedTeam ? (
-                    <>
-                      {s.subscribedTeam}
-                      {selectedTeamInfo?.mascot ? ` ${selectedTeamInfo.mascot}` : ''}
-                    </>
-                  ) : (
-                    <span className="text-[var(--pf-muted)] font-normal">None (auto-bets disabled)</span>
-                  )}
-                </div>
-                {selectedTeamInfo?.conference && (
-                  <div className="text-[11px] text-[var(--pf-muted)]">{selectedTeamInfo.conference}</div>
-                )}
+          {/* Active Subscriptions List */}
+          <div className="space-y-2">
+            {sportSubscriptions.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[var(--pf-border)] p-3.5 text-xs text-[var(--pf-muted)] flex items-center gap-2.5">
+                <Trophy className="w-4 h-4 shrink-0 text-primary-400" />
+                <span>No active team or UFC subscriptions yet.</span>
               </div>
-            </div>
-
-            {s.subscribedTeam && (
-              <button
-                type="button"
-                onClick={() => updateField('subscribedTeam', '')}
-                className="text-xs text-red-400 border border-red-500/30 hover:bg-red-500/10 rounded px-2.5 py-1.5 cursor-pointer"
-              >
-                Unsubscribe
-              </button>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {sportSubscriptions.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {sub.logoUrl ? (
+                        <img
+                          src={sub.logoUrl}
+                          alt={sub.teamName}
+                          className="w-8 h-8 rounded object-contain bg-white/5 p-0.5 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded bg-primary-500/15 border border-primary-500/30 text-primary-400 flex items-center justify-center shrink-0">
+                          <Trophy className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold uppercase text-primary-400">
+                          {sub.sport === 'mma' ? 'UFC • Moneyline' : sub.sport === 'college' ? 'College (CFB/CBB) • Spread' : `${sub.sport.toUpperCase()} • Spread`}
+                        </div>
+                        <div className="text-xs font-semibold truncate">{sub.teamName}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={mutatingSub}
+                      onClick={() => void handleRemoveSubscription(sub.id)}
+                      className="text-xs text-red-400 border border-red-500/30 hover:bg-red-500/10 rounded p-1.5 cursor-pointer disabled:opacity-40 shrink-0"
+                      title="Remove subscription"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
 
           {!s.premiumEnabled ? (
-            <div className="text-xs text-[var(--pf-muted)] flex items-center gap-2">
-              <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                Premium is managed by the bot owner and is required to subscribe a server to automated CFB &amp; CBB bets.
-              </span>
+            <div className="rounded-lg border border-primary-500/30 bg-[var(--pf-card-alt)] p-4 space-y-3 text-xs text-[var(--pf-muted)]">
+              <div className="flex items-start gap-2.5">
+                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-primary-400" />
+                <div>
+                  <div className="font-semibold text-sm text-[var(--pf-text)]">
+                    Upgrade to All-Sports Premium ($4.99/mo per server)
+                  </div>
+                  <p className="mt-0.5">
+                    Unlock automated bets and live lines across NFL, NBA, MLB, NHL, UFC, CFB &amp; CBB for every member in this server.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                {s.premiumTrialAvailable && (
+                  <button
+                    type="button"
+                    disabled={startingTrial}
+                    onClick={() => void handleStartTrial()}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-pf-win hover:bg-green-700 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {startingTrial ? 'Activating Trial...' : 'Start 14-Day Free Trial'}
+                  </button>
+                )}
+                <a
+                  href={BOT_DISCOVERY_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
+                >
+                  Subscribe on Discord ($4.99/mo) <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              <div>
-                <label className="text-xs font-medium block mb-1">Filter Teams</label>
-                <div className="relative">
-                  <Search className="w-4 h-4 text-[var(--pf-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    value={teamQuery}
-                    onChange={(e) => setTeamQuery(e.target.value)}
-                    placeholder="Search by school, mascot, or conference..."
-                    className="pf-input w-full pl-9 pr-3 py-2 text-sm"
-                  />
-                </div>
-                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
-                  {teamsError
-                    ? `Could not load school list: ${teamsError}`
-                    : `Showing ${filteredTeams.length} of ${teams.length} schools.`}
-                </p>
+            <div className="pt-2 border-t border-[var(--pf-border)] space-y-3">
+              {/* Sport Picker Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SUB_SPORTS.map((sp) => {
+                  const count = sportSubscriptions.filter((x) => x.sport === sp.key).length;
+                  return (
+                    <button
+                      key={sp.key}
+                      type="button"
+                      onClick={() => {
+                        setSubSport(sp.key);
+                        setTeamQuery('');
+                        setSelectedAddTeamId('');
+                      }}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-semibold border transition cursor-pointer ${
+                        subSport === sp.key
+                          ? 'border-primary-500 bg-primary-500 text-white'
+                          : 'border-[var(--pf-border)] bg-[var(--pf-card-alt)] text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                      }`}
+                    >
+                      {sp.label} ({count}/{sp.max})
+                    </button>
+                  );
+                })}
               </div>
 
-              <div>
-                <label className="text-xs font-medium block mb-1">Select School</label>
-                <select
-                  value={s.subscribedTeam}
-                  onChange={(e) => updateField('subscribedTeam', e.target.value)}
-                  className="pf-input w-full px-3 py-2 text-sm"
-                >
-                  <option value="">None (Unsubscribed)</option>
-                  {s.subscribedTeam &&
-                    !filteredTeams.some((t) => t.name.toLowerCase() === s.subscribedTeam.toLowerCase()) && (
-                      <option value={s.subscribedTeam}>{s.subscribedTeam} (Current)</option>
-                    )}
-                  {filteredTeams.map((t) => (
-                    <option key={t.name} value={t.name}>
-                      {t.name}
-                      {t.mascot ? ` ${t.mascot}` : ''}
-                      {t.conference ? ` (${t.conference})` : ''}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
-                  Click <strong>Save Server Settings</strong> at the top to apply your change.
-                </p>
-              </div>
+              {subSport === 'mma' ? (
+                (() => {
+                  const existingUfc = sportSubscriptions.find((x) => x.sport === 'mma');
+                  return (
+                    <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs">
+                        <div className="font-semibold text-[var(--pf-text)]">UFC Main Event Auto-Betting</div>
+                        <div className="text-[var(--pf-muted)] mt-0.5">
+                          Automatically posts the Main Event Moneyline fight bet (1 bet per UFC card) to your Betting Payout Channel once odds go live.
+                        </div>
+                      </div>
+                      {existingUfc ? (
+                        <button
+                          type="button"
+                          disabled={mutatingSub}
+                          onClick={() => void handleRemoveSubscription(existingUfc.id)}
+                          className="rounded-md border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs font-semibold px-3.5 py-2 transition cursor-pointer disabled:opacity-50"
+                        >
+                          Disable UFC Main Event
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={mutatingSub}
+                          onClick={() => void handleAddSubscription('mma')}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer disabled:opacity-50"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Enable UFC Main Event
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()
+              ) : (
+                (() => {
+                  const sportCount = sportSubscriptions.filter((x) => x.sport === subSport).length;
+                  const atLimit = sportCount >= 2;
+                  const selectedTeamObj = filteredTeams.find((t) => (t.id || t.name) === selectedAddTeamId);
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                      <div>
+                        <label className="text-xs font-medium block mb-1">Filter Teams</label>
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-[var(--pf-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            value={teamQuery}
+                            onChange={(e) => setTeamQuery(e.target.value)}
+                            placeholder="Search team..."
+                            className="pf-input w-full pl-9 pr-3 py-2 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-medium block mb-1">
+                          Select Team {atLimit && <span className="text-amber-400">(2/2 limit reached)</span>}
+                        </label>
+                        <select
+                          disabled={atLimit || teamsLoadingSport === subSport}
+                          value={selectedAddTeamId}
+                          onChange={(e) => setSelectedAddTeamId(e.target.value)}
+                          className="pf-input w-full px-3 py-2 text-sm disabled:opacity-50"
+                        >
+                          <option value="">
+                            {teamsLoadingSport === subSport ? 'Loading teams...' : 'Choose a team...'}
+                          </option>
+                          {filteredTeams.map((t) => {
+                            const val = t.id || t.name;
+                            return (
+                              <option key={val} value={val}>
+                                {t.name}
+                                {subSport === 'college' && t.mascot ? ` ${t.mascot}` : ''}
+                                {subSport === 'college' && t.conference ? ` (${t.conference})` : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          disabled={atLimit || !selectedTeamObj || mutatingSub}
+                          onClick={() => selectedTeamObj && void handleAddSubscription(subSport, selectedTeamObj)}
+                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2.5 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Add Team Subscription
+                        </button>
+                      </div>
+
+                      {teamsError && (
+                        <p className="md:col-span-3 text-[11px] text-red-400">{teamsError}</p>
+                      )}
+                    </div>
+                  );
+                })()
+              )}
             </div>
           )}
         </div>

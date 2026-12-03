@@ -5,6 +5,7 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/scheduler/scheduler_jobs"
 	scheduled_cards "perfectOddsBot/scheduler/scheduler_jobs/scheduled_cards"
+	"perfectOddsBot/services/guildService"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/robfig/cron/v3"
@@ -27,65 +28,104 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		}
 	}
 
-	addJob("0 0 */1 * 8-12 *", func() {
-		// Every hour, August through December
-		if err := scheduler_jobs.CheckGameEnd(s, db); err != nil {
+	// Year-round auto-lock for all sports (every 5 minutes; 0 external API calls if no open UFC bets).
+	addJob("0 */5 * * * *", func() {
+		if err := scheduler_jobs.CheckGameStart(s, db); err != nil {
 			fmt.Println(err)
 		}
 	})
-	addJob("0 0 */1 * 1-5 *", func() {
-		// Every hour, January through May
+
+	// Year-round auto-resolution for all sports (every 30 minutes; only queries providers for sports with locked unpaid bets).
+	addJob("0 */30 * * * *", func() {
 		if err := scheduler_jobs.CheckGameEnd(s, db); err != nil {
 			fmt.Println(err)
 		}
 	})
 
+	// STRICTLY TIME-GATED PAID CFBD SCHEDULE: 9:00 AM daily, August through February ONLY.
 	addJob("0 0 9 * 8-12 *", func() {
-		// At 9am every day, August through December
 		if err := scheduler_jobs.CheckCFBLines(s, db); err != nil {
 			fmt.Println(err)
 		}
 		if err := scheduler_jobs.CheckSubscribedCFBTeam(s, db); err != nil {
+			fmt.Println(err)
+		}
+		// NFL (ESPN free) shares the Aug-Feb daily 9 AM window.
+		if err := scheduler_jobs.CheckNFLLines(s, db); err != nil {
+			fmt.Println(err)
+		}
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "nfl"); err != nil {
 			fmt.Println(err)
 		}
 	})
 	addJob("0 0 9 * 1-2 *", func() {
-		// At 9am every day, January through February
 		if err := scheduler_jobs.CheckCFBLines(s, db); err != nil {
 			fmt.Println(err)
 		}
 		if err := scheduler_jobs.CheckSubscribedCFBTeam(s, db); err != nil {
 			fmt.Println(err)
 		}
-	})
-
-	addJob("0 */5 * * 8-12 *", func() {
-		// Every 5 minutes, August through December
-		if err := scheduler_jobs.CheckGameStart(s, db); err != nil {
+		if err := scheduler_jobs.CheckNFLLines(s, db); err != nil {
 			fmt.Println(err)
 		}
-	})
-	addJob("0 */5 * * 1-5 *", func() {
-		// Every 5 minutes, January through May
-		if err := scheduler_jobs.CheckGameStart(s, db); err != nil {
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "nfl"); err != nil {
 			fmt.Println(err)
 		}
 	})
 
+	// CBB subscribed teams (ESPN free): hourly, October through May.
 	addJob("0 0 */1 * 10-12 *", func() {
-		// Every hour, October through December
-		if err := scheduler_jobs.CheckSubscribedCBBTeam(s, db); err != nil {
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "cbb"); err != nil {
 			fmt.Println(err)
 		}
 	})
 	addJob("0 0 */1 * 1-5 *", func() {
-		// Every hour, January through May
-		if err := scheduler_jobs.CheckSubscribedCBBTeam(s, db); err != nil {
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "cbb"); err != nil {
 			fmt.Println(err)
 		}
 	})
 
-	// Card expiration jobs. All card checks should be run every hour.
+	// NBA & NHL subscribed teams (ESPN free): hourly, October through June.
+	addJob("0 0 */1 * 10-12 *", func() {
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "nba"); err != nil {
+			fmt.Println(err)
+		}
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "nhl"); err != nil {
+			fmt.Println(err)
+		}
+	})
+	addJob("0 0 */1 * 1-6 *", func() {
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "nba"); err != nil {
+			fmt.Println(err)
+		}
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "nhl"); err != nil {
+			fmt.Println(err)
+		}
+	})
+
+	// MLB subscribed teams (ESPN free): hourly, March through November.
+	addJob("0 0 */1 * 3-11 *", func() {
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "mlb"); err != nil {
+			fmt.Println(err)
+		}
+	})
+
+	// UFC / MMA (ESPN free, year-round): 9 AM line refresh + Main Event auto-post, and 6 PM Main Event check.
+	addJob("0 0 9 * * *", func() {
+		if err := scheduler_jobs.CheckUFCLines(s, db); err != nil {
+			fmt.Println(err)
+		}
+		if err := scheduler_jobs.CheckSubscribedUFC(s, db); err != nil {
+			fmt.Println(err)
+		}
+	})
+	addJob("0 0 18 * * *", func() {
+		if err := scheduler_jobs.CheckSubscribedUFC(s, db); err != nil {
+			fmt.Println(err)
+		}
+	})
+
+	// Card expiration, entitlement reconciliation, trial expiry notifications & history cleanup (every hour).
 	addJob("0 0 */1 * * *", func() {
 		if err := scheduled_cards.CheckExpiredInventory(s, db); err != nil {
 			fmt.Println(err)
@@ -104,6 +144,12 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		}
 		scheduler_jobs.CleanupPlayHistory(s, db)
 		scheduler_jobs.CleanupWatchlistActivity(s, db)
+		if err := guildService.SyncDiscordEntitlements(s, db); err != nil {
+			fmt.Println(err)
+		}
+		if err := scheduler_jobs.CheckExpiredTrials(s, db); err != nil {
+			fmt.Println(err)
+		}
 	})
 
 	// Watchlist scheduled wheel spins, poll expirations, Rating O/U auto-close, and custom bet auto-locks (every minute)

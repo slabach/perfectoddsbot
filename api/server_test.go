@@ -364,9 +364,9 @@ func TestHandlePlaceWebBetWager_LocksSnapshotsAndCutoffs(t *testing.T) {
 		mock.ExpectExec("UPDATE `users` SET").
 			WithArgs(sqlmock.AnyArg(), float64(100), "Alice", sqlmock.AnyArg(), uint(10), float64(100)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		// Insert BetEntry with snapshotted spread (-3.5)
+		// Insert BetEntry with snapshotted spread (-3.5) and odds
 		mock.ExpectExec("INSERT INTO `bet_entries`").
-			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), uint(10), uint(51), 1, 100, float64(-3.5), false).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), uint(10), uint(51), 1, 100, float64(-3.5), sqlmock.AnyArg(), false).
 			WillReturnResult(sqlmock.NewResult(99, 1))
 		// Atomic bets_option1 increment
 		mock.ExpectExec("UPDATE `bets` SET `bets_option1`=bets_option1 \\+ 1").
@@ -675,13 +675,14 @@ func TestHandleDangerWipeServer(t *testing.T) {
 		} {
 			mock.ExpectExec("DELETE FROM `" + tbl + "`").WillReturnResult(sqlmock.NewResult(0, 1))
 		}
-		// 3. Cards, Users & Error Logs
+		// 3. Cards, Users, Error Logs & Sport Subscriptions
 		for _, tbl := range []string{
 			"user_inventories",
 			"card_play_histories",
 			"card_draw_histories",
 			"users",
 			"error_logs",
+			"guild_sport_subscriptions",
 		} {
 			mock.ExpectExec("DELETE FROM `" + tbl + "`").WillReturnResult(sqlmock.NewResult(0, 1))
 		}

@@ -102,7 +102,11 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 		Amount: amount,
 	}
 	if bet.Spread != nil {
-		betEntry.Spread = bet.Spread
+		sVal := *bet.Spread
+		betEntry.Spread = &sVal
+	}
+	if entryOdds := common.GetOddsFromBet(bet, optionVal); entryOdds != 0 {
+		betEntry.Odds = &entryOdds
 	}
 	db.Create(&betEntry)
 

@@ -54,6 +54,26 @@ type ESPN_Odds struct {
 			Logo         string `json:"logo"`
 		} `json:"team"`
 	} `json:"homeTeamOdds"`
+	AwayAthleteOdds struct {
+		Favorite  bool `json:"favorite"`
+		Underdog  bool `json:"underdog"`
+		MoneyLine int  `json:"moneyLine"`
+		Athlete   struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"displayName"`
+			ShortName   string `json:"shortName"`
+		} `json:"athlete"`
+	} `json:"awayAthleteOdds"`
+	HomeAthleteOdds struct {
+		Favorite  bool `json:"favorite"`
+		Underdog  bool `json:"underdog"`
+		MoneyLine int  `json:"moneyLine"`
+		Athlete   struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"displayName"`
+			ShortName   string `json:"shortName"`
+		} `json:"athlete"`
+	} `json:"homeAthleteOdds"`
 	Moneyline   ESPN_OddsMarket `json:"moneyline"`
 	PointSpread ESPN_OddsMarket `json:"pointSpread"`
 	Open struct {

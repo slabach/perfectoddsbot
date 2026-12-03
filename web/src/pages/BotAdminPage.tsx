@@ -115,6 +115,13 @@ function betTypeBadge(betType: BotAdminRecentBet['betType']): { label: string; c
       return { label: 'CFB', cls: 'bg-primary-500/15 text-primary-600 dark:text-primary-400' };
     case 'cbb':
       return { label: 'CBB', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' };
+    case 'nfl':
+    case 'nba':
+    case 'mlb':
+    case 'nhl':
+      return { label: betType.toUpperCase(), cls: 'bg-blue-500/15 text-blue-600 dark:text-blue-400' };
+    case 'mma':
+      return { label: 'UFC', cls: 'bg-red-500/15 text-red-600 dark:text-red-400' };
     case 'rating-ou':
       return { label: 'Movie O/U', cls: 'bg-purple-500/15 text-purple-600 dark:text-purple-300' };
     default:

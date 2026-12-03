@@ -201,14 +201,7 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	openBets := make([]overviewOpenBetDTO, 0, len(rawOpenBets))
 	for _, b := range rawOpenBets {
-		betType := "custom"
-		if b.CfbdID != nil && *b.CfbdID != "" {
-			betType = "cfb"
-		} else if b.EspnID != nil && *b.EspnID != "" {
-			betType = "cbb"
-		} else if b.WatchlistItemID != nil && b.RatingOverUnder != nil {
-			betType = "rating-ou"
-		}
+		betType := classifyBetType(b)
 		opt1Count := openBetOpt1[b.ID]
 		opt2Count := openBetOpt2[b.ID]
 		if opt1Count == 0 && opt2Count == 0 && (b.BetsOption1 > 0 || b.BetsOption2 > 0) {
@@ -305,6 +298,9 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 			Count(&unreviewedIntegrityAlerts)
 	}
 
+	var sportSubsCount int64
+	h.DB.Model(&models.GuildSportSubscription{}).Where("guild_id = ?", guildID).Count(&sportSubsCount)
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"guild": map[string]interface{}{
 			"id":                             guildID,
@@ -312,13 +308,17 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 			"iconUrl":                        gCtx.Mutual.IconURL,
 			"isAdmin":                        gCtx.Mutual.IsAdmin,
 			"isOwner":                        gCtx.Mutual.IsOwner,
-			"premiumEnabled":                 g.PremiumEnabled,
+			"premiumEnabled":                 g.HasPremiumAccess(),
+			"premiumStatus":                  g.PremiumStatus(),
+			"premiumTrialEndsAt":             g.PremiumTrialEndsAt,
+			"premiumTrialAvailable":          g.CanStartPremiumTrial(),
 			"watchlistExpansion":             g.WatchlistExpansion,
 			"cardDrawingEnabled":             g.CardDrawingEnabled,
 			"tarotExpansion":                 g.TarotExpansion,
 			"collegiateExpansion":            g.CollegiateExpansion,
 			"syndicateExpansion":             g.SyndicateExpansion,
 			"subscribedTeam":                 g.SubscribedTeam,
+			"sportSubscriptionsCount":        sportSubsCount,
 			"betChannelConfigured":           strings.TrimSpace(g.BetChannelID) != "",
 			"watchlistChannelConfigured":     strings.TrimSpace(g.WatchlistChannelID) != "",
 			"pointsPerMessage":               g.PointsPerMessage,

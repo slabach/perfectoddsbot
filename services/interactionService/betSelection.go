@@ -384,3 +384,146 @@ func HandleCFBBetTypeSelection(s *discordgo.Session, i *discordgo.InteractionCre
 
 	return nil
 }
+
+// Unified multi-sport (/sports-bet) Discord interaction handlers.
+
+func HandleSportsGamePagination(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	if i.Type != discordgo.InteractionMessageComponent {
+		return nil
+	}
+
+	var rest string
+	delta := 0
+	if strings.HasPrefix(customID, "sports_bet_prev_") {
+		rest = strings.TrimPrefix(customID, "sports_bet_prev_")
+		delta = -1
+	} else if strings.HasPrefix(customID, "sports_bet_next_") {
+		rest = strings.TrimPrefix(customID, "sports_bet_next_")
+		delta = 1
+	} else {
+		return fmt.Errorf("invalid sports pagination custom ID: %s", customID)
+	}
+
+	parts := strings.SplitN(rest, "_", 2)
+	if len(parts) != 2 {
+		return fmt.Errorf("invalid sports pagination custom ID: %s", customID)
+	}
+	currentPage, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return err
+	}
+	sessionID := parts[1]
+	currentPage += delta
+
+	sportKey, pages, ok := betService.GetSportsPickerSession(sessionID)
+	if !ok || len(pages) == 0 {
+		return fmt.Errorf("session expired — please run `/sports-bet` again")
+	}
+	if currentPage < 0 {
+		currentPage = 0
+	}
+	if currentPage >= len(pages) {
+		currentPage = len(pages) - 1
+	}
+
+	minValues := 1
+	label := strings.ToUpper(sportKey)
+	if sportKey == "mma" {
+		label = "UFC"
+	}
+
+	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Content: fmt.Sprintf("Select a **%s** matchup (Page %d/%d):", label, currentPage+1, len(pages)),
+			Components: []discordgo.MessageComponent{
+				discordgo.ActionsRow{
+					Components: []discordgo.MessageComponent{
+						discordgo.SelectMenu{
+							MenuType:    discordgo.StringSelectMenu,
+							CustomID:    fmt.Sprintf("sports_bet_submit_%s_%s", sportKey, sessionID),
+							Placeholder: fmt.Sprintf("Select a %s matchup", label),
+							MinValues:   &minValues,
+							MaxValues:   1,
+							Options:     pages[currentPage],
+						},
+					},
+				},
+				discordgo.ActionsRow{
+					Components: []discordgo.MessageComponent{
+						discordgo.Button{
+							Label:    "Previous",
+							CustomID: fmt.Sprintf("sports_bet_prev_%d_%s", currentPage, sessionID),
+							Style:    discordgo.PrimaryButton,
+							Disabled: currentPage == 0,
+						},
+						discordgo.Button{
+							Label:    "Next",
+							CustomID: fmt.Sprintf("sports_bet_next_%d_%s", currentPage, sessionID),
+							Style:    discordgo.PrimaryButton,
+							Disabled: currentPage == len(pages)-1,
+						},
+						discordgo.Button{
+							Label:    "Cancel",
+							CustomID: fmt.Sprintf("sports_bet_cancel_%s", sessionID),
+							Style:    discordgo.DangerButton,
+						},
+					},
+				},
+			},
+		},
+	})
+}
+
+func HandleSportsGameSubmit(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	rest := strings.TrimPrefix(customID, "sports_bet_submit_")
+	parts := strings.SplitN(rest, "_", 2)
+	if len(parts) != 2 {
+		return fmt.Errorf("invalid sports bet submit custom ID: %s", customID)
+	}
+	sportKey := parts[0]
+	sessionID := parts[1]
+	betService.CleanupSportsPickerSession(sessionID)
+
+	if len(i.MessageComponentData().Values) == 0 {
+		return fmt.Errorf("no game selected")
+	}
+	return betService.ShowSportsBetTypeSelection(s, i, db, sportKey, i.MessageComponentData().Values[0])
+}
+
+func HandleSportsGameCancel(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	sessionID := strings.TrimPrefix(customID, "sports_bet_cancel_")
+	betService.CleanupSportsPickerSession(sessionID)
+	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Content:    "❌ Bet creation cancelled.",
+			Components: []discordgo.MessageComponent{},
+		},
+	})
+}
+
+func HandleSportsBetTypeSelection(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	// Format: sports_bet_type_<sport>_<ats|ml|cancel>_<gameId>
+	rest := strings.TrimPrefix(customID, "sports_bet_type_")
+	parts := strings.SplitN(rest, "_", 3)
+	if len(parts) != 3 {
+		return fmt.Errorf("invalid sports bet type custom ID: %s", customID)
+	}
+	sportKey, betTypeStr, gameID := parts[0], parts[1], parts[2]
+	if betTypeStr == "cancel" {
+		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseUpdateMessage,
+			Data: &discordgo.InteractionResponseData{
+				Content:    "❌ Bet creation cancelled.",
+				Embeds:     []*discordgo.MessageEmbed{},
+				Components: []discordgo.MessageComponent{},
+			},
+		})
+	}
+	betType := "ats"
+	if betTypeStr == "ml" {
+		betType = "moneyline"
+	}
+	return betService.CreateSportsBetFromInteraction(s, i, db, sportKey, gameID, "", betType)
+}

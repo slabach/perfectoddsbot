@@ -121,6 +121,9 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/guilds/{id}/danger/server", a.RequireGuildAdmin(h.HandleDangerWipeServer))
 	mux.HandleFunc("GET /api/guilds/{id}/settings", a.RequireGuildAdmin(h.HandleGetSettings))
 	mux.HandleFunc("PATCH /api/guilds/{id}/settings", a.RequireGuildAdmin(h.HandleUpdateSettings))
+	mux.HandleFunc("POST /api/guilds/{id}/sport-subscriptions", a.RequireGuildAdmin(h.HandleAddSportSubscription))
+	mux.HandleFunc("DELETE /api/guilds/{id}/sport-subscriptions/{subId}", a.RequireGuildAdmin(h.HandleRemoveSportSubscription))
+	mux.HandleFunc("POST /api/guilds/{id}/premium/start-trial", a.RequireGuildAdmin(h.HandleStartPremiumTrial))
 	mux.HandleFunc("POST /api/guilds/{id}/integrity-alerts/{alertId}/dismiss", a.RequireGuildAdmin(h.HandleDismissIntegrityAlert))
 	mux.HandleFunc("POST /api/guilds/{id}/integrity-alerts/dismiss-all", a.RequireGuildAdmin(h.HandleDismissAllIntegrityAlerts))
 
@@ -133,6 +136,8 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/guilds/{id}/bets/rating-ou", a.RequireGuildAdmin(requireWatchlistEnabled(h.HandleCreateRatingOUBet)))
 	mux.HandleFunc("GET /api/guilds/{id}/sports/cfb/games", a.RequireGuildMember(h.HandleListCFBGames))
 	mux.HandleFunc("GET /api/guilds/{id}/sports/cbb/games", a.RequireGuildMember(h.HandleListCBBGames))
+	mux.HandleFunc("GET /api/guilds/{id}/sports/{sport}/games", a.RequireGuildMember(h.HandleListSportsGames))
+	mux.HandleFunc("POST /api/guilds/{id}/sports/{sport}/bets", a.RequireGuildMember(h.HandleCreateSportsBet))
 	mux.HandleFunc("POST /api/guilds/{id}/bets/cfb", a.RequireGuildMember(h.HandleCreateCFBBet))
 	mux.HandleFunc("POST /api/guilds/{id}/bets/cbb", a.RequireGuildMember(h.HandleCreateCBBBet))
 	mux.HandleFunc("POST /api/guilds/{id}/bets/{betId}/wager", a.RequireGuildMember(h.HandlePlaceWebBetWager))

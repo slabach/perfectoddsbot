@@ -990,3 +990,84 @@ func SyncCards(db *gorm.DB) error {
 	log.Printf("Card sync completed. Created: %d, Updated: %d, Options updated: %d (out of %d total cards)", createdCount, updatedCount, optionsUpdatedCount, len(codeDeck))
 	return nil
 }
+
+// RunBetSportBackfill populates bets.sport for legacy CFB and CBB rows so multi-sport
+// settlement and portal filters know which sport each historical bet belongs to.
+func RunBetSportBackfill(db *gorm.DB) error {
+	const name = "backfill_bet_sport_v1"
+	var existing models.Migration
+	if err := db.Where("name = ?", name).First(&existing).Error; err == nil && existing.ID != 0 {
+		return nil
+	}
+
+	if err := db.Model(&models.Bet{}).
+		Where("cfbd_id IS NOT NULL AND cfbd_id <> '' AND (sport IS NULL OR sport = '')").
+		Update("sport", "cfb").Error; err != nil {
+		return fmt.Errorf("backfill cfb sport: %w", err)
+	}
+	if err := db.Model(&models.Bet{}).
+		Where("espn_id IS NOT NULL AND espn_id <> '' AND (sport IS NULL OR sport = '')").
+		Update("sport", "cbb").Error; err != nil {
+		return fmt.Errorf("backfill cbb sport: %w", err)
+	}
+
+	return db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error
+}
+
+// RunSportSubscriptionsBackfill migrates existing guild.subscribed_team values into
+// the normalized guild_sport_subscriptions table as "college" subscriptions.
+func RunSportSubscriptionsBackfill(db *gorm.DB) error {
+	const name = "backfill_guild_sport_subscriptions_v1"
+	var existing models.Migration
+	if err := db.Where("name = ?", name).First(&existing).Error; err == nil && existing.ID != 0 {
+		return nil
+	}
+
+	var guilds []models.Guild
+	if err := db.Where("subscribed_team IS NOT NULL AND subscribed_team <> ''").Find(&guilds).Error; err != nil {
+		return fmt.Errorf("fetch subscribed guilds: %w", err)
+	}
+
+	for _, g := range guilds {
+		if g.SubscribedTeam == nil {
+			continue
+		}
+		team := strings.TrimSpace(*g.SubscribedTeam)
+		if team == "" {
+			continue
+		}
+		var sub models.GuildSportSubscription
+		res := db.Where("guild_id = ? AND sport = ? AND team_id = ?", g.GuildID, "college", team).First(&sub)
+		if res.Error != nil && errors.Is(res.Error, gorm.ErrRecordNotFound) {
+			sub = models.GuildSportSubscription{
+				GuildID:  g.GuildID,
+				Sport:    "college",
+				TeamID:   team,
+				TeamName: team,
+			}
+			if err := db.Create(&sub).Error; err != nil {
+				log.Printf("Error backfilling sport subscription for guild %s (%s): %v", g.GuildID, team, err)
+			}
+		}
+	}
+
+	return db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error
+}
+
+// RunManualPremiumOverrideBackfill marks all guilds that already had premium_enabled=true
+// prior to Discord Entitlement sync as manual_premium_override=true so comped servers stay active.
+func RunManualPremiumOverrideBackfill(db *gorm.DB) error {
+	const name = "backfill_manual_premium_override_v1"
+	var existing models.Migration
+	if err := db.Where("name = ?", name).First(&existing).Error; err == nil && existing.ID != 0 {
+		return nil
+	}
+
+	if err := db.Model(&models.Guild{}).
+		Where("premium_enabled = ?", true).
+		Update("manual_premium_override", true).Error; err != nil {
+		return fmt.Errorf("backfill manual_premium_override: %w", err)
+	}
+
+	return db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error
+}
