@@ -75,6 +75,7 @@ function isBetOpen(bet: BetDTO): boolean {
 }
 
 const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
+const BOT_STORE_URL = `${BOT_DISCOVERY_URL}/store`;
 
 const SPORT_TABS: Array<{ key: SportKey; label: string; fullName: string; startNoun: string }> = [
   { key: 'nfl', label: 'NFL', fullName: 'NFL', startNoun: 'kickoff' },
@@ -1013,7 +1014,7 @@ export const BettingTab: React.FC<Props> = ({
                     </button>
                   )}
                   <a
-                    href={BOT_DISCOVERY_URL}
+                    href={BOT_STORE_URL}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"

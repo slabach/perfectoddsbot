@@ -89,7 +89,7 @@ func CheckExpiredTrials(s *discordgo.Session, db *gorm.DB) (err error) {
 						discordgo.Button{
 							Label: "Subscribe on Discord App Directory",
 							Style: discordgo.LinkButton,
-							URL:   "https://discord.com/discovery/applications/1277792972418711632",
+							URL:   "https://discord.com/discovery/applications/1277792972418711632/store",
 						},
 					},
 				},

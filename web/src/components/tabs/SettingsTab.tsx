@@ -5,6 +5,7 @@ import { CustomBetsMode, GuildSettingsPayload, SportSubscriptionDTO, Subscriptio
 import { useConfirm } from '../ConfirmDialog';
 
 const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
+const BOT_STORE_URL = `${BOT_DISCOVERY_URL}/store`;
 
 const SUB_SPORTS: Array<{ key: SubscriptionSportKey; label: string; max: number }> = [
   { key: 'nfl', label: 'NFL', max: 2 },
@@ -1360,7 +1361,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                   </button>
                 )}
                 <a
-                  href={BOT_DISCOVERY_URL}
+                  href={BOT_STORE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"

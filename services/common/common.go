@@ -205,9 +205,9 @@ func SendPremiumRequired(s *discordgo.Session, i *discordgo.InteractionCreate, d
 		})
 	} else {
 		buttons = append(buttons, discordgo.Button{
-			Label: "View on Discord App Directory",
+			Label: "Subscribe on Discord Store",
 			Style: discordgo.LinkButton,
-			URL:   "https://discord.com/discovery/applications/1277792972418711632",
+			URL:   "https://discord.com/discovery/applications/1277792972418711632/store",
 		})
 	}
 	if canTrial && isAdmin {
