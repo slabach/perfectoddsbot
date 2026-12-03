@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
-	"math"
 	"os"
 	"perfectOddsBot/api"
 	"perfectOddsBot/models"
@@ -348,18 +347,7 @@ func messageReactionAdd(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
 		user.Points = guild.StartingPoints
 	}
 
-	totalReactions := 0
-	for _, reaction := range m.Reactions {
-		totalReactions += reaction.Count
-	}
-
-	// Calculate Exponential Bonus
-	// Award = P * 2^(totalReactions - 1)
-	if totalReactions > 0 {
-		multiplier := math.Pow(2, float64(totalReactions-1))
-		bonusPoints := guild.PointsPerMessage * multiplier
-		user.Points += bonusPoints
-	}
+	user.Points += guild.PointsPerMessage * 2
 
 	if user.Username == nil || *user.Username != m.Author.Username {
 		username := common.GetUsernameFromUser(m.Author)
