@@ -14,6 +14,7 @@ import (
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
 	"perfectOddsBot/services/interactionService"
+	"perfectOddsBot/services/messageService"
 	"perfectOddsBot/services/watchlistService"
 	"runtime/debug"
 	"strings"
@@ -251,7 +252,11 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 		return
 	}
 
-	if m.Author.Bot || m.GuildID == "" {
+	if m.Author.Bot {
+		messageService.HandleActivityLaunchCleanup(s, m.Message)
+		return
+	}
+	if m.GuildID == "" {
 		return
 	}
 
