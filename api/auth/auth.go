@@ -174,6 +174,45 @@ func (m *Manager) VerifySession(token string) (*SessionData, error) {
 	return &data, nil
 }
 
+// HasBearerToken reports whether the request carries a non-empty Authorization: Bearer token.
+func HasBearerToken(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) <= len("Bearer ") {
+		return false
+	}
+	return strings.EqualFold(authz[:7], "Bearer ") && strings.TrimSpace(authz[7:]) != ""
+}
+
+// SessionTokenFromRequest extracts the raw signed session token from Authorization: Bearer
+// (preferred for Discord Activity iframes) or falls back to the pob_session cookie.
+func SessionTokenFromRequest(r *http.Request) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) > len("Bearer ") && strings.EqualFold(authz[:7], "Bearer ") {
+		if tok := strings.TrimSpace(authz[7:]); tok != "" {
+			return tok, true
+		}
+	}
+	if cookie, err := r.Cookie(SessionCookieName); err == nil && cookie.Value != "" {
+		return cookie.Value, true
+	}
+	return "", false
+}
+
+// SessionFromRequest extracts and verifies the session from either Bearer token or session cookie.
+func (m *Manager) SessionFromRequest(r *http.Request) (*SessionData, error) {
+	token, ok := SessionTokenFromRequest(r)
+	if !ok {
+		return nil, http.ErrNoCookie
+	}
+	return m.VerifySession(token)
+}
+
 // RequestBaseURL returns the configured BaseURL override if set, or infers scheme + host from the incoming HTTP request.
 func RequestBaseURL(r *http.Request, configuredBaseURL string) string {
 	if trimmed := strings.TrimRight(strings.TrimSpace(configuredBaseURL), "/"); trimmed != "" {
@@ -345,11 +384,151 @@ func (m *Manager) HandleDiscordCallback(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
+func (m *Manager) HandleActivityConfig(w http.ResponseWriter, r *http.Request) {
+	enabled := m.ClientID != "" && m.ClientSecret != ""
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"clientId": m.ClientID,
+		"enabled":  enabled,
+	})
+}
+
+// HandleActivityToken exchanges an OAuth2 authorization code obtained via Discord's
+// Embedded App SDK (commands.authorize) for a Discord access token and a signed session token.
+func (m *Manager) HandleActivityToken(w http.ResponseWriter, r *http.Request) {
+	if m.ClientID == "" || m.ClientSecret == "" {
+		writeJSONError(w, http.StatusServiceUnavailable, "Discord OAuth2 is not configured (set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET)")
+		return
+	}
+
+	defer r.Body.Close()
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	code := strings.TrimSpace(body.Code)
+	if code == "" {
+		writeJSONError(w, http.StatusBadRequest, "Missing authorization code")
+		return
+	}
+
+	client := m.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+
+	form := url.Values{}
+	form.Set("client_id", m.ClientID)
+	form.Set("client_secret", m.ClientSecret)
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+
+	tokenReq, _ := http.NewRequest(http.MethodPost, discordAPIBase+"/oauth2/token", strings.NewReader(form.Encode()))
+	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokenResp, err := client.Do(tokenReq)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "Failed contacting Discord token endpoint")
+		return
+	}
+	defer tokenResp.Body.Close()
+
+	if tokenResp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(io.LimitReader(tokenResp.Body, 512))
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Discord OAuth token error (%d): %s", tokenResp.StatusCode, strings.TrimSpace(string(respBody))))
+		return
+	}
+
+	var tokenPayload struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"`
+	}
+	if err := json.NewDecoder(tokenResp.Body).Decode(&tokenPayload); err != nil || tokenPayload.AccessToken == "" {
+		writeJSONError(w, http.StatusBadGateway, "Invalid Discord token payload")
+		return
+	}
+
+	meReq, _ := http.NewRequest(http.MethodGet, discordAPIBase+"/users/@me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+tokenPayload.AccessToken)
+	meResp, err := client.Do(meReq)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "Failed fetching Discord profile")
+		return
+	}
+	defer meResp.Body.Close()
+
+	if meResp.StatusCode != http.StatusOK {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Discord profile endpoint returned %d", meResp.StatusCode))
+		return
+	}
+
+	var me struct {
+		ID         string `json:"id"`
+		Username   string `json:"username"`
+		GlobalName string `json:"global_name"`
+		Avatar     string `json:"avatar"`
+	}
+	if err := json.NewDecoder(meResp.Body).Decode(&me); err != nil || me.ID == "" {
+		writeJSONError(w, http.StatusBadGateway, "Invalid Discord user payload")
+		return
+	}
+
+	displayName := me.GlobalName
+	if displayName == "" {
+		displayName = me.Username
+	}
+
+	ttl := tokenPayload.ExpiresIn
+	if ttl <= 0 || ttl > 7*24*3600 {
+		ttl = 7 * 24 * 3600
+	}
+
+	session := &SessionData{
+		UserID:      me.ID,
+		Username:    me.Username,
+		DisplayName: displayName,
+		Avatar:      me.Avatar,
+		AccessToken: tokenPayload.AccessToken,
+		ExpiresAt:   time.Now().Unix() + ttl,
+	}
+
+	signed, err := m.SignSession(session)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed creating session")
+		return
+	}
+
+	// Set a best-effort SameSite=None cookie when over HTTPS; primary Activity auth uses Bearer sessionToken.
+	secure := m.isSecureCookie(r)
+	sameSite := http.SameSiteLaxMode
+	if secure {
+		sameSite = http.SameSiteNoneMode
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    signed,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: sameSite,
+		MaxAge:   int(ttl),
+	})
+
+	m.guildCache.Delete(me.ID)
+	if m.OnLogin != nil && !m.IsBotAdmin(me.ID) {
+		m.OnLogin(me.ID, displayName)
+	}
+
+	payload := m.buildAuthMePayload(session)
+	payload["sessionToken"] = signed
+	payload["accessToken"] = tokenPayload.AccessToken
+	writeJSON(w, http.StatusOK, payload)
+}
+
 func (m *Manager) HandleLogout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(SessionCookieName); err == nil {
-		if sess, vErr := m.VerifySession(cookie.Value); vErr == nil {
-			m.guildCache.Delete(sess.UserID)
-		}
+	if sess, err := m.SessionFromRequest(r); err == nil && sess != nil {
+		m.guildCache.Delete(sess.UserID)
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
@@ -381,24 +560,8 @@ func discordGuildIconURL(guildID string, icon string) string {
 	return fmt.Sprintf("https://cdn.discordapp.com/icons/%s/%s.png?size=128", guildID, icon)
 }
 
-func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
+func (m *Manager) buildAuthMePayload(sess *SessionData) map[string]interface{} {
 	oauthConfigured := m.ClientID != "" && m.ClientSecret != ""
-	cookie, err := r.Cookie(SessionCookieName)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"authenticated":   false,
-			"oauthConfigured": oauthConfigured,
-		})
-		return
-	}
-	sess, err := m.VerifySession(cookie.Value)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"authenticated":   false,
-			"oauthConfigured": oauthConfigured,
-		})
-		return
-	}
 	payload := map[string]interface{}{
 		"authenticated":   true,
 		"oauthConfigured": oauthConfigured,
@@ -417,7 +580,20 @@ func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
 		}
 		payload["unreadContactCount"] = unread
 	}
-	writeJSON(w, http.StatusOK, payload)
+	return payload
+}
+
+func (m *Manager) HandleMe(w http.ResponseWriter, r *http.Request) {
+	oauthConfigured := m.ClientID != "" && m.ClientSecret != ""
+	sess, err := m.SessionFromRequest(r)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"authenticated":   false,
+			"oauthConfigured": oauthConfigured,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, m.buildAuthMePayload(sess))
 }
 
 func (m *Manager) FetchUserMutualGuilds(sess *SessionData) ([]MutualGuild, error) {
@@ -555,12 +731,12 @@ func (m *Manager) fetchUserMutualGuildsUncached(sess *SessionData) ([]MutualGuil
 
 func (m *Manager) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(SessionCookieName)
-		if err != nil {
+		token, ok := SessionTokenFromRequest(r)
+		if !ok {
 			writeJSONError(w, http.StatusUnauthorized, "Authentication required")
 			return
 		}
-		sess, err := m.VerifySession(cookie.Value)
+		sess, err := m.VerifySession(token)
 		if err != nil {
 			writeJSONError(w, http.StatusUnauthorized, "Session expired or invalid")
 			return

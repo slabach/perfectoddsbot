@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, CheckCircle2, Copy, Loader2, Mail, Send, X } from 'lucide-react';
 import { apiFetch } from '../api';
+import { resolveImageUrl } from '../discordActivity';
 import { ContactCategory, MutualGuild, UserProfile } from '../types';
 
 export const SUPPORT_EMAIL = 'admin@perfectfall.com';
@@ -271,7 +272,7 @@ export const ContactModal: React.FC<Props> = ({
               <div className="space-y-2.5">
                 <div className="flex items-center gap-2 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-3 py-2 text-xs">
                   {user.avatarUrl ? (
-                    <img src={user.avatarUrl} alt={user.displayName} className="w-5 h-5 rounded-full object-cover shrink-0" />
+                    <img src={resolveImageUrl(user.avatarUrl)} alt={user.displayName} className="w-5 h-5 rounded-full object-cover shrink-0" />
                   ) : (
                     <div className="w-5 h-5 rounded-full bg-primary-500/20 text-primary-500 flex items-center justify-center text-[9px] font-bold shrink-0">
                       {user.displayName.slice(0, 2).toUpperCase()}

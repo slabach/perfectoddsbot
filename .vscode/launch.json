@@ -10,7 +10,10 @@
             "envFile": "${workspaceFolder}/.env",
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
-            "showLog": true
+            "showLog": true,
+            "dlvFlags": [
+                "--check-go-version=false"
+            ]
         },
         {
             "name": "Launch Web Console (Vite)",
@@ -27,6 +30,21 @@
             "skipFiles": [
                 "<node_internals>/**"
             ]
+        },
+        {
+            "name": "Launch Activity Tunnel (Cloudflare)",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "npm",
+            "runtimeArgs": [
+                "run",
+                "tunnel"
+            ],
+            "cwd": "${workspaceFolder}/web",
+            "console": "integratedTerminal",
+            "skipFiles": [
+                "<node_internals>/**"
+            ]
         }
     ],
     "compounds": [
@@ -35,6 +53,15 @@
             "configurations": [
                 "Launch Bot",
                 "Launch Web Console (Vite)"
+            ],
+            "stopAll": true
+        },
+        {
+            "name": "Launch All + Activity Tunnel (Bot + Web + Tunnel)",
+            "configurations": [
+                "Launch Bot",
+                "Launch Web Console (Vite)",
+                "Launch Activity Tunnel (Cloudflare)"
             ],
             "stopAll": true
         }

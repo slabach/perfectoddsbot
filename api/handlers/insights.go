@@ -381,10 +381,8 @@ func (h *Handler) HandlePublicShare(w http.ResponseWriter, r *http.Request) {
 		// Skip owner's own public share checks when signed in as bot admin
 		isAdmin := false
 		if h.Auth != nil {
-			if cookie, cErr := r.Cookie(auth.SessionCookieName); cErr == nil && cookie.Value != "" {
-				if sess, vErr := h.Auth.VerifySession(cookie.Value); vErr == nil && h.Auth.IsBotAdmin(sess.UserID) {
-					isAdmin = true
-				}
+			if sess, vErr := h.Auth.SessionFromRequest(r); vErr == nil && sess != nil && h.Auth.IsBotAdmin(sess.UserID) {
+				isAdmin = true
 			}
 		}
 		if !isAdmin {

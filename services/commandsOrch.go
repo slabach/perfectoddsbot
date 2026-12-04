@@ -143,7 +143,7 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 
 	embed := &discordgo.MessageEmbed{
 		Title:       "📚 Available Commands",
-		Description: "Use `/config` to open the web portal for server settings, watchlists, and dashboards, or browse slash commands below:",
+		Description: "Use `/config` to open the web portal, or launch **PerfectOddsBot** directly inside Discord from the **Activities (App Launcher)** button to view bets, watchlists, leaderboards, and cards. You can also browse slash commands below:",
 		Fields:      fields,
 		Color:       0x3498db,
 		Footer: &discordgo.MessageEmbedFooter{
@@ -408,8 +408,12 @@ func RegisterCommands(s *discordgo.Session) error {
 		return fmt.Errorf("cannot fetch existing commands: %v", err)
 	}
 
-	// Delete any commands that aren't in our keep list
+	// Delete any commands that aren't in our keep list (preserve Discord's Primary Entry Point command Type == 4 for Activities).
+	const primaryEntryPointCommandType = discordgo.ApplicationCommandType(4)
 	for _, existingCmd := range existingCommands {
+		if existingCmd.Type == primaryEntryPointCommandType {
+			continue
+		}
 		if !regCommands[existingCmd.Name] {
 			err := s.ApplicationCommandDelete(appID, "", existingCmd.ID)
 			if err != nil {

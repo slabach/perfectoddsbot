@@ -1,6 +1,22 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@font-face {
+  font-family: 'industry';
+  src: url('/fonts/Industry-Demi.otf') format('opentype');
+  font-weight: 500 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'industry';
+  src: url('/fonts/Industry-Bold.otf') format('opentype');
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* PerfectFall Design System — verbatim color ramps from perfect-ui & perfect-fantasy-app */
 @theme {
   --color-primary-50: #fff7f5;
@@ -67,13 +83,8 @@
 }
 
 html {
-  font-family: 'Inter', sans-serif;
+  font-family: 'Inter Variable', 'Inter', sans-serif;
   overflow-x: clip;
-}
-@supports (font-variation-settings: normal) {
-  html {
-    font-family: 'Inter var', sans-serif;
-  }
 }
 
 body {
@@ -94,13 +105,13 @@ body {
 }
 
 .pf-display {
-  font-family: 'industry', 'Inter var', sans-serif;
+  font-family: 'industry', 'Inter Variable', 'Inter', sans-serif;
   text-transform: uppercase;
   letter-spacing: 0.14em;
 }
 
 .pf-micro {
-  font-family: 'industry', 'Inter var', sans-serif;
+  font-family: 'industry', 'Inter Variable', 'Inter', sans-serif;
   font-size: 0.6875rem;
   font-weight: 600;
   text-transform: uppercase;

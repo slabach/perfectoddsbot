@@ -15,6 +15,46 @@
             "problemMatcher": []
         },
         {
+            "label": "Dev: All + Activity Tunnel (Bot + Web + Tunnel)",
+            "dependsOn": [
+                "Bot + API (Go)",
+                "Web Console (Vite)",
+                "Activity Tunnel (Cloudflare -> Vite :5173)"
+            ],
+            "dependsOrder": "parallel",
+            "problemMatcher": []
+        },
+        {
+            "label": "Activity Tunnel (Cloudflare -> Vite :5173)",
+            "type": "shell",
+            "command": "npm run tunnel",
+            "options": {
+                "cwd": "${workspaceFolder}/web"
+            },
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "group": "dev"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Activity Tunnel (Cloudflare -> Go :8080)",
+            "type": "shell",
+            "command": "npm run tunnel:go",
+            "options": {
+                "cwd": "${workspaceFolder}/web"
+            },
+            "isBackground": true,
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "group": "dev"
+            },
+            "problemMatcher": []
+        },
+        {
             "label": "Bot + API (Go)",
             "type": "shell",
             "command": "go run .",

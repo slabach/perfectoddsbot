@@ -4,7 +4,6 @@ import (
 	"math"
 	"net/http"
 	"perfectOddsBot/api/analytics"
-	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
 	"sort"
 	"strings"
@@ -65,17 +64,15 @@ func (h *Handler) HandlePortalTrack(w http.ResponseWriter, r *http.Request) {
 	// Verify session if present; completely ignore the bot owner so admin/testing never pollutes metrics.
 	var userID, username string
 	if h.Auth != nil {
-		if cookie, err := r.Cookie(auth.SessionCookieName); err == nil && cookie.Value != "" {
-			if sess, vErr := h.Auth.VerifySession(cookie.Value); vErr == nil {
-				if h.Auth.IsBotAdmin(sess.UserID) {
-					w.WriteHeader(http.StatusNoContent)
-					return
-				}
-				userID = sess.UserID
-				username = strings.TrimSpace(sess.DisplayName)
-				if username == "" {
-					username = strings.TrimSpace(sess.Username)
-				}
+		if sess, vErr := h.Auth.SessionFromRequest(r); vErr == nil && sess != nil {
+			if h.Auth.IsBotAdmin(sess.UserID) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			userID = sess.UserID
+			username = strings.TrimSpace(sess.DisplayName)
+			if username == "" {
+				username = strings.TrimSpace(sess.Username)
 			}
 		}
 	}

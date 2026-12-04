@@ -197,10 +197,8 @@ func (h *Handler) HandleSubmitContact(w http.ResponseWriter, r *http.Request) {
 	// Optional verified session enrichment (never trust client-supplied Discord IDs).
 	var sess *auth.SessionData
 	if h.Auth != nil {
-		if cookie, err := r.Cookie(auth.SessionCookieName); err == nil && cookie.Value != "" {
-			if verified, vErr := h.Auth.VerifySession(cookie.Value); vErr == nil {
-				sess = verified
-			}
+		if verified, vErr := h.Auth.SessionFromRequest(r); vErr == nil {
+			sess = verified
 		}
 	}
 

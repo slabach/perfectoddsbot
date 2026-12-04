@@ -1883,3 +1883,49 @@ func TestHandlePublicStats_FallsBackToDBWhenNoDiscordSession(t *testing.T) {
 		t.Fatalf("unmet expectations: %v", err)
 	}
 }
+
+func TestSecurityHeadersAndActivityCSRF(t *testing.T) {
+	srv := &Server{
+		Auth: &auth.Manager{
+			BaseURL:       "https://bot.perfectfall.com",
+			ClientID:      "1277792972418711632",
+			ClientSecret:  "secret",
+			SessionSecret: []byte("test-secret"),
+		},
+		Handlers: handlers.New(nil, nil, nil, "https://bot.perfectfall.com"),
+	}
+	srv.Handlers.Auth = srv.Auth
+	router := srv.Handler()
+
+	// Security headers allow Discord Activity framing via CSP and omit X-Frame-Options: DENY
+	reqHealth := httptest.NewRequest(http.MethodGet, "/health", nil)
+	recHealth := httptest.NewRecorder()
+	router.ServeHTTP(recHealth, reqHealth)
+	if recHealth.Header().Get("X-Frame-Options") != "" {
+		t.Fatalf("expected X-Frame-Options to be omitted in favor of CSP frame-ancestors, got %q", recHealth.Header().Get("X-Frame-Options"))
+	}
+	csp := recHealth.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "frame-ancestors") || !strings.Contains(csp, "https://*.discordsays.com") {
+		t.Fatalf("expected CSP frame-ancestors allowing discordsays.com, got %q", csp)
+	}
+
+	// Activity origin https://<CLIENT_ID>.discordsays.com is allowed on POST
+	reqActivity := httptest.NewRequest(http.MethodPost, "/api/auth/activity/token", strings.NewReader(`{"code":""}`))
+	reqActivity.Header.Set("Origin", "https://1277792972418711632.discordsays.com")
+	reqActivity.Header.Set("Sec-Fetch-Site", "same-origin")
+	recActivity := httptest.NewRecorder()
+	router.ServeHTTP(recActivity, reqActivity)
+	if recActivity.Code != http.StatusBadRequest {
+		t.Fatalf("expected Activity POST to pass CSRF check and reach handler (400 empty code), got %d body=%s", recActivity.Code, recActivity.Body.String())
+	}
+
+	// Untrusted third-party origin is still blocked with 403
+	reqEvil := httptest.NewRequest(http.MethodPost, "/api/auth/activity/token", strings.NewReader(`{"code":"abc"}`))
+	reqEvil.Header.Set("Origin", "https://evil.example.com")
+	reqEvil.Header.Set("Sec-Fetch-Site", "cross-site")
+	recEvil := httptest.NewRecorder()
+	router.ServeHTTP(recEvil, reqEvil)
+	if recEvil.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for untrusted origin, got %d body=%s", recEvil.Code, recEvil.Body.String())
+	}
+}

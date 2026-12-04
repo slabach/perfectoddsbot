@@ -1,3 +1,34 @@
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+function buildAuthHeaders(extra?: HeadersInit): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (extra) {
+    if (extra instanceof Headers) {
+      extra.forEach((value, key) => {
+        headers[key] = value;
+      });
+    } else if (Array.isArray(extra)) {
+      for (const [key, value] of extra) {
+        headers[key] = value;
+      }
+    } else {
+      Object.assign(headers, extra);
+    }
+  }
+  if (inMemoryAuthToken && !headers['Authorization'] && !headers['authorization']) {
+    headers['Authorization'] = `Bearer ${inMemoryAuthToken}`;
+  }
+  return headers;
+}
+
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const { headers: initHeaders, ...restInit } = init || {};
   const resp = await fetch(url, {
@@ -5,7 +36,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     ...restInit,
     headers: {
       'Content-Type': 'application/json',
-      ...(initHeaders ?? {}),
+      ...buildAuthHeaders(initHeaders),
     },
   });
 
@@ -29,6 +60,29 @@ export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export async function downloadAuthenticatedFile(url: string, fallbackFilename: string): Promise<void> {
+  const resp = await fetch(url, {
+    credentials: 'include',
+    headers: buildAuthHeaders(),
+  });
+  if (!resp.ok) {
+    throw new Error(`Download failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const disposition = resp.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
 export function trackPortalEvent(payload: {
   kind?: 'view' | 'heartbeat';
   tab?: string;
@@ -41,7 +95,10 @@ export function trackPortalEvent(payload: {
       method: 'POST',
       credentials: 'include',
       keepalive: true,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildAuthHeaders(),
+      },
       body: JSON.stringify({
         kind: payload.kind || 'view',
         tab: payload.tab || '',

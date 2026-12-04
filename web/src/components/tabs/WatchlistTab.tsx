@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Search, Star, Trash2, ExternalLink, Film, Tv, Sparkles, X, Pencil, Upload, UserCheck } from 'lucide-react';
 import { apiFetch } from '../../api';
+import { handleExternalLinkClick, resolveImageUrl } from '../../discordActivity';
 import { GuildMemberOption, MediaSearchHit, WatchlistItem, WatchlistList } from '../../types';
 import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
 import { WatchlistDetailModal } from '../WatchlistDetailModal';
@@ -515,7 +516,7 @@ export const WatchlistTab: React.FC<Props> = ({
                 >
                   {item.PosterURL ? (
                     <img
-                      src={item.PosterURL}
+                      src={resolveImageUrl(item.PosterURL)}
                       alt={item.Title}
                       className="w-20 h-28 object-cover rounded shrink-0 bg-tertiary-950"
                     />
@@ -603,7 +604,10 @@ export const WatchlistTab: React.FC<Props> = ({
                             href={item.TrailerURL}
                             target="_blank"
                             rel="noreferrer"
-                            onClick={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleExternalLinkClick(e, item.TrailerURL);
+                            }}
                             className="inline-flex items-center gap-0.5 text-primary-500 dark:text-primary-400 hover:underline"
                           >
                             Trailer <ExternalLink className="w-3 h-3" />
@@ -614,7 +618,10 @@ export const WatchlistTab: React.FC<Props> = ({
                             href={`https://www.imdb.com/title/${item.IMDbID}/`}
                             target="_blank"
                             rel="noreferrer"
-                            onClick={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleExternalLinkClick(e, `https://www.imdb.com/title/${item.IMDbID}/`);
+                            }}
                             className="inline-flex items-center gap-0.5 text-primary-500 dark:text-primary-400 hover:underline"
                           >
                             IMDb <ExternalLink className="w-3 h-3" />

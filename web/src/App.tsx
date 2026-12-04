@@ -28,7 +28,14 @@ import {
   Trophy,
   Vote,
 } from 'lucide-react';
-import { apiFetch, trackPortalEvent } from './api';
+import { apiFetch, setAuthToken, trackPortalEvent } from './api';
+import {
+  handleExternalLinkClick,
+  initDiscordActivity,
+  isDiscordActivity,
+  isMobileDiscordActivity,
+  resolveImageUrl,
+} from './discordActivity';
 import { useTheme } from './theme';
 import { AuthState, GuildOverview, MutualGuild } from './types';
 import { PublicShareView } from './pages/PublicShareView';
@@ -87,23 +94,30 @@ const LANDING_FEATURES = [
 ];
 
 const ConsoleApp: React.FC = () => {
+  const inActivity = useMemo(() => isDiscordActivity(), []);
+  const inMobileActivity = useMemo(() => isMobileDiscordActivity(), []);
   const { mode, toggle } = useTheme();
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [backendStatus, setBackendStatus] = useState<BackendStatus>('loading');
   const [retrying, setRetrying] = useState(false);
+  const [activityGuildId, setActivityGuildId] = useState<string | null>(null);
+  const [activityAuthError, setActivityAuthError] = useState<string | null>(null);
   const [guilds, setGuilds] = useState<MutualGuild[]>([]);
   const [selectedGuildId, setSelectedGuildId] = useState<string | null>(null);
   const [overview, setOverview] = useState<GuildOverview | null>(null);
   const [tab, setTab] = useState<TabKey>('overview');
   const [error, setError] = useState<string | null>(null);
   const [viewAsMember, setViewAsMember] = useState(false);
-  const [showBotAdmin, setShowBotAdmin] = useState(() => window.location.pathname === '/admin');
+  const [showBotAdmin, setShowBotAdmin] = useState(() => !isDiscordActivity() && window.location.pathname === '/admin');
   const [unreadContactCount, setUnreadContactCount] = useState(0);
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const isBotAdmin = Boolean(auth?.authenticated && auth.isBotAdmin);
+  const isBotAdmin = Boolean(!inActivity && auth?.authenticated && auth.isBotAdmin);
+  const lockedToActivityGuild = Boolean(
+    inActivity && activityGuildId && guilds.some((g) => g.id === activityGuildId)
+  );
 
   useEffect(() => {
     if (isBotAdmin && typeof auth?.unreadContactCount === 'number') {
@@ -222,6 +236,42 @@ const ConsoleApp: React.FC = () => {
 
   const checkSession = useCallback(async (manual = false) => {
     if (manual) setRetrying(true);
+    if (inActivity) {
+      setActivityAuthError(null);
+      try {
+        const res = await initDiscordActivity();
+        let mutualGuilds: MutualGuild[] = [];
+        let guildsError: string | null = null;
+        if (res.authState.authenticated) {
+          try {
+            const gRes = await apiFetch<{ guilds: MutualGuild[] }>('/api/guilds');
+            mutualGuilds = gRes.guilds || [];
+          } catch (e) {
+            guildsError = e instanceof Error ? e.message : 'Failed loading servers';
+          }
+        }
+        // Commit auth, guilds, and selected guild together so the server picker never flashes
+        // while /api/guilds is still in flight.
+        setActivityGuildId(res.guildId);
+        setGuilds(mutualGuilds);
+        if (res.guildId && mutualGuilds.some((g) => g.id === res.guildId)) {
+          setSelectedGuildId(res.guildId);
+          setTab('overview');
+        }
+        setAuth(res.authState);
+        setError(guildsError);
+        setBackendStatus('ready');
+      } catch (e) {
+        setBackendStatus('ready');
+        setAuth({ authenticated: false, oauthConfigured: true });
+        setActivityAuthError(
+          e instanceof Error ? e.message : 'Discord authorization was cancelled or failed.'
+        );
+      } finally {
+        if (manual) setRetrying(false);
+      }
+      return;
+    }
     try {
       const res = await apiFetch<AuthState>('/api/me');
       setAuth(res);
@@ -272,7 +322,7 @@ const ConsoleApp: React.FC = () => {
     } finally {
       if (manual) setRetrying(false);
     }
-  }, []);
+  }, [inActivity]);
 
   useEffect(() => {
     void checkSession();
@@ -378,6 +428,7 @@ const ConsoleApp: React.FC = () => {
     } catch {
       // Clear local session state even if network request fails
     } finally {
+      setAuthToken(null);
       setAuth({ authenticated: false, oauthConfigured: auth?.oauthConfigured ?? true });
       setGuilds([]);
       setSelectedGuildId(null);
@@ -418,37 +469,78 @@ const ConsoleApp: React.FC = () => {
 
   return (
     <div className="min-h-screen flex flex-col">
+      {/* Clearance spacer for Discord mobile Activity floating title / Leave overlay */}
+      {inMobileActivity && (
+        <div
+          aria-hidden="true"
+          className="bg-[var(--pf-card)] shrink-0"
+          style={{ height: 'calc(env(safe-area-inset-top, 0px) + 3.75rem)' }}
+        />
+      )}
+
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 h-14 sm:h-16 border-b border-[var(--pf-border)] bg-[var(--pf-card)] px-3 sm:px-6 flex items-center justify-between gap-2">
+      <header
+        className={`${
+          inMobileActivity ? 'relative h-12' : 'sticky top-0 h-14 sm:h-16'
+        } z-30 border-b border-[var(--pf-border)] bg-[var(--pf-card)] px-3 sm:px-6 flex items-center justify-between gap-2`}
+      >
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <button
-            onClick={() => {
-              closeBotAdmin();
-              setSelectedGuildId(null);
-            }}
-            className="flex items-center gap-2 sm:gap-2.5 min-w-0 cursor-pointer"
-          >
-            <img
-              src="/logo.jpg"
-              alt="PerfectOddsBot"
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover ring-1 ring-primary-500/40 shrink-0"
-            />
-            <div className="text-left min-w-0">
-              <div className="pf-display font-bold text-xs sm:text-sm leading-none tracking-[0.08em] sm:tracking-[0.14em] truncate">
-                PerfectOdds<span className="text-primary-500">Bot</span>
+          {inMobileActivity && overview ? (
+            <button
+              onClick={() => setTab('overview')}
+              className="flex items-center gap-2 min-w-0 cursor-pointer"
+            >
+              {overview.guild.iconUrl ? (
+                <img
+                  src={resolveImageUrl(overview.guild.iconUrl)}
+                  alt={overview.guild.name}
+                  className="w-7 h-7 rounded-md object-cover shrink-0"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-md bg-tertiary-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                  {overview.guild.name.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <span className="font-semibold text-sm truncate">{overview.guild.name}</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => {
+                if (lockedToActivityGuild) {
+                  setTab('overview');
+                  return;
+                }
+                closeBotAdmin();
+                setSelectedGuildId(null);
+              }}
+              className="flex items-center gap-2 sm:gap-2.5 min-w-0 cursor-pointer"
+            >
+              <img
+                src="/logo.jpg"
+                alt="PerfectOddsBot"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-cover ring-1 ring-primary-500/40 shrink-0"
+              />
+              <div className="text-left min-w-0">
+                <div className="pf-display font-bold text-xs sm:text-sm leading-none tracking-[0.08em] sm:tracking-[0.14em] truncate">
+                  PerfectOdds<span className="text-primary-500">Bot</span>
+                </div>
               </div>
-            </div>
-          </button>
+            </button>
+          )}
 
           {overview && (
             <div className="hidden md:flex items-center gap-2 pl-4 ml-2 border-l border-[var(--pf-border)] text-sm min-w-0">
-              <button
-                onClick={() => setSelectedGuildId(null)}
-                className="text-[var(--pf-muted)] hover:text-primary-400 inline-flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <ChevronLeft className="w-4 h-4" /> Servers
-              </button>
-              <span className="text-[var(--pf-muted)] shrink-0">/</span>
+              {!lockedToActivityGuild && (
+                <>
+                  <button
+                    onClick={() => setSelectedGuildId(null)}
+                    className="text-[var(--pf-muted)] hover:text-primary-400 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <ChevronLeft className="w-4 h-4" /> Servers
+                  </button>
+                  <span className="text-[var(--pf-muted)] shrink-0">/</span>
+                </>
+              )}
               <span className="font-semibold truncate">{overview.guild.name}</span>
             </div>
           )}
@@ -508,7 +600,7 @@ const ConsoleApp: React.FC = () => {
               >
                 {auth.user.avatarUrl ? (
                   <img
-                    src={auth.user.avatarUrl}
+                    src={resolveImageUrl(auth.user.avatarUrl)}
                     alt={auth.user.displayName}
                     className="w-6 h-6 rounded-full object-cover shrink-0"
                   />
@@ -535,7 +627,7 @@ const ConsoleApp: React.FC = () => {
                   <div className="px-3.5 py-2.5 border-b border-[var(--pf-border)] bg-[var(--pf-card-alt)] flex items-center gap-2.5">
                     {auth.user.avatarUrl ? (
                       <img
-                        src={auth.user.avatarUrl}
+                        src={resolveImageUrl(auth.user.avatarUrl)}
                         alt={auth.user.displayName}
                         className="w-9 h-9 rounded-full object-cover ring-1 ring-primary-500/30 shrink-0"
                       />
@@ -550,55 +642,57 @@ const ConsoleApp: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="py-1.5">
-                    <div className="px-3.5 py-1 pf-micro text-[var(--pf-muted)]">Switch Server</div>
-                    {guilds.length === 0 ? (
-                      <div className="px-3.5 py-2 text-xs text-[var(--pf-muted)]">No mutual servers found</div>
-                    ) : (
-                      <div className="max-h-60 overflow-y-auto">
-                        {guilds.map((g) => {
-                          const isCurrent = g.id === selectedGuildId;
-                          return (
-                            <button
-                              key={g.id}
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                closeBotAdmin();
-                                setSelectedGuildId(g.id);
-                                setTab('overview');
-                                setProfileMenuOpen(false);
-                              }}
-                              className={`w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-xs transition cursor-pointer ${
-                                isCurrent
-                                  ? 'bg-primary-500/15 text-primary-500 dark:text-primary-400 font-semibold'
-                                  : 'hover:bg-[var(--pf-card-alt)]'
-                              }`}
-                            >
-                              {g.iconUrl ? (
-                                <img
-                                  src={g.iconUrl}
-                                  alt={g.name}
-                                  className="w-6 h-6 rounded-md object-cover shrink-0"
-                                />
-                              ) : (
-                                <div className="w-6 h-6 rounded-md bg-tertiary-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                                  {g.name.slice(0, 2).toUpperCase()}
+                  {!lockedToActivityGuild && (
+                    <div className="py-1.5">
+                      <div className="px-3.5 py-1 pf-micro text-[var(--pf-muted)]">Switch Server</div>
+                      {guilds.length === 0 ? (
+                        <div className="px-3.5 py-2 text-xs text-[var(--pf-muted)]">No mutual servers found</div>
+                      ) : (
+                        <div className="max-h-60 overflow-y-auto">
+                          {guilds.map((g) => {
+                            const isCurrent = g.id === selectedGuildId;
+                            return (
+                              <button
+                                key={g.id}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  closeBotAdmin();
+                                  setSelectedGuildId(g.id);
+                                  setTab('overview');
+                                  setProfileMenuOpen(false);
+                                }}
+                                className={`w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-xs transition cursor-pointer ${
+                                  isCurrent
+                                    ? 'bg-primary-500/15 text-primary-500 dark:text-primary-400 font-semibold'
+                                    : 'hover:bg-[var(--pf-card-alt)]'
+                                }`}
+                              >
+                                {g.iconUrl ? (
+                                  <img
+                                    src={resolveImageUrl(g.iconUrl)}
+                                    alt={g.name}
+                                    className="w-6 h-6 rounded-md object-cover shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-6 h-6 rounded-md bg-tertiary-700 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                                    {g.name.slice(0, 2).toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate">{g.name}</div>
+                                  <div className="text-[10px] text-[var(--pf-muted)] font-normal">
+                                    {g.isOwner ? 'Owner' : g.isAdmin ? 'Admin' : 'Member'}
+                                  </div>
                                 </div>
-                              )}
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate">{g.name}</div>
-                                <div className="text-[10px] text-[var(--pf-muted)] font-normal">
-                                  {g.isOwner ? 'Owner' : g.isAdmin ? 'Admin' : 'Member'}
-                                </div>
-                              </div>
-                              {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                                {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {selectedGuildId && isRealAdmin && (
                     <div className="border-t border-[var(--pf-border)] py-1">
@@ -658,7 +752,7 @@ const ConsoleApp: React.FC = () => {
                         )}
                       </button>
                     )}
-                    {(selectedGuildId || showBotAdmin) && (
+                    {!lockedToActivityGuild && (selectedGuildId || showBotAdmin) && (
                       <button
                         type="button"
                         role="menuitem"
@@ -683,19 +777,21 @@ const ConsoleApp: React.FC = () => {
                     >
                       <Mail className="w-3.5 h-3.5" /> Contact Us
                     </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleLogout}
-                      className="w-full px-3.5 py-2 text-left text-xs text-red-400 hover:bg-pf-loss/10 flex items-center gap-2 transition cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5" /> Log out
-                    </button>
+                    {!inActivity && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleLogout}
+                        className="w-full px-3.5 py-2 text-left text-xs text-red-400 hover:bg-pf-loss/10 flex items-center gap-2 transition cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" /> Log out
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
             </div>
-          ) : canLogin ? (
+          ) : inActivity ? null : canLogin ? (
             <a
               href="/auth/discord/login"
               className="hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
@@ -726,8 +822,41 @@ const ConsoleApp: React.FC = () => {
         {backendStatus === 'loading' && !auth ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-[var(--pf-muted)]">
             <Loader2 className="w-6 h-6 animate-spin text-primary-500" />
-            <span>Loading console...</span>
+            <span>{inActivity ? 'Connecting to Discord...' : 'Loading console...'}</span>
           </div>
+        ) : !auth?.authenticated && inActivity ? (
+          <main className="flex-1 flex flex-col items-center justify-center px-4 py-8">
+            <div className="pf-card w-full max-w-md p-6 text-center space-y-4">
+              <img
+                src="/logo.jpg"
+                alt="PerfectOddsBot"
+                className="w-16 h-16 rounded-full object-cover mx-auto ring-2 ring-primary-500/50"
+              />
+              <div className="space-y-1">
+                <div className="pf-micro text-primary-400">Discord Activity</div>
+                <h1 className="pf-display text-lg font-bold">
+                  PerfectOdds<span className="text-primary-500">Bot</span>
+                </h1>
+                <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
+                  Authorize PerfectOddsBot in Discord to load your server&apos;s bets, watchlists, leaderboards, and cards.
+                </p>
+              </div>
+              {activityAuthError && (
+                <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3 py-2 text-xs text-red-800 dark:text-red-300">
+                  {activityAuthError}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => void checkSession(true)}
+                disabled={retrying}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-sm font-semibold py-2.5 px-5 transition cursor-pointer disabled:opacity-50"
+              >
+                {retrying ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+                {retrying ? 'Authorizing...' : 'Retry Discord Sign-In'}
+              </button>
+            </div>
+          </main>
         ) : !auth?.authenticated ? (
           <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-6 sm:py-16">
             <div className="w-full max-w-4xl space-y-6 sm:space-y-10">
@@ -908,7 +1037,9 @@ const ConsoleApp: React.FC = () => {
               <div className="pf-micro text-primary-400">Your Servers</div>
               <h1 className="pf-display text-2xl font-bold mt-1">Select a Discord Server</h1>
               <p className="text-sm text-[var(--pf-muted)] mt-1">
-                Showing mutual servers where PerfectOddsBot is installed.
+                {inActivity && activityGuildId
+                  ? 'PerfectOddsBot is not installed in the server you launched from yet. Pick one of your mutual servers below or add the bot to that server.'
+                  : 'Showing mutual servers where PerfectOddsBot is installed.'}
               </p>
             </div>
             {guilds.length === 0 && (
@@ -927,7 +1058,7 @@ const ConsoleApp: React.FC = () => {
                   className="pf-card p-4 text-left hover:border-primary-500 transition flex items-center gap-3.5 cursor-pointer"
                 >
                   {g.iconUrl ? (
-                    <img src={g.iconUrl} alt={g.name} className="w-12 h-12 rounded-lg object-cover shrink-0" />
+                    <img src={resolveImageUrl(g.iconUrl)} alt={g.name} className="w-12 h-12 rounded-lg object-cover shrink-0" />
                   ) : (
                     <div className="w-12 h-12 rounded-lg bg-tertiary-700 flex items-center justify-center font-bold text-white shrink-0">
                       {g.name.slice(0, 2).toUpperCase()}
@@ -954,6 +1085,7 @@ const ConsoleApp: React.FC = () => {
                 href={BOT_INVITE_URL}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => handleExternalLinkClick(e, BOT_INVITE_URL)}
                 className="rounded-lg bg-primary-500 hover:bg-primary-600 text-white p-4 text-left shadow-md shadow-primary-500/20 transition flex items-center gap-3.5 cursor-pointer"
               >
                 <div className="w-12 h-12 rounded-lg bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
@@ -978,7 +1110,7 @@ const ConsoleApp: React.FC = () => {
               {overview && (
                 <div className="flex items-center gap-2.5 px-2">
                   {overview.guild.iconUrl ? (
-                    <img src={overview.guild.iconUrl} alt={overview.guild.name} className="w-9 h-9 rounded-md" />
+                    <img src={resolveImageUrl(overview.guild.iconUrl)} alt={overview.guild.name} className="w-9 h-9 rounded-md" />
                   ) : (
                     <div className="w-9 h-9 rounded-md bg-tertiary-700 flex items-center justify-center text-xs font-bold text-white">
                       {overview.guild.name.slice(0, 2).toUpperCase()}
@@ -1171,32 +1303,34 @@ const ConsoleApp: React.FC = () => {
         )}
       </div>
 
-      {/* Signature PerfectFall Crimson Footer */}
-      <footer className="bg-secondary-500 text-white mt-auto">
-        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="pf-display font-bold tracking-widest text-primary-300">
-            PERFECTFALL • PERFECTODDSBOT
+      {/* Signature PerfectFall Crimson Footer (hidden in compact Discord Activity mode) */}
+      {!inActivity && (
+        <footer className="bg-secondary-500 text-white mt-auto">
+          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="pf-display font-bold tracking-widest text-primary-300">
+              PERFECTFALL • PERFECTODDSBOT
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-white/85">
+              <button
+                type="button"
+                onClick={() => setContactModalOpen(true)}
+                className="inline-flex items-center gap-1.5 font-semibold text-white hover:text-primary-200 underline underline-offset-2 transition cursor-pointer"
+              >
+                <Mail className="w-3.5 h-3.5" /> Contact Us
+              </button>
+              <a
+                href={`mailto:${SUPPORT_EMAIL}`}
+                className="text-white/85 hover:text-white underline underline-offset-2 transition"
+              >
+                {SUPPORT_EMAIL}
+              </a>
+              <span className="text-white/75">
+                &copy; {new Date().getFullYear()} PerfectFall. All rights reserved.
+              </span>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-white/85">
-            <button
-              type="button"
-              onClick={() => setContactModalOpen(true)}
-              className="inline-flex items-center gap-1.5 font-semibold text-white hover:text-primary-200 underline underline-offset-2 transition cursor-pointer"
-            >
-              <Mail className="w-3.5 h-3.5" /> Contact Us
-            </button>
-            <a
-              href={`mailto:${SUPPORT_EMAIL}`}
-              className="text-white/85 hover:text-white underline underline-offset-2 transition"
-            >
-              {SUPPORT_EMAIL}
-            </a>
-            <span className="text-white/75">
-              &copy; {new Date().getFullYear()} PerfectFall. All rights reserved.
-            </span>
-          </div>
-        </div>
-      </footer>
+        </footer>
+      )}
 
       <ContactModal
         open={contactModalOpen}

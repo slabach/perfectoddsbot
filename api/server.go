@@ -70,11 +70,14 @@ func (srv *Server) Handler() http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 
-	// Discord OAuth2 routes
+	// Discord OAuth2 & Activity routes
 	mux.HandleFunc("GET /auth/discord/login", a.HandleDiscordLogin)
 	mux.HandleFunc("GET /auth/discord/callback", a.HandleDiscordCallback)
 	mux.HandleFunc("POST /auth/logout", a.HandleLogout)
 	mux.HandleFunc("GET /api/me", a.HandleMe)
+	mux.HandleFunc("GET /api/activity/config", a.HandleActivityConfig)
+	mux.HandleFunc("POST /api/auth/activity/token", a.HandleActivityToken)
+	mux.HandleFunc("GET /api/media-proxy", h.HandleMediaProxy)
 
 	// Public read-only share endpoint (opt-in per server), public stats, Contact form & portal telemetry beacon
 	mux.HandleFunc("GET /api/share/{token}", h.HandlePublicShare)
@@ -165,7 +168,7 @@ func (srv *Server) Handler() http.Handler {
 	// Embedded React SPA fallback
 	mux.Handle("/", spaHandler())
 
-	return securityHeaders(csrfOriginCheck(a.BaseURL, portalActivityMiddleware(a, h.Tracker, mux)))
+	return securityHeaders(csrfOriginCheck(a.BaseURL, a.ClientID, portalActivityMiddleware(a, h.Tracker, mux)))
 }
 
 func portalActivityMiddleware(a *auth.Manager, tracker *analytics.Tracker, next http.Handler) http.Handler {
@@ -173,17 +176,15 @@ func portalActivityMiddleware(a *auth.Manager, tracker *analytics.Tracker, next 
 		if tracker != nil && a != nil &&
 			(r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodDelete) &&
 			strings.HasPrefix(r.URL.Path, "/api/guilds/") {
-			if cookie, err := r.Cookie(auth.SessionCookieName); err == nil && cookie.Value != "" {
-				if sess, vErr := a.VerifySession(cookie.Value); vErr == nil && !a.IsBotAdmin(sess.UserID) {
-					// Path shape: /api/guilds/{guildId}/...
-					rest := strings.TrimPrefix(r.URL.Path, "/api/guilds/")
-					guildID := strings.SplitN(rest, "/", 2)[0]
-					name := sess.DisplayName
-					if name == "" {
-						name = sess.Username
-					}
-					tracker.RecordAction(sess.UserID, name, guildID)
+			if sess, vErr := a.SessionFromRequest(r); vErr == nil && sess != nil && !a.IsBotAdmin(sess.UserID) {
+				// Path shape: /api/guilds/{guildId}/...
+				rest := strings.TrimPrefix(r.URL.Path, "/api/guilds/")
+				guildID := strings.SplitN(rest, "/", 2)[0]
+				name := sess.DisplayName
+				if name == "" {
+					name = sess.Username
 				}
+				tracker.RecordAction(sess.UserID, name, guildID)
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -203,16 +204,32 @@ func requireWatchlistEnabled(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func csrfOriginCheck(baseURL string, next http.Handler) http.Handler {
+func hasSessionCookie(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	cookie, err := r.Cookie(auth.SessionCookieName)
+	return err == nil && cookie != nil && cookie.Value != ""
+}
+
+func csrfOriginCheck(baseURL string, clientID string, next http.Handler) http.Handler {
+	activityOrigin := ""
+	if cid := strings.TrimSpace(clientID); cid != "" {
+		activityOrigin = "https://" + cid + ".discordsays.com"
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodDelete || r.Method == http.MethodPut {
-			if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			origin := strings.TrimSpace(r.Header.Get("Origin"))
+			isActivityOrigin := activityOrigin != "" && origin != "" && strings.EqualFold(origin, activityOrigin)
+			isBearerOnly := auth.HasBearerToken(r) && !hasSessionCookie(r)
+
+			if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" && !isActivityOrigin && !isBearerOnly {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`{"error":"Cross-site request blocked"}`))
 				return
 			}
-			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			if origin != "" && !isActivityOrigin {
 				expected := strings.TrimRight(auth.RequestBaseURL(r, baseURL), "/")
 				if origURL, err := url.Parse(origin); err != nil || origURL.Scheme == "" || origURL.Host == "" ||
 					!strings.EqualFold(origURL.Scheme+"://"+origURL.Host, expected) {
@@ -230,7 +247,7 @@ func csrfOriginCheck(baseURL string, next http.Handler) http.Handler {
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors https://discord.com https://*.discord.com https://*.discordsays.com")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		next.ServeHTTP(w, r)
 	})

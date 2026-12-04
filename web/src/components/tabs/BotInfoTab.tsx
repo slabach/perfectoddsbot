@@ -14,6 +14,7 @@ import {
   Terminal,
   Trophy,
 } from 'lucide-react';
+import { handleExternalLinkClick } from '../../discordActivity';
 import { GuildOverview } from '../../types';
 import { SUPPORT_EMAIL } from '../ContactModal';
 
@@ -391,6 +392,7 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
               href={BOT_DISCOVERY_URL}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => handleExternalLinkClick(e, BOT_DISCOVERY_URL)}
               className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 text-xs font-semibold px-3 py-2 transition"
             >
               Discord App Directory <ExternalLink className="w-3.5 h-3.5" />

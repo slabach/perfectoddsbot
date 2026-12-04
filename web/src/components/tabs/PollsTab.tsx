@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BarChart3, Calendar, Coins, Dices, Lock, Plus, Sparkles } from 'lucide-react';
 import { apiFetch } from '../../api';
+import { resolveImageUrl } from '../../discordActivity';
 import { ActivityEvent, WatchlistItem, WatchlistList, WatchlistPoll } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
 
@@ -200,7 +201,7 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
             <div className="flex items-center gap-3.5 min-w-0">
               {lastWinner.item.PosterURL && (
                 <img
-                  src={lastWinner.item.PosterURL}
+                  src={resolveImageUrl(lastWinner.item.PosterURL)}
                   alt={lastWinner.item.Title}
                   className="w-11 h-16 rounded object-cover shrink-0"
                 />

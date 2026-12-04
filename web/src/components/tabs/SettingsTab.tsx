@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, ExternalLink, Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
+import { handleExternalLinkClick, resolveImageUrl } from '../../discordActivity';
 import { CustomBetsMode, GuildSettingsPayload, SportSubscriptionDTO, SubscriptionSportKey, TeamOption, WatchlistList } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
 
@@ -1304,7 +1305,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                     <div className="flex items-center gap-2.5 min-w-0">
                       {sub.logoUrl ? (
                         <img
-                          src={sub.logoUrl}
+                          src={resolveImageUrl(sub.logoUrl)}
                           alt={sub.teamName}
                           className="w-8 h-8 rounded object-contain bg-white/5 p-0.5 shrink-0"
                         />
@@ -1364,6 +1365,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                   href={BOT_STORE_URL}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => handleExternalLinkClick(e, BOT_STORE_URL)}
                   className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
                 >
                   Subscribe on Discord ($4.99/mo) <ExternalLink className="w-3.5 h-3.5" />

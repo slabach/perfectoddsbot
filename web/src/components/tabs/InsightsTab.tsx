@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../../api';
+import { resolveImageUrl } from '../../discordActivity';
 import { GuildInsights, InsightsBar, InsightsCardItem } from '../../types';
 
 interface Props {
@@ -69,7 +70,7 @@ const PosterRankCard: React.FC<{
           <div key={it.id} className="flex items-center gap-3">
             <span className="text-xs font-mono text-[var(--pf-muted)] w-4">{idx + 1}</span>
             {it.posterUrl ? (
-              <img src={it.posterUrl} alt={it.title} className="w-8 h-11 object-cover rounded shrink-0" />
+              <img src={resolveImageUrl(it.posterUrl)} alt={it.title} className="w-8 h-11 object-cover rounded shrink-0" />
             ) : (
               <div className="w-8 h-11 rounded bg-tertiary-950 shrink-0" />
             )}

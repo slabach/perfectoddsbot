@@ -16,6 +16,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { apiFetch } from '../../api';
+import { handleExternalLinkClick } from '../../discordActivity';
 import {
   BetCategory,
   BetDTO,
@@ -1006,6 +1007,7 @@ export const BettingTab: React.FC<Props> = ({
                     href={BOT_STORE_URL}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleExternalLinkClick(e, BOT_STORE_URL)}
                     className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
                   >
                     Subscribe on Discord ($4.99/mo) <ExternalLink className="w-3.5 h-3.5" />

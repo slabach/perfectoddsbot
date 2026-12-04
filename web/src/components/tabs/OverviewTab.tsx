@@ -16,7 +16,8 @@ import {
   Tv,
   Upload,
 } from 'lucide-react';
-import { apiFetch } from '../../api';
+import { apiFetch, downloadAuthenticatedFile } from '../../api';
+import { isDiscordActivity, resolveImageUrl } from '../../discordActivity';
 import { GuildOverview } from '../../types';
 import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
 
@@ -156,6 +157,359 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
       ].filter((x): x is string => Boolean(x))
     : [];
 
+  const openBetsCard = (
+    <div className="pf-card p-4 sm:p-5 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h3 className="pf-display text-sm font-bold">Open Bets</h3>
+          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
+            {counts.activeBets} Open
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('betting')}
+          className="inline-flex items-center gap-1 text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
+        >
+          View All <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {openBets.length === 0 ? (
+        <div className="rounded-md border border-dashed border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-6 text-center space-y-2">
+          <Coins className="w-6 h-6 mx-auto text-[var(--pf-muted)] opacity-60" />
+          <div className="text-sm font-medium">No open bets right now</div>
+          <p className="text-xs text-[var(--pf-muted)]">
+            {guild.premiumEnabled || guild.isAdmin
+              ? 'Open the Betting tab to post an NFL, NBA, MLB, NHL, UFC, CFB, CBB, Movie Rating O/U, or custom bet.'
+              : 'Check back soon or browse recent settled results in the Betting tab.'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {openBets.map((b) => {
+            const totalBettors = b.betsOption1 + b.betsOption2;
+            const typeBadge =
+              b.type === 'rating-ou'
+                ? { label: 'Rating O/U', cls: 'bg-primary-500/15 text-primary-600 dark:text-primary-400' }
+                : b.type === 'custom'
+                ? { label: 'Custom', cls: 'bg-[var(--pf-divider)]/60 text-[var(--pf-muted)]' }
+                : b.type === 'mma'
+                ? { label: 'UFC', cls: 'bg-red-500/15 text-red-600 dark:text-red-400' }
+                : { label: b.type.toUpperCase(), cls: 'bg-blue-500/15 text-blue-600 dark:text-blue-400' };
+            return (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => onNavigate('betting')}
+                className="w-full text-left rounded-md border border-[var(--pf-border)] hover:border-primary-500/70 bg-[var(--pf-card-alt)] px-3.5 py-2.5 transition cursor-pointer space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`shrink-0 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${typeBadge.cls}`}>
+                      {typeBadge.label}
+                    </span>
+                    <span className="font-semibold text-sm truncate">{b.description}</span>
+                  </div>
+                  <span className="shrink-0 text-[11px] font-mono text-[var(--pf-muted)]">
+                    {totalBettors} {totalBettors === 1 ? 'bet' : 'bets'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--pf-muted)]">
+                  <div className="min-w-0 truncate">
+                    <span className="text-[var(--pf-text)] font-medium">{b.option1}</span>{' '}
+                    <span className="font-mono">({formatOdds(b.odds1)})</span>
+                    <span className="mx-1.5">vs</span>
+                    <span className="text-[var(--pf-text)] font-medium">{b.option2}</span>{' '}
+                    <span className="font-mono">({formatOdds(b.odds2)})</span>
+                  </div>
+                  {b.myWagerTotal > 0 && (
+                    <span className="shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded bg-primary-500/15 text-primary-600 dark:text-primary-400">
+                      You bet {b.myWagerTotal} pts
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const recentActivityCard = (
+    <div className="pf-card p-4 sm:p-5 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Activity className="w-4 h-4 text-primary-500" />
+          <h3 className="pf-display text-sm font-bold">Recent Activity</h3>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('activity')}
+          className="inline-flex items-center gap-1 text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
+        >
+          View All <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {recentActivity.length === 0 ? (
+        <div className="rounded-md border border-dashed border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-6 text-center text-xs text-[var(--pf-muted)]">
+          No recent activity recorded yet.
+        </div>
+      ) : (
+        <div className="divide-y divide-[var(--pf-border)] border border-[var(--pf-border)] rounded-md overflow-hidden">
+          {recentActivity.map((ev) => (
+            <div
+              key={ev.ID}
+              className="px-3.5 py-2.5 bg-[var(--pf-card-alt)] flex items-start justify-between gap-3 text-xs sm:text-sm"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-primary-500 shrink-0 mt-1.5" />
+                <div className="min-w-0 break-words leading-snug">
+                  <span className="font-semibold">{ev.ActorName || ev.ActorDiscordID}</span>{' '}
+                  <span className="text-[var(--pf-muted)]">{formatActivityAction(ev.Action)}</span>{' '}
+                  {ev.TargetTitle && <span className="font-medium">{ev.TargetTitle}</span>}
+                </div>
+              </div>
+              <span className="shrink-0 text-[11px] font-mono text-[var(--pf-muted)] pt-0.5">
+                {formatShortTime(ev.CreatedAt)}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const topStandingsCard = (
+    <div className="pf-card p-4 sm:p-5 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h3 className="pf-display text-sm font-bold">Top Standings</h3>
+          {counts.members !== undefined && (
+            <span className="text-[11px] text-[var(--pf-muted)]">
+              {counts.members} {counts.members === 1 ? 'member' : 'members'}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('leaderboard')}
+          className="inline-flex items-center gap-1 text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
+        >
+          Full Board <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {topLeaders.length === 0 ? (
+        <div className="rounded-md border border-dashed border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-6 text-center text-xs text-[var(--pf-muted)]">
+          No ranked members yet.
+        </div>
+      ) : (
+        <div className="divide-y divide-[var(--pf-border)] border border-[var(--pf-border)] rounded-md overflow-hidden">
+          {topLeaders.map((row) => (
+            <div
+              key={`${row.rank}-${row.username}`}
+              className={`px-3 py-2 flex items-center justify-between gap-2 text-xs sm:text-sm ${
+                row.isCurrentUser ? 'bg-primary-500/10 font-semibold' : 'bg-[var(--pf-card-alt)]'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`w-6 text-center font-mono text-xs font-bold shrink-0 ${
+                    row.rank === 1
+                      ? 'text-amber-500'
+                      : row.rank === 2
+                      ? 'text-slate-400'
+                      : row.rank === 3
+                      ? 'text-amber-700 dark:text-amber-600'
+                      : 'text-[var(--pf-muted)]'
+                  }`}
+                >
+                  #{row.rank}
+                </span>
+                <span className="truncate">{row.username}</span>
+              </div>
+              <div className="flex items-center gap-3 shrink-0 font-mono text-xs">
+                <span className="text-[var(--pf-muted)] hidden sm:inline">
+                  {row.totalBetsWon}W–{row.totalBetsLost}L
+                </span>
+                <span className="font-semibold text-primary-600 dark:text-primary-400">
+                  {row.points.toLocaleString(undefined, { maximumFractionDigits: 1 })}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {me && me.rank > 5 && (
+        <div className="text-xs text-[var(--pf-muted)] flex items-center justify-between pt-2 border-t border-[var(--pf-border)]">
+          <span>
+            Your rank: <strong className="text-[var(--pf-text)] font-mono">#{me.rank}</strong>
+          </span>
+          <span className="font-mono font-semibold text-primary-600 dark:text-primary-400">
+            {me.points.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
+          </span>
+        </div>
+      )}
+    </div>
+  );
+
+  const highlightsCard = (
+    <div className="pf-card p-4 sm:p-5 space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="pf-display text-sm font-bold">Highlights &amp; Modules</h3>
+        {guild.premiumEnabled && (
+          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-primary-500/15 text-primary-600 dark:text-primary-400">
+            Premium
+          </span>
+        )}
+      </div>
+
+      {/* Now Watching (when Movie Club is enabled & has active watching titles) */}
+      {guild.watchlistExpansion && nowWatching.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="pf-micro text-[var(--pf-muted)]">Now Watching</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('watchlist')}
+              className="text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
+            >
+              Open Watchlist →
+            </button>
+          </div>
+          {nowWatching.map((it) => (
+            <button
+              key={it.id}
+              type="button"
+              onClick={() => onNavigate('watchlist')}
+              className="w-full text-left rounded-md border border-[var(--pf-border)] hover:border-primary-500/70 bg-[var(--pf-card-alt)] p-2.5 flex items-center gap-3 transition cursor-pointer"
+            >
+              {it.posterUrl ? (
+                <img
+                  src={resolveImageUrl(it.posterUrl)}
+                  alt={it.title}
+                  className="w-10 h-14 object-cover rounded shrink-0 bg-tertiary-950"
+                />
+              ) : (
+                <div className="w-10 h-14 rounded bg-tertiary-950 flex items-center justify-center text-[var(--pf-muted)] shrink-0">
+                  {it.mediaType === 'tv' ? <Tv className="w-4 h-4" /> : <Film className="w-4 h-4" />}
+                </div>
+              )}
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="font-semibold text-sm truncate">
+                  {it.title}
+                  {it.releaseYear > 0 && (
+                    <span className="text-[var(--pf-muted)] font-normal ml-1">({it.releaseYear})</span>
+                  )}
+                </div>
+                {it.externalRating > 0 && (
+                  <div className="text-xs text-[var(--pf-muted)]">
+                    {it.externalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB'} ★{' '}
+                    {it.externalRating.toFixed(1)}
+                  </div>
+                )}
+                {it.addedByUsername && (
+                  <div className="text-[11px] text-[var(--pf-muted)] truncate">
+                    Nominated by {it.addedByUsername}
+                  </div>
+                )}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Active Card Effects & Card Pool */}
+      {cardsOn && (
+        <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold">
+              <Sparkles className="w-3.5 h-3.5 text-primary-500" />
+              <span>Card Pool</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('cards')}
+              className="text-xs font-mono font-bold text-primary-600 dark:text-primary-400 hover:underline cursor-pointer"
+            >
+              {(counts.pool ?? 0).toLocaleString(undefined, { maximumFractionDigits: 1 })} pts →
+            </button>
+          </div>
+          {activeEffects.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {activeEffects.map((ef) => (
+                <span
+                  key={ef.name}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-100 dark:bg-pf-heat/20 text-amber-900 dark:text-amber-300"
+                >
+                  <Flame className="w-3 h-3" /> {ef.name} active
+                </span>
+              ))}
+            </div>
+          )}
+          {activeExpansions.length > 0 && (
+            <div className="text-[11px] text-[var(--pf-muted)]">
+              Decks: {activeExpansions.join(' • ')}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Server Module Summary Chips */}
+      <div className="space-y-2">
+        <div className="pf-micro text-[var(--pf-muted)]">Active Features</div>
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
+            Betting &amp; Leaderboards
+          </span>
+          {cardsOn && (
+            <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
+              Cards
+            </span>
+          )}
+          {guild.watchlistExpansion && (
+            <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
+              Movie Club ({counts.titles} {counts.titles === 1 ? 'title' : 'titles'})
+            </span>
+          )}
+          {guild.subscribedTeam && (
+            <span className="px-2.5 py-1 rounded bg-primary-500/15 text-primary-600 dark:text-primary-400 font-semibold">
+              Team: {guild.subscribedTeam}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Admin-only Setup Status Hints */}
+      {(missingBetChannel || missingWatchlistChannel) && (
+        <div className="rounded-md bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 p-3 text-xs text-amber-900 dark:text-amber-300 space-y-1.5">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>Setup Recommended</span>
+          </div>
+          <p className="leading-relaxed">
+            {missingBetChannel && missingWatchlistChannel
+              ? 'No Betting Channel or Watchlist Channel is configured yet.'
+              : missingBetChannel
+              ? 'No default Betting Channel is set — sports bets posted from the console need one.'
+              : 'No default Watchlist Channel is set for scheduled wheel spins & announcements.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate('settings')}
+            className="font-semibold underline cursor-pointer"
+          >
+            Configure in Settings →
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-4 sm:space-y-5">
       {message && (
@@ -229,360 +583,24 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
         </div>
       </div>
 
-      {/* 2. Two independent stacked columns on desktop (cards hug their own content with zero stretched empty space) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Left Column: Open Bets + Recent Activity */}
-        <div className="lg:col-span-7 space-y-4">
-          {/* Open Bets */}
-          <div className="pf-card p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3 className="pf-display text-sm font-bold">Open Bets</h3>
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
-                  {counts.activeBets} Open
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('betting')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
-              >
-                View All <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+      {/* 2. Mobile single-column priority order: Standings -> Open Bets -> Highlights -> Recent Activity */}
+      <div className="flex flex-col gap-4 lg:hidden">
+        {topStandingsCard}
+        {openBetsCard}
+        {highlightsCard}
+        {recentActivityCard}
+      </div>
 
-            {openBets.length === 0 ? (
-              <div className="rounded-md border border-dashed border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-6 text-center space-y-2">
-                <Coins className="w-6 h-6 mx-auto text-[var(--pf-muted)] opacity-60" />
-                <div className="text-sm font-medium">No open bets right now</div>
-                <p className="text-xs text-[var(--pf-muted)]">
-                  {guild.premiumEnabled || guild.isAdmin
-                    ? 'Open the Betting tab to post an NFL, NBA, MLB, NHL, UFC, CFB, CBB, Movie Rating O/U, or custom bet.'
-                    : 'Check back soon or browse recent settled results in the Betting tab.'}
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {openBets.map((b) => {
-                  const totalBettors = b.betsOption1 + b.betsOption2;
-                  const typeBadge =
-                    b.type === 'rating-ou'
-                      ? { label: 'Rating O/U', cls: 'bg-primary-500/15 text-primary-600 dark:text-primary-400' }
-                      : b.type === 'custom'
-                      ? { label: 'Custom', cls: 'bg-[var(--pf-divider)]/60 text-[var(--pf-muted)]' }
-                      : b.type === 'mma'
-                      ? { label: 'UFC', cls: 'bg-red-500/15 text-red-600 dark:text-red-400' }
-                      : { label: b.type.toUpperCase(), cls: 'bg-blue-500/15 text-blue-600 dark:text-blue-400' };
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => onNavigate('betting')}
-                      className="w-full text-left rounded-md border border-[var(--pf-border)] hover:border-primary-500/70 bg-[var(--pf-card-alt)] px-3.5 py-2.5 transition cursor-pointer space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className={`shrink-0 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${typeBadge.cls}`}>
-                            {typeBadge.label}
-                          </span>
-                          <span className="font-semibold text-sm truncate">{b.description}</span>
-                        </div>
-                        <span className="shrink-0 text-[11px] font-mono text-[var(--pf-muted)]">
-                          {totalBettors} {totalBettors === 1 ? 'bet' : 'bets'}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--pf-muted)]">
-                        <div className="min-w-0 truncate">
-                          <span className="text-[var(--pf-text)] font-medium">{b.option1}</span>{' '}
-                          <span className="font-mono">({formatOdds(b.odds1)})</span>
-                          <span className="mx-1.5">vs</span>
-                          <span className="text-[var(--pf-text)] font-medium">{b.option2}</span>{' '}
-                          <span className="font-mono">({formatOdds(b.odds2)})</span>
-                        </div>
-                        {b.myWagerTotal > 0 && (
-                          <span className="shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded bg-primary-500/15 text-primary-600 dark:text-primary-400">
-                            You bet {b.myWagerTotal} pts
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+      {/* 3. Desktop two independent stacked columns (cards hug their own content with zero stretched empty space) */}
+      <div className="hidden lg:block">
+        <div className="grid lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-7 flex flex-col gap-4">
+            {openBetsCard}
+            {recentActivityCard}
           </div>
-
-          {/* Recent Activity */}
-          <div className="pf-card p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-primary-500" />
-                <h3 className="pf-display text-sm font-bold">Recent Activity</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('activity')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
-              >
-                View All <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {recentActivity.length === 0 ? (
-              <div className="rounded-md border border-dashed border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-6 text-center text-xs text-[var(--pf-muted)]">
-                No recent activity recorded yet.
-              </div>
-            ) : (
-              <div className="divide-y divide-[var(--pf-border)] border border-[var(--pf-border)] rounded-md overflow-hidden">
-                {recentActivity.map((ev) => (
-                  <div
-                    key={ev.ID}
-                    className="px-3.5 py-2.5 bg-[var(--pf-card-alt)] flex items-start justify-between gap-3 text-xs sm:text-sm"
-                  >
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <span className="w-2 h-2 rounded-full bg-primary-500 shrink-0 mt-1.5" />
-                      <div className="min-w-0 break-words leading-snug">
-                        <span className="font-semibold">{ev.ActorName || ev.ActorDiscordID}</span>{' '}
-                        <span className="text-[var(--pf-muted)]">{formatActivityAction(ev.Action)}</span>{' '}
-                        {ev.TargetTitle && <span className="font-medium">{ev.TargetTitle}</span>}
-                      </div>
-                    </div>
-                    <span className="shrink-0 text-[11px] font-mono text-[var(--pf-muted)] pt-0.5">
-                      {formatShortTime(ev.CreatedAt)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right Column: Top 5 Standings + Highlights & Active Modules */}
-        <div className="lg:col-span-5 space-y-4">
-          {/* Top 5 Standings */}
-          <div className="pf-card p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3 className="pf-display text-sm font-bold">Top Standings</h3>
-                {counts.members !== undefined && (
-                  <span className="text-[11px] text-[var(--pf-muted)]">
-                    {counts.members} {counts.members === 1 ? 'member' : 'members'}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('leaderboard')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
-              >
-                Full Board <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {topLeaders.length === 0 ? (
-              <div className="rounded-md border border-dashed border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-6 text-center text-xs text-[var(--pf-muted)]">
-                No ranked members yet.
-              </div>
-            ) : (
-              <div className="divide-y divide-[var(--pf-border)] border border-[var(--pf-border)] rounded-md overflow-hidden">
-                {topLeaders.map((row) => (
-                  <div
-                    key={`${row.rank}-${row.username}`}
-                    className={`px-3 py-2 flex items-center justify-between gap-2 text-xs sm:text-sm ${
-                      row.isCurrentUser ? 'bg-primary-500/10 font-semibold' : 'bg-[var(--pf-card-alt)]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className={`w-6 text-center font-mono text-xs font-bold shrink-0 ${
-                          row.rank === 1
-                            ? 'text-amber-500'
-                            : row.rank === 2
-                            ? 'text-slate-400'
-                            : row.rank === 3
-                            ? 'text-amber-700 dark:text-amber-600'
-                            : 'text-[var(--pf-muted)]'
-                        }`}
-                      >
-                        #{row.rank}
-                      </span>
-                      <span className="truncate">{row.username}</span>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0 font-mono text-xs">
-                      <span className="text-[var(--pf-muted)] hidden sm:inline">
-                        {row.totalBetsWon}W–{row.totalBetsLost}L
-                      </span>
-                      <span className="font-semibold text-primary-600 dark:text-primary-400">
-                        {row.points.toLocaleString(undefined, { maximumFractionDigits: 1 })}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {me && me.rank > 5 && (
-              <div className="text-xs text-[var(--pf-muted)] flex items-center justify-between pt-2 border-t border-[var(--pf-border)]">
-                <span>
-                  Your rank: <strong className="text-[var(--pf-text)] font-mono">#{me.rank}</strong>
-                </span>
-                <span className="font-mono font-semibold text-primary-600 dark:text-primary-400">
-                  {me.points.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* Highlights & Active Modules */}
-          <div className="pf-card p-4 sm:p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="pf-display text-sm font-bold">Highlights &amp; Modules</h3>
-              {guild.premiumEnabled && (
-                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-primary-500/15 text-primary-600 dark:text-primary-400">
-                  Premium
-                </span>
-              )}
-            </div>
-
-            {/* Now Watching (when Movie Club is enabled & has active watching titles) */}
-            {guild.watchlistExpansion && nowWatching.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="pf-micro text-[var(--pf-muted)]">Now Watching</span>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('watchlist')}
-                    className="text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
-                  >
-                    Open Watchlist →
-                  </button>
-                </div>
-                {nowWatching.map((it) => (
-                  <button
-                    key={it.id}
-                    type="button"
-                    onClick={() => onNavigate('watchlist')}
-                    className="w-full text-left rounded-md border border-[var(--pf-border)] hover:border-primary-500/70 bg-[var(--pf-card-alt)] p-2.5 flex items-center gap-3 transition cursor-pointer"
-                  >
-                    {it.posterUrl ? (
-                      <img
-                        src={it.posterUrl}
-                        alt={it.title}
-                        className="w-10 h-14 object-cover rounded shrink-0 bg-tertiary-950"
-                      />
-                    ) : (
-                      <div className="w-10 h-14 rounded bg-tertiary-950 flex items-center justify-center text-[var(--pf-muted)] shrink-0">
-                        {it.mediaType === 'tv' ? <Tv className="w-4 h-4" /> : <Film className="w-4 h-4" />}
-                      </div>
-                    )}
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="font-semibold text-sm truncate">
-                        {it.title}
-                        {it.releaseYear > 0 && (
-                          <span className="text-[var(--pf-muted)] font-normal ml-1">({it.releaseYear})</span>
-                        )}
-                      </div>
-                      {it.externalRating > 0 && (
-                        <div className="text-xs text-[var(--pf-muted)]">
-                          {it.externalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB'} ★{' '}
-                          {it.externalRating.toFixed(1)}
-                        </div>
-                      )}
-                      {it.addedByUsername && (
-                        <div className="text-[11px] text-[var(--pf-muted)] truncate">
-                          Nominated by {it.addedByUsername}
-                        </div>
-                      )}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Active Card Effects & Card Pool */}
-            {cardsOn && (
-              <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <Sparkles className="w-3.5 h-3.5 text-primary-500" />
-                    <span>Card Pool</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('cards')}
-                    className="text-xs font-mono font-bold text-primary-600 dark:text-primary-400 hover:underline cursor-pointer"
-                  >
-                    {(counts.pool ?? 0).toLocaleString(undefined, { maximumFractionDigits: 1 })} pts →
-                  </button>
-                </div>
-                {activeEffects.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {activeEffects.map((ef) => (
-                      <span
-                        key={ef.name}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-100 dark:bg-pf-heat/20 text-amber-900 dark:text-amber-300"
-                      >
-                        <Flame className="w-3 h-3" /> {ef.name} active
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {activeExpansions.length > 0 && (
-                  <div className="text-[11px] text-[var(--pf-muted)]">
-                    Decks: {activeExpansions.join(' • ')}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Server Module Summary Chips */}
-            <div className="space-y-2">
-              <div className="pf-micro text-[var(--pf-muted)]">Active Features</div>
-              <div className="flex flex-wrap gap-1.5 text-xs">
-                <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
-                  Betting &amp; Leaderboards
-                </span>
-                {cardsOn && (
-                  <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
-                    Cards
-                  </span>
-                )}
-                {guild.watchlistExpansion && (
-                  <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
-                    Movie Club ({counts.titles} {counts.titles === 1 ? 'title' : 'titles'})
-                  </span>
-                )}
-                {guild.subscribedTeam && (
-                  <span className="px-2.5 py-1 rounded bg-primary-500/15 text-primary-600 dark:text-primary-400 font-semibold">
-                    Team: {guild.subscribedTeam}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Admin-only Setup Status Hints */}
-            {(missingBetChannel || missingWatchlistChannel) && (
-              <div className="rounded-md bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 p-3 text-xs text-amber-900 dark:text-amber-300 space-y-1.5">
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>Setup Recommended</span>
-                </div>
-                <p className="leading-relaxed">
-                  {missingBetChannel && missingWatchlistChannel
-                    ? 'No Betting Channel or Watchlist Channel is configured yet.'
-                    : missingBetChannel
-                    ? 'No default Betting Channel is set — sports bets posted from the console need one.'
-                    : 'No default Watchlist Channel is set for scheduled wheel spins & announcements.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('settings')}
-                  className="font-semibold underline cursor-pointer"
-                >
-                  Configure in Settings →
-                </button>
-              </div>
-            )}
+          <div className="lg:col-span-5 flex flex-col gap-4">
+            {topStandingsCard}
+            {highlightsCard}
           </div>
         </div>
       </div>
@@ -608,6 +626,14 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
                 </button>
                 <a
                   href={`/api/guilds/${guild.id}/export`}
+                  onClick={(e) => {
+                    if (!isDiscordActivity()) return;
+                    e.preventDefault();
+                    void downloadAuthenticatedFile(
+                      `/api/guilds/${guild.id}/export`,
+                      `watchlist-export-${guild.id}.json`
+                    ).catch(() => {});
+                  }}
                   className="flex-1 inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white font-medium text-sm px-3.5 py-2 transition"
                 >
                   <Download className="w-4 h-4" /> Export JSON

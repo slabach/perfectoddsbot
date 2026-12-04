@@ -13,12 +13,13 @@ import (
 )
 
 type Handler struct {
-	Session  *discordgo.Session
-	DB       *gorm.DB
-	Auth     *auth.Manager
-	Tracker  *analytics.Tracker
-	BaseURL  string
-	botAdmin *botAdminState
+	Session         *discordgo.Session
+	DB              *gorm.DB
+	Auth            *auth.Manager
+	Tracker         *analytics.Tracker
+	BaseURL         string
+	MediaHTTPClient *http.Client
+	botAdmin        *botAdminState
 }
 
 func New(s *discordgo.Session, db *gorm.DB, authMgr *auth.Manager, baseURL string) *Handler {

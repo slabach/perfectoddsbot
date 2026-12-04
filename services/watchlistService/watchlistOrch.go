@@ -102,8 +102,8 @@ func resolvePortalURL() string {
 func HandleConfigPortalLink(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	portalURL := resolvePortalURL()
 	embed := &discordgo.MessageEmbed{
-		Title:       "⚙️ PerfectOddsBot Web Portal",
-		Description: "Manage your server's settings, economy, betting channel, subscribed team, cards, watchlists, automated wheel spins, spoiler discussion threads, and insights from the web portal.",
+		Title:       "⚙️ PerfectOddsBot Dashboard & Portal",
+		Description: "Manage your server's settings, economy, betting channel, subscribed team, cards, watchlists, automated wheel spins, spoiler discussion threads, and insights from the web portal — or launch **PerfectOddsBot** right inside Discord using the **Activities (App Launcher)** button.",
 		Color:       ColorPerfectFallOrange,
 	}
 	components := []discordgo.MessageComponent{

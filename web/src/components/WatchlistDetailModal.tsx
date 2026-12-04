@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../api';
+import { handleExternalLinkClick, isDiscordActivity, resolveImageUrl } from '../discordActivity';
 import { CommunityReviewsResponse, WatchlistItem } from '../types';
 
 interface Props {
@@ -214,7 +215,7 @@ export const WatchlistDetailModal: React.FC<Props> = ({
           <div className="flex gap-3.5 sm:gap-5 items-start">
             {item.PosterURL ? (
               <img
-                src={item.PosterURL}
+                src={resolveImageUrl(item.PosterURL)}
                 alt={item.Title}
                 className="w-24 h-36 sm:w-36 sm:h-54 object-cover rounded-lg shadow-md shrink-0 bg-tertiary-950"
               />
@@ -275,6 +276,7 @@ export const WatchlistDetailModal: React.FC<Props> = ({
                     href={imdbUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleExternalLinkClick(e, imdbUrl)}
                     className="inline-flex items-center gap-1.5 rounded-md bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-bold px-3 py-1.5 transition"
                   >
                     <span>
@@ -288,6 +290,7 @@ export const WatchlistDetailModal: React.FC<Props> = ({
                     href={tmdbUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleExternalLinkClick(e, tmdbUrl)}
                     className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold px-3 py-1.5 transition"
                   >
                     <span>
@@ -331,6 +334,7 @@ export const WatchlistDetailModal: React.FC<Props> = ({
                     href={safeTrailerUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => handleExternalLinkClick(e, safeTrailerUrl)}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-primary-500 hover:underline"
                   >
                     {ytId ? 'Watch on YouTube' : 'Open Trailer'} <ExternalLink className="w-3 h-3" />
@@ -338,7 +342,7 @@ export const WatchlistDetailModal: React.FC<Props> = ({
                 )}
               </div>
 
-              {ytId ? (
+              {ytId && !isDiscordActivity() ? (
                 <div className="relative w-full aspect-video rounded-lg overflow-hidden border border-[var(--pf-border)] bg-black">
                   <iframe
                     src={`https://www.youtube-nocookie.com/embed/${ytId}?rel=0`}
@@ -351,12 +355,13 @@ export const WatchlistDetailModal: React.FC<Props> = ({
                 </div>
               ) : (
                 <a
-                  href={safeTrailerUrl}
+                  href={safeTrailerUrl || `https://www.youtube.com/watch?v=${ytId}`}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => handleExternalLinkClick(e, safeTrailerUrl || `https://www.youtube.com/watch?v=${ytId}`)}
                   className="inline-flex items-center gap-2 rounded-md border border-[var(--pf-border)] hover:border-primary-500 px-3.5 py-2 text-xs font-semibold transition"
                 >
-                  <Play className="w-3.5 h-3.5 text-primary-500" /> Open External Trailer <ExternalLink className="w-3.5 h-3.5" />
+                  <Play className="w-3.5 h-3.5 text-primary-500" /> {ytId ? 'Watch Trailer on YouTube' : 'Open External Trailer'} <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               )}
             </div>
