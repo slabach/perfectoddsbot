@@ -359,6 +359,7 @@ export interface GuildSettingsPayload {
     watchlistRewardRate: number;
     shareUrl: string;
     betChannelId: string;
+    cardChannelId: string;
     pointsPerMessage: number;
     startingPoints: number;
     cardDrawingEnabled: boolean;
@@ -516,8 +517,216 @@ export interface CardInventoryItem {
   name: string;
   description: string;
   rarity: string;
+  rarityColor?: string;
+  rarityIcon?: string;
   expansion: string;
+  flavorText?: string;
   expiresAt?: string | null;
+  timesApplied?: number;
+  userPlayable?: boolean;
+  isEffect?: boolean;
+  attachmentLabel?: string;
+}
+
+export interface CardChoiceOption {
+  value: string;
+  label: string;
+  sublabel?: string;
+  badge?: string;
+  rarity?: string;
+  rarityColor?: string;
+  rarityIcon?: string;
+}
+
+export interface PendingCardSelection {
+  token: string;
+  cardId: number;
+  cardCode: string;
+  cardName: string;
+  cardDescription: string;
+  rarity: string;
+  rarityColor: string;
+  rarityIcon: string;
+  expansion: string;
+  flavorText: string;
+  source: 'draw' | 'store' | string;
+  kind: 'user' | 'user_range' | 'user_transfer_portal' | 'bet' | 'option' | 'magician_card' | string;
+  prompt: string;
+  magicianNote?: string;
+  choices: CardChoiceOption[];
+  expiresAt: string;
+}
+
+export interface CardDrawStatus {
+  userPoints: number;
+  baseCost: number;
+  nextCost: number;
+  drawCountInCycle: number;
+  cooldownMinutes: number;
+  cycleResetsAt?: string | null;
+  timeoutUntil?: string | null;
+  costModifiers: string[];
+  canDraw: boolean;
+  disabledReason?: string;
+  concreteShoesActive?: boolean;
+  hoochActive?: boolean;
+  pendingDraw?: PendingCardSelection | null;
+}
+
+export interface SpyKidsInfo {
+  epicDrawsRemaining: number;
+  mythicDrawsRemaining: number;
+  epicText: string;
+  mythicText: string;
+}
+
+export interface PrivateRevealItem {
+  name: string;
+  rarity: string;
+  count: number;
+}
+
+export interface PrivateInventoryReveal {
+  title: string;
+  targetUsername?: string;
+  empty: boolean;
+  items: PrivateRevealItem[];
+  summary?: string;
+}
+
+export interface CardInfoDTO {
+  id: number;
+  code: string;
+  name: string;
+  description: string;
+  rarity: string;
+  rarityColor: string;
+  rarityIcon: string;
+  expansion: string;
+  flavorText: string;
+  userPlayable?: boolean;
+  addToInventory?: boolean;
+}
+
+export interface CardDrawResultDTO {
+  message: string;
+  pointsDelta: number;
+  poolDelta: number;
+  targetUsername?: string;
+  targetPointsDelta: number;
+}
+
+export interface CardDrawResponse {
+  card: CardInfoDTO;
+  source: 'draw' | 'store' | string;
+  drawCost: number;
+  poolShare: number;
+  bagmanCut: number;
+  donorName?: string;
+  result?: CardDrawResultDTO;
+  userPoints: number;
+  pool: number;
+  pending?: PendingCardSelection | null;
+  spyKidsInfo?: SpyKidsInfo | null;
+  rickRollUrl?: string;
+  discordPosted?: boolean;
+  discordWarning?: string;
+  nextDrawStatus?: CardDrawStatus;
+}
+
+export interface CardResolveResponse {
+  message?: string;
+  pointsDelta?: number;
+  poolDelta?: number;
+  targetUsername?: string;
+  targetPointsDelta?: number;
+  userPoints?: number;
+  pool?: number;
+  privateReveal?: PrivateInventoryReveal | null;
+  pending?: PendingCardSelection | null;
+  cancelled?: boolean;
+  forfeited?: boolean;
+  discordPosted?: boolean;
+  discordWarning?: string;
+  nextDrawStatus?: CardDrawStatus;
+}
+
+export interface StoreCardItem {
+  cardId: number;
+  code: string;
+  name: string;
+  description: string;
+  rarity: string;
+  rarityColor: string;
+  rarityIcon: string;
+  expansion: string;
+  flavorText: string;
+  baseCost: number;
+  effectiveCost: number;
+  userPlayable: boolean;
+  addToInventory: boolean;
+}
+
+export interface StoreCatalog {
+  items: StoreCardItem[];
+  concreteShoesActive: boolean;
+  hoochActive: boolean;
+  userPoints: number;
+}
+
+export interface RecentCardDrawItem {
+  id: number;
+  userDiscordId: string;
+  username: string;
+  cardId: number;
+  cardName: string;
+  rarity: string;
+  rarityColor: string;
+  rarityIcon: string;
+  expansion: string;
+  cost: number;
+  createdAt: string;
+}
+
+export interface GuildCardsConfig {
+  cardDrawingEnabled: boolean;
+  cardDrawCost: number;
+  cardDrawCooldownMinutes?: number;
+  pool: number;
+  tarotExpansion: boolean;
+  collegiateExpansion: boolean;
+  syndicateExpansion: boolean;
+  cardChannelConfigured?: boolean;
+  betChannelConfigured?: boolean;
+  poolDrainActive?: boolean;
+}
+
+export interface GuildCardsPayload {
+  inventory: CardInventoryItem[];
+  drawStatus: CardDrawStatus;
+  store: StoreCatalog;
+  recentDraws: RecentCardDrawItem[];
+  history: CardHistoryItem[];
+  config: GuildCardsConfig;
+}
+
+export interface PlayCardOptionsResponse {
+  cardId: number;
+  cardName: string;
+  cardDescription: string;
+  stepKind: 'immediate' | 'user' | 'bet' | 'entry' | 'parlay' | 'wiretap_mode' | 'knuckles_opponent' | string;
+  prompt: string;
+  choices: CardChoiceOption[];
+  emptyMessage?: string;
+}
+
+export interface PlayCardResponse {
+  message: string;
+  fizzled: boolean;
+  privateReveal?: PrivateInventoryReveal | null;
+  pointsDelta: number;
+  userPoints: number;
+  pool: number;
 }
 
 export interface CardHistoryItem {

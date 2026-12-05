@@ -341,6 +341,7 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"watchlistRewardRate":           g.WatchlistRewardRate,
 			"shareUrl":                      shareURL,
 			"betChannelId":                  g.BetChannelID,
+			"cardChannelId":                 g.CardChannelID,
 			"pointsPerMessage":              g.PointsPerMessage,
 			"startingPoints":                g.StartingPoints,
 			"cardDrawingEnabled":            g.CardDrawingEnabled,
@@ -375,6 +376,7 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		WatchlistRewardVote           *float64  `json:"watchlistRewardVote"`
 		WatchlistRewardRate           *float64  `json:"watchlistRewardRate"`
 		BetChannelID                  *string   `json:"betChannelId"`
+		CardChannelID                 *string   `json:"cardChannelId"`
 		PointsPerMessage              *float64  `json:"pointsPerMessage"`
 		StartingPoints                *float64  `json:"startingPoints"`
 		CardDrawingEnabled            *bool     `json:"cardDrawingEnabled"`
@@ -424,7 +426,18 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if g.BetChannelID != chID {
+			g.CardThreadID = ""
+		}
 		g.BetChannelID = chID
+	}
+	if body.CardChannelID != nil {
+		chID := strings.TrimSpace(*body.CardChannelID)
+		if err := h.validateGuildChannel(g.GuildID, chID); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		g.CardChannelID = chID
 	}
 	if body.PointsPerMessage != nil && *body.PointsPerMessage >= 0 {
 		g.PointsPerMessage = *body.PointsPerMessage

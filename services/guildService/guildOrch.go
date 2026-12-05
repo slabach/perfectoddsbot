@@ -229,6 +229,9 @@ func SetBettingChannel(s *discordgo.Session, i *discordgo.InteractionCreate, db 
 	if err != nil {
 		common.SendError(s, i, err, db)
 	} else {
+		if guild.BetChannelID != i.ChannelID {
+			guild.CardThreadID = ""
+		}
 		guild.BetChannelID = i.ChannelID
 		db.Save(guild)
 	}

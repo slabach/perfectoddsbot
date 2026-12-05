@@ -27,6 +27,7 @@ const (
 	ActivityCategoryRating    = "rating"
 	ActivityCategoryBet       = "bet"
 	ActivityCategoryConsole   = "console"
+	ActivityCategoryCard      = "card"
 )
 
 type WatchlistList struct {

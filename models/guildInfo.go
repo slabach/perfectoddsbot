@@ -14,6 +14,8 @@ type Guild struct {
 	GuildID                 string `gorm:"uniqueIndex;size:64;not null"`
 	GuildName               string
 	BetChannelID            string
+	CardChannelID           string
+	CardThreadID            string
 	PointsPerMessage        float64
 	StartingPoints          float64
 	PremiumEnabled          bool

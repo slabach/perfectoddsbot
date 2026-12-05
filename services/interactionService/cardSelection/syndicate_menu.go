@@ -23,6 +23,7 @@ type entryChoice struct {
 	Option2       string
 	Active        bool
 	Paid          bool
+	Sport         string
 	CfbdID        *string
 	EspnID        *string
 	GameStart     *time.Time
@@ -93,7 +94,7 @@ func loadEntries(db *gorm.DB, userDBID uint, guildID string, where string, args 
 	q := db.Table("bet_entries").
 		Select(`bet_entries.id as entry_id, bet_entries.option, bet_entries.amount, bet_entries.spread,
 			bets.id as bet_id, bets.description, bets.option1, bets.option2, bets.active, bets.paid,
-			bets.cfbd_id, bets.espn_id, bets.game_start_date as game_start, bets.opening_spread, bets.spread as bet_spread`).
+			bets.sport, bets.cfbd_id, bets.espn_id, bets.game_start_date as game_start, bets.opening_spread, bets.spread as bet_spread`).
 		Joins("JOIN bets ON bets.id = bet_entries.bet_id AND bets.deleted_at IS NULL").
 		Where("bet_entries.user_id = ? AND bet_entries.deleted_at IS NULL AND bets.guild_id = ? AND bets.paid = ?", userDBID, guildID, false)
 	if where != "" {
@@ -108,7 +109,7 @@ func activeEntryWhere() (string, []interface{}) {
 }
 
 func spreadSportsWhere() string {
-	return "bets.spread IS NOT NULL AND (bets.cfbd_id IS NOT NULL OR bets.espn_id IS NOT NULL)"
+	return "bets.spread IS NOT NULL AND (bets.sport <> '' OR bets.cfbd_id IS NOT NULL OR bets.espn_id IS NOT NULL)"
 }
 
 // ShowSyndicateEntryMenu lists the entries a played card is allowed to touch.
@@ -121,11 +122,11 @@ func ShowSyndicateEntryMenu(s *discordgo.Session, i *discordgo.InteractionCreate
 	case cards.PointShaverCardID:
 		where = "bets.active = ? AND " + spreadSportsWhere()
 		args = []interface{}{true}
-		prompt = "Select an open CFB or CBB spread entry to shave."
+		prompt = "Select an open sports spread entry to shave."
 		mode = "shave"
 	case cards.TheFixIsInCardID:
 		where = spreadSportsWhere()
-		prompt = "Select an unpaid CFB or CBB spread entry. Locked games are included."
+		prompt = "Select an unpaid sports spread entry. Locked games are included."
 		mode = "fix"
 	default:
 		where, args = activeEntryWhere()
@@ -328,7 +329,7 @@ func loadEntryChoice(db *gorm.DB, entryID uint, userDBID uint, guildID string) (
 	err := db.Table("bet_entries").
 		Select(`bet_entries.id as entry_id, bet_entries.option, bet_entries.amount, bet_entries.spread,
 			bets.id as bet_id, bets.description, bets.option1, bets.option2, bets.active, bets.paid,
-			bets.cfbd_id, bets.espn_id, bets.game_start_date as game_start, bets.opening_spread, bets.spread as bet_spread`).
+			bets.sport, bets.cfbd_id, bets.espn_id, bets.game_start_date as game_start, bets.opening_spread, bets.spread as bet_spread`).
 		Joins("JOIN bets ON bets.id = bet_entries.bet_id AND bets.deleted_at IS NULL").
 		Where("bet_entries.id = ? AND bet_entries.user_id = ? AND bet_entries.deleted_at IS NULL AND bets.guild_id = ?", entryID, userDBID, guildID).
 		Scan(&row).Error
@@ -352,5 +353,10 @@ func toBetEntry(row entryChoice) models.BetEntry {
 }
 
 func sportsSpread(row entryChoice) bool {
-	return row.BetSpread != nil && (row.CfbdID != nil || row.EspnID != nil)
+	if row.BetSpread == nil {
+		return false
+	}
+	return strings.TrimSpace(row.Sport) != "" ||
+		(row.CfbdID != nil && strings.TrimSpace(*row.CfbdID) != "") ||
+		(row.EspnID != nil && strings.TrimSpace(*row.EspnID) != "")
 }

@@ -55,7 +55,7 @@ func NotifyCardPlayedWithMessage(s *discordgo.Session, db *gorm.DB, user models.
 		return fmt.Errorf("error getting guild info: %v", err)
 	}
 
-	if guild.BetChannelID == "" {
+	if s == nil {
 		return nil
 	}
 	var color int
@@ -93,10 +93,7 @@ func NotifyCardPlayedWithMessage(s *discordgo.Session, db *gorm.DB, user models.
 		}
 	}
 
-	_, err = s.ChannelMessageSendEmbed(guild.BetChannelID, embed)
-	if err != nil {
-		fmt.Printf("Error sending card played notification: %v\n", err)
-	}
+	PostCardMessage(s, db, guild, "", embed)
 
 	return nil
 }

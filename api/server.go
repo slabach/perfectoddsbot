@@ -148,6 +148,11 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/guilds/{id}/bets/{betId}/resolve", a.RequireGuildMember(h.HandleResolveWebBet))
 	mux.HandleFunc("POST /api/guilds/{id}/bets/{betId}/auto-resolve", a.RequireGuildAdmin(h.HandleAutoResolveRatingBet))
 	mux.HandleFunc("GET /api/guilds/{id}/cards", a.RequireGuildMember(h.HandleGuildCards))
+	mux.HandleFunc("POST /api/guilds/{id}/cards/draw", a.RequireGuildMember(h.HandleDrawCard))
+	mux.HandleFunc("POST /api/guilds/{id}/cards/draw/resolve", a.RequireGuildMember(h.HandleResolveCardDraw))
+	mux.HandleFunc("POST /api/guilds/{id}/cards/store/buy", a.RequireGuildMember(h.HandleBuyStoreCard))
+	mux.HandleFunc("GET /api/guilds/{id}/cards/play-options/{cardId}", a.RequireGuildMember(h.HandleGetPlayCardOptions))
+	mux.HandleFunc("POST /api/guilds/{id}/cards/play", a.RequireGuildMember(h.HandlePlayCard))
 
 	// Owner-only Bot Admin Dashboard API (fails closed unless BOT_ADMIN_DISCORD_ID matches)
 	mux.HandleFunc("GET /api/bot-admin/overview", a.RequireBotAdmin(h.HandleBotAdminOverview))

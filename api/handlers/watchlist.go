@@ -227,7 +227,7 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 	var recentActivity []models.WatchlistActivity
 	actQ := h.DB.Where("guild_id = ?", guildID)
 	if !g.WatchlistExpansion {
-		actQ = actQ.Where("category IN ?", []string{models.ActivityCategoryBet, models.ActivityCategoryConsole})
+		actQ = actQ.Where("category IN ?", []string{models.ActivityCategoryBet, models.ActivityCategoryConsole, models.ActivityCategoryCard})
 	}
 	actQ.Order("created_at DESC").Limit(5).Find(&recentActivity)
 	if recentActivity == nil {

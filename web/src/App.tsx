@@ -1284,7 +1284,11 @@ const ConsoleApp: React.FC = () => {
                   )}
                   {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}
                   {tab === 'cards' && effectiveOverview.guild.cardDrawingEnabled !== false && (
-                    <CardsTab guildId={selectedGuildId} />
+                    <CardsTab
+                      guildId={selectedGuildId}
+                      currentUserId={auth?.user?.id || ''}
+                      onBalanceUpdated={() => loadOverview(selectedGuildId)}
+                    />
                   )}
                   {tab === 'settings' && effectiveIsAdmin && (
                     <SettingsTab

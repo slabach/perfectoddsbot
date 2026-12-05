@@ -14,6 +14,7 @@ const CATEGORIES = [
   { key: 'poll', label: 'Polls', requiresWatchlist: true },
   { key: 'rating', label: 'Ratings', requiresWatchlist: true },
   { key: 'bet', label: 'Bets', requiresWatchlist: false },
+  { key: 'card', label: 'Cards', requiresWatchlist: false },
   { key: 'console', label: 'Console', requiresWatchlist: false },
 ];
 

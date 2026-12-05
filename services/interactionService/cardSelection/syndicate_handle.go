@@ -232,7 +232,7 @@ func HandleSynEntry(s *discordgo.Session, i *discordgo.InteractionCreate, db *go
 		return publicPlay(s, i, db, user, cards.PointShaverCardID, fmt.Sprintf("<@%s> shaved 1.5 points off **%s**.", discordID, row.Description))
 	case "fix":
 		if row.Paid || !sportsSpread(row) {
-			return respondEphemeral(s, i, "The Fix only attaches to an unpaid CFB or CBB spread entry. The card stays in your inventory.")
+			return respondEphemeral(s, i, "The Fix only attaches to an unpaid sports spread entry. The card stays in your inventory.")
 		}
 		var placed bool
 		err = db.Transaction(func(tx *gorm.DB) error {

@@ -293,6 +293,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         watchlistRewardVote,
         watchlistRewardRate,
         betChannelId,
+        cardChannelId,
         pointsPerMessage,
         startingPoints,
         cardDrawingEnabled,
@@ -309,6 +310,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         watchlistRewardVote,
         watchlistRewardRate,
         betChannelId,
+        cardChannelId,
         pointsPerMessage,
         startingPoints,
         cardDrawingEnabled,
@@ -950,6 +952,25 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
             </select>
             <p className="text-[11px] text-[var(--pf-muted)] mt-1">
               Channel where new server bets and resolved payout summaries are posted.
+            </p>
+          </div>
+          <div>
+            <label className="text-xs font-medium block mb-1">Card Channel (Optional)</label>
+            <select
+              value={s.cardChannelId || ''}
+              onChange={(e) => updateField('cardChannelId', e.target.value)}
+              className="pf-input w-full px-3 py-1.5 text-sm"
+            >
+              <option value="">Auto-thread in Betting Channel (Recommended)</option>
+              {data.channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  #{ch.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+              Optional dedicated channel for card draws, store purchases, and played card announcements. Leave unset to
+              automatically post in a &ldquo;🎴 Card Draws&rdquo; thread inside the Betting Channel without cluttering bets.
             </p>
           </div>
           <div className="grid grid-cols-2 gap-3">
