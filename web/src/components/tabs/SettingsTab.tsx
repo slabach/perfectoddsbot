@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ExternalLink, Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, Sparkles, Trash2, Trophy, X } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Film, Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, SlidersHorizontal, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { handleExternalLinkClick, resolveImageUrl } from '../../discordActivity';
 import { CustomBetsMode, GuildSettingsPayload, SportSubscriptionDTO, SubscriptionSportKey, TeamOption, WatchlistList } from '../../types';
@@ -24,6 +24,8 @@ interface Props {
 }
 
 type ScheduleType = 'none' | 'monthly' | 'weekly';
+
+type SettingsSubTab = 'general' | 'cards' | 'betting' | 'movieclub' | 'danger';
 
 interface ListFormState {
   name: string;
@@ -119,6 +121,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const [wipingServer, setWipingServer] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [subTab, setSubTab] = useState<SettingsSubTab>('general');
 
   // Create new list form (collapsed behind button so it's never confused with editing an existing list)
   const [showCreateList, setShowCreateList] = useState(false);
@@ -813,14 +816,67 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     },
   ];
 
+  const openAlertCount = (data.betIntegrityAlerts || []).filter((a) => !a.reviewed).length;
+
+  const subTabs: Array<{
+    key: SettingsSubTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
+    { key: 'general', label: 'General', icon: SlidersHorizontal },
+    { key: 'cards', label: 'Cards', icon: Sparkles },
+    { key: 'betting', label: 'Betting', icon: Trophy, badge: openAlertCount },
+    { key: 'movieclub', label: 'Movie Club', icon: Film },
+    { key: 'danger', label: 'Danger Zone', icon: ShieldAlert },
+  ];
+
+  const renderChannelOptions = () =>
+    data.channels.map((ch) => (
+      <option key={ch.id} value={ch.id}>
+        #{ch.name}
+      </option>
+    ));
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {banner && <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">{banner}</div>}
       {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
 
-      <form onSubmit={handleSaveSettings} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Settings Sub-Tabs */}
+      <div className="flex flex-wrap gap-1.5">
+        {subTabs.map((t) => {
+          const Icon = t.icon;
+          const active = subTab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setSubTab(t.key)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                active
+                  ? t.key === 'danger'
+                    ? 'bg-pf-loss text-white'
+                    : 'bg-primary-500 text-white'
+                  : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {t.label}
+              {t.badge ? (
+                <span className="ml-0.5 min-w-[18px] px-1.5 rounded-full text-[10px] font-bold bg-red-500 text-white text-center">
+                  {t.badge}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {subTab !== 'danger' && (
+      <form onSubmit={handleSaveSettings} className="space-y-4">
         {/* Sticky Server Settings Action Bar */}
-        <div className="lg:col-span-2 sticky top-[60px] sm:top-[72px] z-20 pf-card px-4 sm:px-5 py-3 sm:py-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="sticky top-[60px] sm:top-[72px] z-20 pf-card px-4 sm:px-5 py-3 sm:py-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <h2 className="pf-display text-sm font-bold">Server Settings</h2>
@@ -831,7 +887,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
               )}
             </div>
             <p className="text-xs text-[var(--pf-muted)] mt-0.5">
-              Watchlist config, economy, cards, custom bet permissions, and subscribed team settings save together.
+              Changes across General, Cards, Betting, and Movie Club save together.
             </p>
           </div>
           <button
@@ -843,216 +899,226 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           </button>
         </div>
 
-        {/* Watchlist Settings Card */}
-        <div className="pf-card p-5 space-y-4">
-          <div className="pf-micro text-primary-400">Watchlist Configuration</div>
-          <label className="flex items-start justify-between gap-3 text-sm cursor-pointer">
-            <div>
-              <div className="font-medium">Enable Watchlist Module</div>
-              <div className="text-xs text-[var(--pf-muted)]">
-                Turns on shared server watchlists, wheel spins, polls, and title ratings.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={s.watchlistExpansion}
-              onChange={(e) => updateField('watchlistExpansion', e.target.checked)}
-            />
-          </label>
-          <div>
-            <label className="text-xs font-medium block mb-1">Streaming Region (2-letter ISO)</label>
-            <input
-              maxLength={2}
-              value={s.watchlistRegion}
-              onChange={(e) => updateField('watchlistRegion', e.target.value.toUpperCase())}
-              className="pf-input w-24 px-3 py-1.5 text-sm font-mono uppercase"
-            />
-            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
-              Country code (e.g., US, CA, GB) used for TMDB &quot;Where to Watch&quot; streaming availability.
-            </p>
-          </div>
-          <div>
-            <label className="text-xs font-medium block mb-1">Default Watchlist Channel</label>
-            <select
-              value={s.watchlistChannelId}
-              onChange={(e) => updateField('watchlistChannelId', e.target.value)}
-              className="pf-input w-full px-3 py-1.5 text-sm"
-            >
-              <option value="">Not set</option>
-              {data.channels.map((ch) => (
-                <option key={ch.id} value={ch.id}>
-                  #{ch.name}
-                </option>
-              ))}
-            </select>
-            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
-              Channel where scheduled wheel spins, polls, and watchlist announcements are posted.
-            </p>
-          </div>
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium">Participation Point Rewards</div>
-            <div className="grid grid-cols-3 gap-2">
+        {/* General: Economy & Payouts */}
+        {subTab === 'general' && (
+          <div className="pf-card p-5 space-y-4">
+            <div className="pf-micro text-secondary-400">Economy &amp; Payouts</div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Add Title</label>
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={s.watchlistRewardAdd}
-                  onChange={(e) => updateField('watchlistRewardAdd', parseFloat(e.target.value) || 0)}
-                  className="pf-input w-full px-2.5 py-1.5 text-sm"
-                />
+                <label className="text-xs font-medium block mb-1">Betting Payout Channel</label>
+                <select
+                  value={s.betChannelId}
+                  onChange={(e) => updateField('betChannelId', e.target.value)}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
+                >
+                  <option value="">Not set</option>
+                  {renderChannelOptions()}
+                </select>
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Where new server bets and resolved payout summaries are posted.
+                </p>
               </div>
               <div>
-                <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Poll Vote</label>
+                <label className="text-xs font-medium block mb-1">Points / Message</label>
                 <input
                   type="number"
-                  step="1"
+                  step="0.1"
                   min="0"
-                  value={s.watchlistRewardVote}
-                  onChange={(e) => updateField('watchlistRewardVote', parseFloat(e.target.value) || 0)}
-                  className="pf-input w-full px-2.5 py-1.5 text-sm"
+                  value={s.pointsPerMessage}
+                  onChange={(e) => updateField('pointsPerMessage', parseFloat(e.target.value) || 0)}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
                 />
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">Base points earned per chat message.</p>
               </div>
               <div>
-                <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Rate Title</label>
+                <label className="text-xs font-medium block mb-1">Starting Points</label>
                 <input
                   type="number"
-                  step="1"
+                  step="10"
                   min="0"
-                  value={s.watchlistRewardRate}
-                  onChange={(e) => updateField('watchlistRewardRate', parseFloat(e.target.value) || 0)}
-                  className="pf-input w-full px-2.5 py-1.5 text-sm"
+                  value={s.startingPoints}
+                  onChange={(e) => updateField('startingPoints', parseFloat(e.target.value) || 0)}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
                 />
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">Initial balance for new members.</p>
               </div>
             </div>
-            <p className="text-[11px] text-[var(--pf-muted)]">
-              Points awarded to members for contributing titles, voting in polls, and rating watched picks.
-            </p>
           </div>
-        </div>
+        )}
 
-        {/* PerfectOddsBot Economy & Cards */}
-        <div className="pf-card p-5 space-y-4">
-          <div className="pf-micro text-secondary-400">Economy &amp; Cards</div>
-          <div>
-            <label className="text-xs font-medium block mb-1">Betting Payout Channel</label>
-            <select
-              value={s.betChannelId}
-              onChange={(e) => updateField('betChannelId', e.target.value)}
-              className="pf-input w-full px-3 py-1.5 text-sm"
-            >
-              <option value="">Not set</option>
-              {data.channels.map((ch) => (
-                <option key={ch.id} value={ch.id}>
-                  #{ch.name}
-                </option>
-              ))}
-            </select>
-            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
-              Channel where new server bets and resolved payout summaries are posted.
-            </p>
-          </div>
-          <div>
-            <label className="text-xs font-medium block mb-1">Card Channel (Optional)</label>
-            <select
-              value={s.cardChannelId || ''}
-              onChange={(e) => updateField('cardChannelId', e.target.value)}
-              className="pf-input w-full px-3 py-1.5 text-sm"
-            >
-              <option value="">Auto-thread in Betting Channel (Recommended)</option>
-              {data.channels.map((ch) => (
-                <option key={ch.id} value={ch.id}>
-                  #{ch.name}
-                </option>
-              ))}
-            </select>
-            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
-              Optional dedicated channel for card draws, store purchases, and played card announcements. Leave unset to
-              automatically post in a &ldquo;🎴 Card Draws&rdquo; thread inside the Betting Channel without cluttering bets.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-medium block mb-1">Points / Message</label>
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                value={s.pointsPerMessage}
-                onChange={(e) => updateField('pointsPerMessage', parseFloat(e.target.value) || 0)}
-                className="pf-input w-full px-3 py-1.5 text-sm"
-              />
-              <p className="text-[11px] text-[var(--pf-muted)] mt-1">Base points earned per chat message.</p>
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Starting Points</label>
-              <input
-                type="number"
-                step="10"
-                min="0"
-                value={s.startingPoints}
-                onChange={(e) => updateField('startingPoints', parseFloat(e.target.value) || 0)}
-                className="pf-input w-full px-3 py-1.5 text-sm"
-              />
-              <p className="text-[11px] text-[var(--pf-muted)] mt-1">Initial balance for new members.</p>
-            </div>
-          </div>
-
-          <label className="flex items-start justify-between gap-3 pt-1 text-sm cursor-pointer">
-            <div>
-              <div className="font-medium leading-tight">Card Drawing Enabled</div>
-              <div className="text-[11px] text-[var(--pf-muted)]">
-                Allows members to draw and play collectible modifier cards.
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={s.cardDrawingEnabled}
-              onChange={(e) => updateField('cardDrawingEnabled', e.target.checked)}
-            />
-          </label>
-
-          {/* Read-only Paid Expansions Status */}
-          <div className="pt-3 border-t border-[var(--pf-border)] space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="pf-micro text-[var(--pf-muted)] inline-flex items-center gap-1.5">
-                <Lock className="w-3 h-3" /> Paid Card Expansions
-              </div>
-              <span className="text-[11px] text-[var(--pf-muted)]">Managed by bot owner</span>
-            </div>
-            <div className="space-y-2">
-              {paidExpansions.map((exp) => (
-                <div key={exp.key} className="flex items-center justify-between gap-3 text-sm">
-                  <div>
-                    <div className="font-medium leading-tight">{exp.label}</div>
-                    <div className="text-[11px] text-[var(--pf-muted)]">{exp.desc}</div>
+        {/* Cards: Drawing, Channel & Expansions */}
+        {subTab === 'cards' && (
+          <div className="pf-card p-5 space-y-4">
+            <div className="pf-micro text-secondary-400">Collectible Cards</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <label className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 flex items-start justify-between gap-3 text-sm cursor-pointer h-fit">
+                <div>
+                  <div className="font-medium leading-tight">Card Drawing Enabled</div>
+                  <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">
+                    Allows members to draw and play collectible modifier cards.
                   </div>
-                  <span
-                    className={`shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                      exp.enabled
-                        ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
-                        : 'bg-tertiary-700/60 text-[var(--pf-muted)]'
-                    }`}
-                  >
-                    {exp.enabled ? 'Unlocked' : 'Locked'}
-                  </span>
                 </div>
-              ))}
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={s.cardDrawingEnabled}
+                  onChange={(e) => updateField('cardDrawingEnabled', e.target.checked)}
+                />
+              </label>
+              <div>
+                <label className="text-xs font-medium block mb-1">Card Channel (Optional)</label>
+                <select
+                  value={s.cardChannelId || ''}
+                  onChange={(e) => updateField('cardChannelId', e.target.value)}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
+                >
+                  <option value="">Auto-thread in Betting Channel (Recommended)</option>
+                  {renderChannelOptions()}
+                </select>
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Dedicated channel for card draws, store purchases, and played cards. Leave unset to post in a
+                  &ldquo;🎴 Card Draws&rdquo; thread inside the Betting Channel.
+                </p>
+              </div>
+            </div>
+
+            {/* Read-only Paid Expansions Status */}
+            <div className="pt-3 border-t border-[var(--pf-border)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="pf-micro text-[var(--pf-muted)] inline-flex items-center gap-1.5">
+                  <Lock className="w-3 h-3" /> Paid Card Expansions
+                </div>
+                <span className="text-[11px] text-[var(--pf-muted)]">Managed by bot owner</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {paidExpansions.map((exp) => (
+                  <div
+                    key={exp.key}
+                    className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 flex items-start justify-between gap-2 text-sm"
+                  >
+                    <div>
+                      <div className="font-medium leading-tight">{exp.label}</div>
+                      <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">{exp.desc}</div>
+                    </div>
+                    <span
+                      className={`shrink-0 text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                        exp.enabled
+                          ? 'bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400'
+                          : 'bg-tertiary-700/60 text-[var(--pf-muted)]'
+                      }`}
+                    >
+                      {exp.enabled ? 'Unlocked' : 'Locked'}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Custom Bet Permissions & Integrity Alerts (Full-Width Card) */}
-        {(() => {
+        {/* Movie Club: Watchlist Configuration */}
+        {subTab === 'movieclub' && (
+          <div className="pf-card p-5 space-y-4">
+            <div className="pf-micro text-primary-400">Watchlist Configuration</div>
+            <label className="flex items-start justify-between gap-3 text-sm cursor-pointer">
+              <div>
+                <div className="font-medium">Enable Watchlist Module</div>
+                <div className="text-xs text-[var(--pf-muted)]">
+                  Turns on shared server watchlists, wheel spins, polls, and title ratings.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={s.watchlistExpansion}
+                onChange={(e) => updateField('watchlistExpansion', e.target.checked)}
+              />
+            </label>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="text-xs font-medium block mb-1">Streaming Region (2-letter ISO)</label>
+                <input
+                  maxLength={2}
+                  value={s.watchlistRegion}
+                  onChange={(e) => updateField('watchlistRegion', e.target.value.toUpperCase())}
+                  className="pf-input w-24 px-3 py-1.5 text-sm font-mono uppercase"
+                />
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Country code (e.g., US, CA, GB) for TMDB &quot;Where to Watch&quot;.
+                </p>
+              </div>
+              <div className="md:col-span-2">
+                <label className="text-xs font-medium block mb-1">Default Watchlist Channel</label>
+                <select
+                  value={s.watchlistChannelId}
+                  onChange={(e) => updateField('watchlistChannelId', e.target.value)}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
+                >
+                  <option value="">Not set</option>
+                  {renderChannelOptions()}
+                </select>
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Where scheduled wheel spins, polls, and watchlist announcements are posted.
+                </p>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium">Participation Point Rewards</div>
+              <div className="grid grid-cols-3 gap-2 md:max-w-xl">
+                <div>
+                  <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Add Title</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={s.watchlistRewardAdd}
+                    onChange={(e) => updateField('watchlistRewardAdd', parseFloat(e.target.value) || 0)}
+                    className="pf-input w-full px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Poll Vote</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={s.watchlistRewardVote}
+                    onChange={(e) => updateField('watchlistRewardVote', parseFloat(e.target.value) || 0)}
+                    className="pf-input w-full px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Rate Title</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={s.watchlistRewardRate}
+                    onChange={(e) => updateField('watchlistRewardRate', parseFloat(e.target.value) || 0)}
+                    className="pf-input w-full px-2.5 py-1.5 text-sm"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-[var(--pf-muted)]">
+                Points awarded to members for contributing titles, voting in polls, and rating watched picks.
+              </p>
+            </div>
+            {!s.watchlistExpansion && (
+              <p className="text-[11px] text-[var(--pf-muted)] pt-2 border-t border-[var(--pf-border)]">
+                Enable the Watchlist Module and save to manage named lists &amp; wheel schedules.
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Betting: Custom Bet Permissions & Integrity Alerts */}
+        {subTab === 'betting' && (() => {
           const allAlerts = data.betIntegrityAlerts || [];
           const openAlerts = allAlerts.filter((a) => !a.reviewed);
           const reviewedAlerts = allAlerts.filter((a) => a.reviewed);
           const visibleAlerts = showReviewedAlerts ? allAlerts : openAlerts;
           return (
-            <div className="pf-card p-5 lg:col-span-2 space-y-5">
+            <div className="pf-card p-5 space-y-5">
               {/* Top Section: Custom Bet Permissions */}
               <div className="space-y-3">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1281,8 +1347,9 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           );
         })()}
 
-        {/* Multi-Sport Auto-Betting Subscriptions Card */}
-        <div className="pf-card p-5 lg:col-span-2 space-y-4">
+        {/* Betting: Multi-Sport Auto-Betting Subscriptions Card */}
+        {subTab === 'betting' && (
+        <div className="pf-card p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <div className="pf-micro text-primary-400">All-Sports Auto-Betting</div>
@@ -1520,9 +1587,11 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
             </div>
           )}
         </div>
+        )}
 
-        {/* Bot Announcements & Broadcast Opt-In / Opt-Out Card */}
-        <div className="pf-card p-5 lg:col-span-2 space-y-3">
+        {/* General: Bot Announcements & Broadcast Opt-In / Opt-Out Card */}
+        {subTab === 'general' && (
+        <div className="pf-card p-5 space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <div className="pf-micro text-primary-400 inline-flex items-center gap-1.5">
@@ -1556,10 +1625,12 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
             />
           </label>
         </div>
+        )}
       </form>
+      )}
 
       {/* Named Lists Manager (only when Movie Club / Watchlist is enabled) */}
-      {s.watchlistExpansion && (
+      {subTab === 'movieclub' && s.watchlistExpansion && (
         <div className="pf-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -1702,6 +1773,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       )}
 
       {/* Danger Zone — Full Server Data Wipe */}
+      {subTab === 'danger' && (
       <div className="pf-card p-5 border-red-500/40 space-y-3">
         <div className="flex items-center gap-2 text-red-700 dark:text-red-400 pf-micro">
           <ShieldAlert className="w-4 h-4" /> Danger Zone
@@ -1740,6 +1812,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           </button>
         </div>
       </div>
+      )}
     </div>
   );
 };
