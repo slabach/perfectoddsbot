@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"io"
 	"math"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"perfectOddsBot/models/external"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPickESPNLine(t *testing.T) {
@@ -207,6 +209,126 @@ func TestESPNWrapper_HeadersAndFallback(t *testing.T) {
 		_, err := ESPNWrapper("https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard")
 		if err == nil || !strings.Contains(err.Error(), "HTTP 403") {
 			t.Fatalf("expected HTTP 403 error, got %v", err)
+		}
+	})
+}
+
+func TestCFBDWrapper_TimeoutAndRetry(t *testing.T) {
+	origClient := cfbdHTTPClientOverride
+	origDelay := cfbdRetryDelay
+	cfbdRetryDelay = 0
+	defer func() {
+		cfbdHTTPClientOverride = origClient
+		cfbdRetryDelay = origDelay
+	}()
+
+	t.Setenv("ENV", "development")
+	t.Setenv("CFBD_TOKEN", "test-token")
+
+	if cfbdHTTPClient.Timeout != 30*time.Second {
+		t.Fatalf("expected cfbdHTTPClient.Timeout = 30s, got %v", cfbdHTTPClient.Timeout)
+	}
+
+	t.Run("retries once on timeout error and succeeds", func(t *testing.T) {
+		attempts := 0
+		cfbdHTTPClientOverride = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts++
+				if got := req.Header.Get("Authorization"); got != "Bearer test-token" {
+					t.Errorf("expected Bearer token header, got %q", got)
+				}
+				if attempts == 1 {
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`[]`)),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		resp, err := CFBDWrapper("https://api.collegefootballdata.com/lines?year=2026&seasonType=regular&week=14")
+		if err != nil {
+			t.Fatalf("expected retry to succeed, got err: %v", err)
+		}
+		resp.Body.Close()
+		if attempts != 2 {
+			t.Fatalf("expected 2 attempts, got %d", attempts)
+		}
+	})
+
+	t.Run("retries once on HTTP 502 and succeeds", func(t *testing.T) {
+		attempts := 0
+		cfbdHTTPClientOverride = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts++
+				if attempts == 1 {
+					return &http.Response{
+						StatusCode: http.StatusBadGateway,
+						Body:       io.NopCloser(strings.NewReader("bad gateway")),
+						Header:     make(http.Header),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`[]`)),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		resp, err := CFBDWrapper("https://api.collegefootballdata.com/lines?year=2026&seasonType=regular&week=14")
+		if err != nil {
+			t.Fatalf("expected retry to succeed, got err: %v", err)
+		}
+		resp.Body.Close()
+		if attempts != 2 {
+			t.Fatalf("expected 2 attempts, got %d", attempts)
+		}
+	})
+
+	t.Run("does not retry on 4xx", func(t *testing.T) {
+		attempts := 0
+		cfbdHTTPClientOverride = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts++
+				return &http.Response{
+					StatusCode: http.StatusUnauthorized,
+					Body:       io.NopCloser(strings.NewReader("unauthorized")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		_, err := CFBDWrapper("https://api.collegefootballdata.com/lines?year=2026&seasonType=regular&week=14")
+		if err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+			t.Fatalf("expected HTTP 401 error, got %v", err)
+		}
+		if attempts != 1 {
+			t.Fatalf("expected 1 attempt for 4xx, got %d", attempts)
+		}
+	})
+
+	t.Run("returns error when both attempts fail with 5xx", func(t *testing.T) {
+		attempts := 0
+		cfbdHTTPClientOverride = &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts++
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       io.NopCloser(strings.NewReader("unavailable")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		_, err := CFBDWrapper("https://api.collegefootballdata.com/lines?year=2026&seasonType=regular&week=14")
+		if err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+			t.Fatalf("expected HTTP 503 error, got %v", err)
+		}
+		if attempts != 2 {
+			t.Fatalf("expected 2 attempts, got %d", attempts)
 		}
 	})
 }
