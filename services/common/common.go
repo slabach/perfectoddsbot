@@ -23,10 +23,20 @@ const espnDefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 
 var (
 	externalHTTPClient     = &http.Client{Timeout: 12 * time.Second}
+	cfbdHTTPClient         = &http.Client{Timeout: 30 * time.Second}
+	cfbdHTTPClientOverride *http.Client
+	cfbdRetryDelay         = 2 * time.Second
 	espnHTTPClientOnce     sync.Once
 	espnHTTPClient         *http.Client
 	espnHTTPClientOverride *http.Client
 )
+
+func getCFBDHTTPClient() *http.Client {
+	if cfbdHTTPClientOverride != nil {
+		return cfbdHTTPClientOverride
+	}
+	return cfbdHTTPClient
+}
 
 func getESPNHTTPClient() *http.Client {
 	if espnHTTPClientOverride != nil {
@@ -373,22 +383,50 @@ func CFBDWrapper(requestUrl string) (*http.Response, error) {
 		}
 	}
 
-	req, err := http.NewRequest("GET", requestUrl, nil)
-	if err != nil {
-		return nil, err
-	}
+	client := getCFBDHTTPClient()
+	const maxAttempts = 2
+	var lastErr error
 
-	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", cfbdKey))
-	resp, err := externalHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		req, err := http.NewRequest("GET", requestUrl, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", cfbdKey))
 
-	if resp.StatusCode != 200 {
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			if attempt < maxAttempts {
+				log.Printf("CFBD request to %s failed (%v); retrying (%d/%d)...", requestUrl, err, attempt+1, maxAttempts)
+				if cfbdRetryDelay > 0 {
+					time.Sleep(cfbdRetryDelay)
+				}
+				continue
+			}
+			return nil, lastErr
+		}
+
+		if resp.StatusCode == http.StatusOK {
+			return resp, nil
+		}
+
+		statusCode := resp.StatusCode
 		resp.Body.Close()
-		return nil, fmt.Errorf("CFBD request failed with HTTP %d", resp.StatusCode)
+		lastErr = fmt.Errorf("CFBD request failed with HTTP %d", statusCode)
+
+		if statusCode >= 500 && attempt < maxAttempts {
+			log.Printf("CFBD request to %s failed with HTTP %d; retrying (%d/%d)...", requestUrl, statusCode, attempt+1, maxAttempts)
+			if cfbdRetryDelay > 0 {
+				time.Sleep(cfbdRetryDelay)
+			}
+			continue
+		}
+
+		return nil, lastErr
 	}
-	return resp, nil
+
+	return nil, lastErr
 }
 
 func normalizeESPNURL(rawURL string) string {
