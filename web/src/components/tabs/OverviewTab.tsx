@@ -181,7 +181,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
           <div className="text-sm font-medium">No open bets right now</div>
           <p className="text-xs text-[var(--pf-muted)]">
             {guild.premiumEnabled || guild.isAdmin
-              ? 'Open the Betting tab to post an NFL, NBA, MLB, NHL, UFC, CFB, CBB, Movie Rating O/U, or custom bet.'
+              ? 'Open the Betting tab to post an NFL, NBA, MLB, NHL, EPL, UFC, CFB, CBB, Movie Rating O/U, or custom bet.'
               : 'Check back soon or browse recent settled results in the Betting tab.'}
           </p>
         </div>
@@ -196,6 +196,8 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
                 ? { label: 'Custom', cls: 'bg-[var(--pf-divider)]/60 text-[var(--pf-muted)]' }
                 : b.type === 'mma'
                 ? { label: 'UFC', cls: 'bg-red-500/15 text-red-600 dark:text-red-400' }
+                : b.type === 'epl'
+                ? { label: 'EPL', cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' }
                 : { label: b.type.toUpperCase(), cls: 'bg-blue-500/15 text-blue-600 dark:text-blue-400' };
             return (
               <button

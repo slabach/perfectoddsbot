@@ -88,6 +88,122 @@ func TestESPNLinesFromScoreboardOdds(t *testing.T) {
 			t.Errorf("expected athlete ref /athletes/4001, got %q", picked.HomeTeamOdds.Team.Ref)
 		}
 	})
+
+	t.Run("parses EPL DraftKings pointSpread, 3-way moneyline + drawOdds, and skips null odds", func(t *testing.T) {
+		raw := `[null, {
+			"provider": {"id": "100", "name": "DraftKings", "priority": 1},
+			"details": "LIV -125",
+			"overUnder": 2.5,
+			"drawOdds": {"moneyLine": 280},
+			"pointSpread": {
+				"home": {"open": {"line": "-0.5", "odds": "-120"}, "close": {"line": "-0.5", "odds": "-135"}},
+				"away": {"open": {"line": "+0.5", "odds": "-110"}, "close": {"line": "+0.5", "odds": "-105"}}
+			},
+			"moneyline": {
+				"home": {"close": {"odds": "-125"}},
+				"away": {"close": {"odds": "+310"}},
+				"draw": {"close": {"odds": "+280"}}
+			}
+		}]`
+		var odds []external.ESPN_Odds
+		if err := json.Unmarshal([]byte(raw), &odds); err != nil {
+			t.Fatalf("unmarshal EPL odds: %v", err)
+		}
+		lines := ESPNLinesFromScoreboardOdds(odds)
+		if len(lines.Items) != 1 {
+			t.Fatalf("expected 1 non-empty line, got %d", len(lines.Items))
+		}
+		picked, err := common.PickESPNLine(lines)
+		if err != nil {
+			t.Fatalf("PickESPNLine returned err: %v", err)
+		}
+		if picked.Spread != -0.5 {
+			t.Errorf("expected spread -0.5 from pointSpread.home.close.line, got %.1f", picked.Spread)
+		}
+		if picked.HomeTeamOdds.SpreadOdds != -135 || picked.AwayTeamOdds.SpreadOdds != -105 {
+			t.Errorf("unexpected spread odds: home=%.0f away=%.0f", picked.HomeTeamOdds.SpreadOdds, picked.AwayTeamOdds.SpreadOdds)
+		}
+		if picked.HomeTeamOdds.MoneyLine != -125 || picked.AwayTeamOdds.MoneyLine != 310 || picked.DrawOdds.MoneyLine != 280 {
+			t.Errorf("unexpected 3-way moneylines: home=%d away=%d draw=%d",
+				picked.HomeTeamOdds.MoneyLine, picked.AwayTeamOdds.MoneyLine, picked.DrawOdds.MoneyLine)
+		}
+	})
+}
+
+func TestExtractUpcomingCalendarDatesAndCompetitorName(t *testing.T) {
+	now := time.Date(2026, 12, 6, 17, 0, 0, 0, time.UTC)
+	sb := external.ESPN_Scoreboard{}
+	sb.Day.Date = "2026-12-06"
+	sb.Leagues = make([]struct {
+		ID           string `json:"id"`
+		UID          string `json:"uid"`
+		Name         string `json:"name"`
+		Abbreviation string `json:"abbreviation"`
+		MidsizeName  string `json:"midsizeName"`
+		Slug         string `json:"slug"`
+		Season       struct {
+			Year        int    `json:"year"`
+			StartDate   string `json:"startDate"`
+			EndDate     string `json:"endDate"`
+			DisplayName string `json:"displayName"`
+			Type        struct {
+				ID           string `json:"id"`
+				Type         int    `json:"type"`
+				Name         string `json:"name"`
+				Abbreviation string `json:"abbreviation"`
+			} `json:"type"`
+		} `json:"season"`
+		Logos []struct {
+			Href        string   `json:"href"`
+			Width       int      `json:"width"`
+			Height      int      `json:"height"`
+			Alt         string   `json:"alt"`
+			Rel         []string `json:"rel"`
+			LastUpdated string   `json:"lastUpdated"`
+		} `json:"logos"`
+		CalendarType        string `json:"calendarType"`
+		CalendarIsWhitelist bool   `json:"calendarIsWhitelist"`
+		CalendarStartDate   string `json:"calendarStartDate"`
+		CalendarEndDate     string `json:"calendarEndDate"`
+		Calendar            []any  `json:"calendar"`
+	}, 1)
+	sb.Leagues[0].Calendar = []any{
+		"2026-12-05T08:00Z", // past -> excluded
+		"2026-12-06T08:00Z", // loaded Day.Date -> skipped
+		"2026-12-12T08:00Z",
+		"2026-12-12T15:00Z", // duplicate date -> deduped
+		"2026-12-13T08:00Z",
+		"2026-12-14T08:00Z",
+		"2026-12-19T08:00Z",
+		"2026-12-20T08:00Z", // within 14d, matches cap 5
+		"2026-12-21T08:00Z", // exceeds maxDates 5
+		"2026-12-26T08:00Z", // beyond 14d
+	}
+
+	got := extractUpcomingCalendarDates(sb, now, 14, 5)
+	want := []string{"20261212", "20261213", "20261214", "20261219", "20261220"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("date[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	spurs := external.ESPN_Competitor{
+		Team: external.ESPN_Team{
+			DisplayName:      "Tottenham Hotspur",
+			ShortDisplayName: "Spurs",
+			Name:             "Tottenham Hotspur",
+		},
+	}
+	if n := CompetitorNameForSport("epl", spurs); n != "Tottenham Hotspur" {
+		t.Errorf("expected full DisplayName for epl, got %q", n)
+	}
+	if n := CompetitorNameForSport("nfl", spurs); n != "Spurs" {
+		t.Errorf("expected ShortDisplayName for non-soccer, got %q", n)
+	}
 }
 
 func TestIsCFBInSeasonAndSportRegistry(t *testing.T) {
@@ -106,7 +222,7 @@ func TestIsCFBInSeasonAndSportRegistry(t *testing.T) {
 		}
 	}
 
-	for _, key := range []string{"nfl", "nba", "mlb", "nhl", "mma", "ufc", "cfb", "cbb"} {
+	for _, key := range []string{"nfl", "nba", "mlb", "nhl", "epl", "soccer", "premier-league", "mma", "ufc", "cfb", "cbb"} {
 		cfg, ok := GetSportConfig(key)
 		if !ok {
 			t.Errorf("expected sport %q in registry", key)

@@ -63,7 +63,7 @@ func CheckExpiredTrials(s *discordgo.Session, db *gorm.DB) (err error) {
 			Description: "Thanks for trying **PerfectOddsBot All-Sports Premium**!\n\n" +
 				"• Any open sports bets from your trial will still finish auto-closing and auto-resolving.\n" +
 				"• Your saved team & UFC subscriptions are paused (not deleted) and will resume immediately if you upgrade.\n\n" +
-				"Unlock year-round automated betting across **NFL, NBA, MLB, NHL, UFC, CFB & CBB** for the entire server for **$4.99/mo**:",
+				"Unlock year-round automated betting across **NFL, NBA, MLB, NHL, EPL, UFC, CFB & CBB** for the entire server for **$4.99/mo**:",
 			Color: 0xf59e0b,
 			Footer: &discordgo.MessageEmbedFooter{
 				Text: "Server Points • Manage anytime in /config",

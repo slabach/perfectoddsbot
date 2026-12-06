@@ -220,4 +220,74 @@ func TestParlaySpeakeasyCount(t *testing.T) {
 	}
 }
 
+func TestReturnBetAttachmentsOnPush(t *testing.T) {
+	db, mock, err := newMockDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	targetBet := uint(42)
+	targetEntry := uint(99)
+	targetUser := "discord-other"
+	mock.ExpectQuery("SELECT \\* FROM `user_inventories`").
+		WithArgs(targetBet).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "user_id", "guild_id", "card_id", "card_code",
+			"target_bet_id", "target_entry_id", "target_user_id", "bet_amount",
+		}).
+			AddRow(10, 1, "g", cards.LoadedDiceCardID, "LDD", targetBet, targetEntry, nil, 1.25).
+			AddRow(11, 2, "g", cards.BrassKnucklesCardID, "BKN", targetBet, targetEntry, targetUser, 0.0).
+			AddRow(12, 3, "g", cards.TheFixIsInCardID, "FIX", targetBet, targetEntry, nil, 0.0).
+			AddRow(13, 4, "g", cards.UnoReverseCardID, "UNO", targetBet, nil, nil, 0.0))
+
+	// Three held Syndicate cards restored to unattached inventory.
+	for _, id := range []uint{10, 11, 12} {
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `user_inventories` SET").
+			WithArgs(0, nil, nil, nil, nil, 0, sqlmock.AnyArg(), id).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+	}
+	// Uno Reverse soft-deleted (fizzled).
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE `user_inventories` SET `deleted_at`").
+		WithArgs(sqlmock.AnyArg(), uint(13)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	returned, err := ReturnBetAttachmentsOnPush(db, targetBet)
+	if err != nil {
+		t.Fatalf("ReturnBetAttachmentsOnPush err: %v", err)
+	}
+	if len(returned) != 3 {
+		t.Fatalf("expected 3 returned Syndicate cards, got %d (%+v)", len(returned), returned)
+	}
+	if returned[0].CardName != "Loaded Dice" || returned[1].CardName != "Brass Knuckles" || returned[2].CardName != "The Fix Is In" {
+		t.Errorf("unexpected returned card names: %+v", returned)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestReturnParlaySpeakeasy(t *testing.T) {
+	db, mock, err := newMockDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE `user_inventories` SET").
+		WithArgs(0, nil, nil, nil, nil, nil, 0, sqlmock.AnyArg(), cards.SpeakeasyParlayCardID, uint(77)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	returned, err := ReturnParlaySpeakeasy(db, 77)
+	if err != nil || !returned {
+		t.Fatalf("expected returned=true nil err, got returned=%v err=%v", returned, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
 var _ = gorm.ErrRecordNotFound

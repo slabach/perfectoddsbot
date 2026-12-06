@@ -109,8 +109,8 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 		{"set-betting-channel", "Set the current channel as the main channel for payouts", true, false},
 		{"set-points-per-message", "Set the amount of points users get per message", true, false},
 		{"set-starting-points", "Set the amount of points new users start with", true, false},
-		{"sports-bet", "Create an automated bet for NFL, NBA, MLB, NHL, UFC, CFB, or CBB", false, true},
-		{"sports-lines", "List upcoming games & live lines for NFL, NBA, MLB, NHL, UFC, CFB, or CBB", false, true},
+		{"sports-bet", "Create an automated bet for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB", false, true},
+		{"sports-lines", "List upcoming games & live lines for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB", false, true},
 		{"list-cfb-games", "List this week's CFB games and their current lines", false, true},
 		{"list-cbb-games", "List the currently open CBB games", false, true},
 		{"create-cfb-bet", "Create a new College Football bet", false, true},
@@ -169,6 +169,7 @@ func RegisterCommands(s *discordgo.Session) error {
 		{Name: "NBA", Value: "nba"},
 		{Name: "MLB", Value: "mlb"},
 		{Name: "NHL", Value: "nhl"},
+		{Name: "Premier League (EPL)", Value: "epl"},
 		{Name: "UFC / MMA", Value: "mma"},
 		{Name: "College Football (CFB)", Value: "cfb"},
 		{Name: "College Basketball (CBB)", Value: "cbb"},
@@ -179,6 +180,7 @@ func RegisterCommands(s *discordgo.Session) error {
 		{Name: "NBA", Value: "nba"},
 		{Name: "MLB", Value: "mlb"},
 		{Name: "NHL", Value: "nhl"},
+		{Name: "Premier League (EPL)", Value: "epl"},
 		{Name: "College (CFB & CBB)", Value: "college"},
 		{Name: "UFC (Main Event Only)", Value: "mma"},
 	}
@@ -190,7 +192,7 @@ func RegisterCommands(s *discordgo.Session) error {
 		},
 		{
 			Name:        "sports-bet",
-			Description: "★ Create an automated sports bet (NFL, NBA, MLB, NHL, UFC, CFB, CBB) (PREMIUM)",
+			Description: "★ Create an automated sports bet (NFL, NBA, MLB, NHL, EPL, UFC, CFB, CBB) (PREMIUM)",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Name:        "sport",

@@ -110,6 +110,24 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		}
 	})
 
+	// EPL (ESPN free, August through May): daily 9 AM line/odds refresh (spread + moneyline) + 7-day subscription auto-post.
+	addJob("0 0 9 * 8-12 *", func() {
+		if err := scheduler_jobs.CheckEPLLines(s, db); err != nil {
+			fmt.Println(err)
+		}
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "epl"); err != nil {
+			fmt.Println(err)
+		}
+	})
+	addJob("0 0 9 * 1-5 *", func() {
+		if err := scheduler_jobs.CheckEPLLines(s, db); err != nil {
+			fmt.Println(err)
+		}
+		if err := scheduler_jobs.CheckSubscribedESPNTeamSport(s, db, "epl"); err != nil {
+			fmt.Println(err)
+		}
+	})
+
 	// UFC / MMA (ESPN free, year-round): 9 AM line refresh + Main Event auto-post, and 6 PM Main Event check.
 	addJob("0 0 9 * * *", func() {
 		if err := scheduler_jobs.CheckUFCLines(s, db); err != nil {

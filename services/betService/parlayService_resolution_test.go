@@ -2,8 +2,13 @@ package betService
 
 import (
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/cardService/cards"
 	"perfectOddsBot/services/common"
 	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
 )
 
 type MockParlayResolutionScenario struct {
@@ -726,4 +731,232 @@ func TestParlayStatusTransitions(t *testing.T) {
 
 func boolPtr(b bool) *bool {
 	return &b
+}
+
+func newParlayMockDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock init: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	gdb, err := gorm.Open(mysql.New(mysql.Config{
+		Conn:                      sqlDB,
+		SkipInitializeWithVersion: true,
+	}), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("gorm open: %v", err)
+	}
+	return gdb, mock
+}
+
+func expectParlaySave(mock sqlmock.Sqlmock, status string, parlayID uint, _ int) {
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE `parlays` SET").
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), nil, uint(7), "g1", 100, sqlmock.AnyArg(), status, parlayID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+}
+
+func TestVoidParlayLegsOnBetPush_SpeakeasyCases(t *testing.T) {
+	t.Run("all legs pushed returns Speakeasy and refunds stake", func(t *testing.T) {
+		db, mock := newParlayMockDB(t)
+
+		mock.ExpectQuery("SELECT \\* FROM `parlay_entries`").
+			WithArgs(uint(10), false).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "parlay_id", "bet_id", "selected_option", "resolved", "pushed"}).
+				AddRow(1, 50, 10, 1, false, false))
+		mock.ExpectQuery("SELECT \\* FROM `parlays`").
+			WithArgs(uint(50), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "guild_id", "amount", "total_odds", "status"}).
+				AddRow(50, 7, "g1", 100, 1.91, "pending"))
+		mock.ExpectQuery("SELECT \\* FROM `parlay_entries`").
+			WithArgs(uint(50)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "parlay_id", "bet_id", "selected_option", "american_odds", "resolved", "pushed"}).
+				AddRow(1, 50, 10, 1, -110, false, false))
+		mock.ExpectQuery("SELECT \\* FROM `bets`").
+			WithArgs(10).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "option1", "option2"}).
+				AddRow(10, "Arsenal", "Chelsea"))
+
+		// Mark pushed parlay_entry
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `parlay_entries` SET").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		// ReturnParlaySpeakeasy
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `user_inventories` SET").
+			WithArgs(0, nil, nil, nil, nil, nil, 0, sqlmock.AnyArg(), cards.SpeakeasyParlayCardID, uint(50)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		// Save parlay status=push, total_odds=1.0
+		expectParlaySave(mock, "push", 50, 1)
+
+		// Load user and refund stake
+		mock.ExpectQuery("SELECT \\* FROM `users`").
+			WithArgs(uint(7), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points"}).
+				AddRow(7, "u7", "g1", 500.0))
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `users` SET").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		if err := VoidParlayLegsOnBetPush(nil, db, 10, "Match ended in a draw (Moneyline refunded)"); err != nil {
+			t.Fatalf("VoidParlayLegsOnBetPush err: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("shrinking to 1 active leg returns Speakeasy and settles single loss as lost", func(t *testing.T) {
+		db, mock := newParlayMockDB(t)
+
+		mock.ExpectQuery("SELECT \\* FROM `parlay_entries`").
+			WithArgs(uint(10), false).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "parlay_id", "bet_id", "selected_option", "resolved", "pushed"}).
+				AddRow(1, 51, 10, 1, false, false))
+		mock.ExpectQuery("SELECT \\* FROM `parlays`").
+			WithArgs(uint(51), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "guild_id", "amount", "total_odds", "status"}).
+				AddRow(51, 7, "g1", 100, 3.65, "partial"))
+		mock.ExpectQuery("SELECT \\* FROM `parlay_entries`").
+			WithArgs(uint(51)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "parlay_id", "bet_id", "selected_option", "american_odds", "resolved", "pushed", "won"}).
+				AddRow(1, 51, 10, 1, -110, false, false, nil).
+				AddRow(2, 51, 11, 1, -110, true, false, false))
+		mock.ExpectQuery("SELECT \\* FROM `bets`").
+			WithArgs(10, 11).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "option1", "option2"}).
+				AddRow(10, "Arsenal", "Chelsea").
+				AddRow(11, "Liverpool", "Leeds United"))
+
+		// Mark pushed entry
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `parlay_entries` SET").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		// ParlayHasSpeakeasy -> 1
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM `user_inventories`").
+			WithArgs(cards.SpeakeasyParlayCardID, uint(51)).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+		// activeLegs == 1 -> ReturnParlaySpeakeasy
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `user_inventories` SET").
+			WithArgs(0, nil, nil, nil, nil, nil, 0, sqlmock.AnyArg(), cards.SpeakeasyParlayCardID, uint(51)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		// Save parlay status=lost (NOT won!)
+		expectParlaySave(mock, "lost", 51, 2)
+
+		// Update user loss stats + Don loss bill + guild pool
+		mock.ExpectQuery("SELECT \\* FROM `users`").
+			WithArgs(uint(7), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points", "total_bets_lost", "total_points_lost"}).
+				AddRow(7, "u7", "g1", 500.0, 0, 0.0))
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `users` SET").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		mock.ExpectQuery("SELECT \\* FROM `user_inventories`").
+			WithArgs(uint(7), "g1", cards.TheDonsFavorCardID, sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery("SELECT \\* FROM `guilds`").
+			WithArgs("g1", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "pool"}).
+				AddRow(1, "g1", 0.0))
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `guilds` SET `pool`").
+			WithArgs(100.0, uint(1)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		if err := VoidParlayLegsOnBetPush(nil, db, 10, "Match ended in a draw (Moneyline refunded)"); err != nil {
+			t.Fatalf("VoidParlayLegsOnBetPush err: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("2+ active legs keeps Speakeasy and consumes cleanly on 0-loss win", func(t *testing.T) {
+		db, mock := newParlayMockDB(t)
+
+		mock.ExpectQuery("SELECT \\* FROM `parlay_entries`").
+			WithArgs(uint(10), false).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "parlay_id", "bet_id", "selected_option", "resolved", "pushed"}).
+				AddRow(1, 52, 10, 1, false, false))
+		mock.ExpectQuery("SELECT \\* FROM `parlays`").
+			WithArgs(uint(52), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "guild_id", "amount", "total_odds", "status"}).
+				AddRow(52, 7, "g1", 100, 6.96, "partial"))
+		mock.ExpectQuery("SELECT \\* FROM `parlay_entries`").
+			WithArgs(uint(52)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "parlay_id", "bet_id", "selected_option", "american_odds", "resolved", "pushed", "won"}).
+				AddRow(1, 52, 10, 1, -110, false, false, nil).
+				AddRow(2, 52, 11, 1, -110, true, false, true).
+				AddRow(3, 52, 12, 1, -110, true, false, true))
+		mock.ExpectQuery("SELECT \\* FROM `bets`").
+			WithArgs(10, 11, 12).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "option1", "option2"}).
+				AddRow(10, "Arsenal", "Chelsea").
+				AddRow(11, "Liverpool", "Leeds United").
+				AddRow(12, "Everton", "Fulham"))
+
+		// Mark pushed entry
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `parlay_entries` SET").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		// ParlayHasSpeakeasy -> 1 (and activeLegs == 2 so it stays attached)
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM `user_inventories`").
+			WithArgs(cards.SpeakeasyParlayCardID, uint(52)).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+		// Save parlay status=won
+		expectParlaySave(mock, "won", 52, 3)
+
+		// Load user
+		mock.ExpectQuery("SELECT \\* FROM `users`").
+			WithArgs(uint(7), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points"}).
+				AddRow(7, "u7", "g1", 500.0))
+
+		// Clean 0-loss win consumes Speakeasy row
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `user_inventories` SET `deleted_at`").
+			WithArgs(sqlmock.AnyArg(), cards.SpeakeasyParlayCardID, uint(52)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		// Heisman Campaign & Don's Favor checks + save user payout
+		mock.ExpectQuery("SELECT \\* FROM `user_inventories`").
+			WithArgs(uint(7), "g1", cards.HeismanCampaignCardID, 1).
+			WillReturnError(gorm.ErrRecordNotFound)
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM `user_inventories`").
+			WithArgs(uint(7), "g1", cards.CookedBooksCardID, sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectQuery("SELECT \\* FROM `user_inventories`").
+			WithArgs("g1", cards.TheDonsFavorCardID, "u7", sqlmock.AnyArg(), 1).
+			WillReturnError(gorm.ErrRecordNotFound)
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE `users` SET").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		if err := VoidParlayLegsOnBetPush(nil, db, 10, "Match ended in a draw (Moneyline refunded)"); err != nil {
+			t.Fatalf("VoidParlayLegsOnBetPush err: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
 }

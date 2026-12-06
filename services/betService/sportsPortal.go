@@ -33,13 +33,14 @@ const (
 )
 
 type SportsGameOption struct {
-	Sport            string    `json:"sport"` // "nfl", "nba", "mlb", "nhl", "mma", "cfb", "cbb"
+	Sport            string    `json:"sport"` // "nfl", "nba", "mlb", "nhl", "epl", "mma", "cfb", "cbb"
 	GameID           string    `json:"gameId"`
 	CompetitionID    string    `json:"competitionId,omitempty"`
 	EventName        string    `json:"eventName,omitempty"`
 	WeightClass      string    `json:"weightClass,omitempty"`
 	IsMainEvent      bool      `json:"isMainEvent,omitempty"`
 	IsCombat         bool      `json:"isCombat,omitempty"`
+	IsSoccer         bool      `json:"isSoccer,omitempty"`
 	SupportsSpread   bool      `json:"supportsSpread"`
 	HomeTeam         string    `json:"homeTeam"`
 	AwayTeam         string    `json:"awayTeam"`
@@ -167,7 +168,70 @@ func buildCFBGameOption(game external.CFBD_BettingLines, now time.Time) (*Sports
 	return opt, true
 }
 
-func extractESPNTeamsAndRanks(event external.ESPN_Event, line *external.ESPN_Line) (homeTeam, awayTeam string, homeRank, awayRank int) {
+func americanToImpliedProb(ml int) (float64, bool) {
+	if ml == 0 || (ml > -100 && ml < 100) {
+		return 0, false
+	}
+	if ml > 0 {
+		return 100.0 / (float64(ml) + 100.0), true
+	}
+	return float64(-ml) / (float64(-ml) + 100.0), true
+}
+
+func probToAmericanNearest5(p float64) int {
+	if p < 0.005 {
+		p = 0.005
+	} else if p > 0.995 {
+		p = 0.995
+	}
+	var raw float64
+	if p >= 0.5 {
+		raw = -100.0 * p / (1.0 - p)
+	} else {
+		raw = 100.0 * (1.0 - p) / p
+	}
+	rounded := int(math.Round(raw/5.0) * 5)
+	if rounded > -100 && rounded < 100 {
+		if p >= 0.5 {
+			return -105
+		}
+		return 100
+	}
+	return rounded
+}
+
+// DeriveTwoWayMoneylineOdds converts 3-way soccer moneyline odds (Home / Draw / Away)
+// into fair 2-way Moneyline odds where draws push and refund, using conditional win
+// probabilities with a standard power-vig (k = 0.935).
+func DeriveTwoWayMoneylineOdds(homeML, awayML int) (int, int, bool) {
+	pH, okH := americanToImpliedProb(homeML)
+	pA, okA := americanToImpliedProb(awayML)
+	if !okH || !okA {
+		return 0, 0, false
+	}
+	sum := pH + pA
+	if sum <= 0 {
+		return 0, 0, false
+	}
+	qH := pH / sum
+	qA := pA / sum
+	const powerVigK = 0.935
+	vH := math.Pow(qH, powerVigK)
+	vA := math.Pow(qA, powerVigK)
+	if vH < 0.005 {
+		vH = 0.005
+	} else if vH > 0.995 {
+		vH = 0.995
+	}
+	if vA < 0.005 {
+		vA = 0.005
+	} else if vA > 0.995 {
+		vA = 0.995
+	}
+	return probToAmericanNearest5(vH), probToAmericanNearest5(vA), true
+}
+
+func extractESPNTeamsAndRanks(sportKey string, event external.ESPN_Event, line *external.ESPN_Line) (homeTeam, awayTeam string, homeRank, awayRank int) {
 	if len(event.Competitions) == 0 {
 		return "", "", 0, 0
 	}
@@ -188,7 +252,7 @@ func extractESPNTeamsAndRanks(event external.ESPN_Event, line *external.ESPN_Lin
 			rank = competitor.CuratedRank.Current
 		}
 
-		name := extService.CompetitorDisplayName(competitor)
+		name := extService.CompetitorNameForSport(sportKey, competitor)
 		if isHome {
 			homeTeam = name
 			homeRank = rank
@@ -204,7 +268,7 @@ func extractESPNTeamsAndRanks(event external.ESPN_Event, line *external.ESPN_Lin
 			if competitor.CuratedRank.Current >= 1 && competitor.CuratedRank.Current <= 25 {
 				rank = competitor.CuratedRank.Current
 			}
-			name := extService.CompetitorDisplayName(competitor)
+			name := extService.CompetitorNameForSport(sportKey, competitor)
 			if competitor.HomeAway == "home" {
 				homeTeam = name
 				homeRank = rank
@@ -231,13 +295,19 @@ func buildESPNTeamGameOption(sportKey string, event external.ESPN_Event, line *e
 		return nil, false
 	}
 
-	homeTeam, awayTeam, homeRank, awayRank := extractESPNTeamsAndRanks(event, line)
+	cfg, _ := extService.GetSportConfig(sportKey)
+	homeTeam, awayTeam, homeRank, awayRank := extractESPNTeamsAndRanks(sportKey, event, line)
 	if homeTeam == "" || awayTeam == "" {
 		return nil, false
 	}
 
 	hasSpread := hasValidESPNSpread(line)
 	hasML := line.HomeTeamOdds.MoneyLine != 0 && line.AwayTeamOdds.MoneyLine != 0
+	if cfg.IsSoccer && hasML {
+		if _, _, ok := DeriveTwoWayMoneylineOdds(line.HomeTeamOdds.MoneyLine, line.AwayTeamOdds.MoneyLine); !ok {
+			hasML = false
+		}
+	}
 	if !hasSpread && !hasML {
 		return nil, false
 	}
@@ -254,6 +324,7 @@ func buildESPNTeamGameOption(sportKey string, event external.ESPN_Event, line *e
 	opt := &SportsGameOption{
 		Sport:          sportKey,
 		GameID:         event.ID,
+		IsSoccer:       cfg.IsSoccer,
 		SupportsSpread: true,
 		HomeTeam:       homeTeam,
 		AwayTeam:       awayTeam,
@@ -279,6 +350,11 @@ func buildESPNTeamGameOption(sportKey string, event external.ESPN_Event, line *e
 	if hasML {
 		hml := line.HomeTeamOdds.MoneyLine
 		aml := line.AwayTeamOdds.MoneyLine
+		if cfg.IsSoccer {
+			if dH, dA, ok := DeriveTwoWayMoneylineOdds(hml, aml); ok {
+				hml, aml = dH, dA
+			}
+		}
 		opt.HomeMoneyline = &hml
 		opt.AwayMoneyline = &aml
 	}
@@ -1021,7 +1097,7 @@ func createESPNTeamBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.
 		return nil, errors.New("cannot create a bet for a game that has already started or finished")
 	}
 
-	homeTeam, awayTeam, _, _ := extractESPNTeamsAndRanks(ev, line)
+	homeTeam, awayTeam, _, _ := extractESPNTeamsAndRanks(cfg.Key, ev, line)
 	if homeTeam == "" || awayTeam == "" {
 		return nil, errors.New("unable to identify teams for this game")
 	}
@@ -1044,6 +1120,13 @@ func createESPNTeamBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.
 		option2 = awayTeam
 		odds1 = line.HomeTeamOdds.MoneyLine
 		odds2 = line.AwayTeamOdds.MoneyLine
+		if cfg.IsSoccer {
+			dH, dA, ok := DeriveTwoWayMoneylineOdds(odds1, odds2)
+			if !ok {
+				return nil, errors.New("moneyline odds are not available for this match")
+			}
+			odds1, odds2 = dH, dA
+		}
 	} else {
 		if !hasValidESPNSpread(line) {
 			return nil, errors.New("no spread is available for this game")
@@ -1063,6 +1146,12 @@ func createESPNTeamBetForGuild(s *discordgo.Session, db *gorm.DB, guild *models.
 	}
 
 	desc := fmt.Sprintf("%s @ %s (%s)", awayTeam, homeTeam, formattedTime)
+	if cfg.IsSoccer {
+		desc = fmt.Sprintf("%s vs %s (%s)", homeTeam, awayTeam, formattedTime)
+		if isML {
+			desc += "\n- Draw = Refund"
+		}
+	}
 	if bcast := strings.TrimSpace(ev.Competitions[0].Broadcast); bcast != "" {
 		desc += fmt.Sprintf("\n- Broadcast: %s", bcast)
 	}

@@ -5,11 +5,13 @@ import (
 	"log"
 	"perfectOddsBot/models"
 	"perfectOddsBot/models/external"
+	"perfectOddsBot/services/betService"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/messageService"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 	_ "time/tzdata"
 
@@ -190,18 +192,24 @@ func editSportsBetMessages(s *discordgo.Session, db *gorm.DB, bet models.Bet, fo
 	}
 }
 
-// CheckNFLLines refreshes open NFL spread bets daily at 9 AM ET (earlier wagers keep their snapshotted spread).
-func CheckNFLLines(s *discordgo.Session, db *gorm.DB) (err error) {
+// CheckESPNSpreadLines refreshes open spread bets for an ESPN-backed sport daily at 9 AM ET
+// (earlier wagers keep their snapshotted spread and odds).
+func CheckESPNSpreadLines(s *discordgo.Session, db *gorm.DB, sportKey string) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Println("Recovered in CheckNFLLines", r)
+			log.Printf("Recovered in CheckESPNSpreadLines(%s): %v", sportKey, r)
 			debug.PrintStack()
-			err = fmt.Errorf("panic recovered in CheckNFLLines: %v", r)
+			err = fmt.Errorf("panic recovered in CheckESPNSpreadLines(%s): %v", sportKey, r)
 		}
 	}()
 
+	cfg, ok := extService.GetSportConfig(sportKey)
+	if !ok || cfg.Provider != "espn" || cfg.IsCombat {
+		return nil
+	}
+
 	var betList []models.Bet
-	if err := db.Where("paid = 0 AND active = 1 AND sport = 'nfl' AND espn_id IS NOT NULL AND spread IS NOT NULL").Find(&betList).Error; err != nil {
+	if err := db.Where("paid = 0 AND active = 1 AND sport = ? AND espn_id IS NOT NULL AND spread IS NOT NULL", cfg.Key).Find(&betList).Error; err != nil {
 		return err
 	}
 	if len(betList) == 0 {
@@ -214,7 +222,7 @@ func CheckNFLLines(s *discordgo.Session, db *gorm.DB) (err error) {
 	}
 	formattedTime := time.Now().In(est).Format("Mon 03:04 pm MST")
 
-	events, err := extService.GetESPNGames("nfl")
+	events, err := extService.GetESPNGames(cfg.Key)
 	if err != nil {
 		return err
 	}
@@ -234,11 +242,11 @@ func CheckNFLLines(s *discordgo.Session, db *gorm.DB) (err error) {
 		lines := extService.ESPNLinesFromScoreboardOdds(ev.Competitions[0].Odds)
 		line, lineErr := common.PickESPNLine(lines)
 		if lineErr != nil || line == nil {
-			if fetched, fErr := extService.GetESPNLines("nfl", ev.ID, ev.Competitions[0].ID); fErr == nil {
+			if fetched, fErr := extService.GetESPNLines(cfg.Key, ev.ID, ev.Competitions[0].ID); fErr == nil {
 				line, lineErr = common.PickESPNLine(fetched)
 			}
 		}
-		if lineErr != nil || line == nil || (line.Spread == 0 && line.HomeTeamOdds.SpreadOdds == 0 && line.AwayTeamOdds.SpreadOdds == 0) {
+		if lineErr != nil || line == nil || (line.Spread == 0 && !strings.EqualFold(strings.TrimSpace(line.Details), "EVEN") && line.HomeTeamOdds.SpreadOdds == 0 && line.AwayTeamOdds.SpreadOdds == 0) {
 			continue
 		}
 
@@ -267,6 +275,112 @@ func CheckNFLLines(s *discordgo.Session, db *gorm.DB) (err error) {
 		bet.Odds1 = odds1
 		bet.Odds2 = odds2
 		bet.Spread = &lineValue
+		db.Save(&bet)
+
+		editSportsBetMessages(s, db, bet, formattedTime)
+	}
+	return nil
+}
+
+// CheckNFLLines refreshes open NFL spread bets daily at 9 AM ET (earlier wagers keep their snapshotted spread).
+func CheckNFLLines(s *discordgo.Session, db *gorm.DB) error {
+	return CheckESPNSpreadLines(s, db, "nfl")
+}
+
+// CheckEPLLines refreshes both open EPL Goal Spread bets and open EPL 2-way Moneyline bets daily at 9 AM ET
+// (earlier wagers keep their snapshotted spread and odds).
+func CheckEPLLines(s *discordgo.Session, db *gorm.DB) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Println("Recovered in CheckEPLLines", r)
+			debug.PrintStack()
+			err = fmt.Errorf("panic recovered in CheckEPLLines: %v", r)
+		}
+	}()
+
+	var betList []models.Bet
+	if err := db.Where("paid = 0 AND active = 1 AND sport = 'epl' AND espn_id IS NOT NULL").Find(&betList).Error; err != nil {
+		return err
+	}
+	if len(betList) == 0 {
+		return nil
+	}
+
+	est, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return err
+	}
+	formattedTime := time.Now().In(est).Format("Mon 03:04 pm MST")
+
+	events, err := extService.GetESPNGames("epl")
+	if err != nil {
+		return err
+	}
+	eventMap := make(map[string]external.ESPN_Event, len(events))
+	for _, ev := range events {
+		eventMap[ev.ID] = ev
+	}
+
+	for _, bet := range betList {
+		if bet.EspnID == nil {
+			continue
+		}
+		ev, ok := eventMap[*bet.EspnID]
+		if !ok || len(ev.Competitions) == 0 {
+			continue
+		}
+		lines := extService.ESPNLinesFromScoreboardOdds(ev.Competitions[0].Odds)
+		line, lineErr := common.PickESPNLine(lines)
+		if lineErr != nil || line == nil {
+			if fetched, fErr := extService.GetESPNLines("epl", ev.ID, ev.Competitions[0].ID); fErr == nil {
+				line, lineErr = common.PickESPNLine(fetched)
+			}
+		}
+		if lineErr != nil || line == nil {
+			continue
+		}
+
+		if bet.Spread != nil {
+			if line.Spread == 0 && !strings.EqualFold(strings.TrimSpace(line.Details), "EVEN") && line.HomeTeamOdds.SpreadOdds == 0 && line.AwayTeamOdds.SpreadOdds == 0 {
+				continue
+			}
+			lineValue := line.Spread
+			if lineValue == float64(int(lineValue)) {
+				lineValue += 0.5
+			}
+			homeName := common.GetSchoolName(bet.Option1)
+			awayName := common.GetSchoolName(bet.Option2)
+
+			odds1 := bet.Odds1
+			odds2 := bet.Odds2
+			if line.HomeTeamOdds.SpreadOdds != 0 {
+				odds1 = int(line.HomeTeamOdds.SpreadOdds)
+			}
+			if line.AwayTeamOdds.SpreadOdds != 0 {
+				odds2 = int(line.AwayTeamOdds.SpreadOdds)
+			}
+
+			if *bet.Spread == lineValue && bet.Odds1 == odds1 && bet.Odds2 == odds2 {
+				continue
+			}
+
+			bet.Option1 = fmt.Sprintf("%s %s", homeName, common.FormatOdds(lineValue))
+			bet.Option2 = fmt.Sprintf("%s %s", awayName, common.FormatOdds(lineValue*-1))
+			bet.Odds1 = odds1
+			bet.Odds2 = odds2
+			bet.Spread = &lineValue
+			db.Save(&bet)
+
+			editSportsBetMessages(s, db, bet, formattedTime)
+			continue
+		}
+
+		odds1, odds2, dnbOK := betService.DeriveTwoWayMoneylineOdds(line.HomeTeamOdds.MoneyLine, line.AwayTeamOdds.MoneyLine)
+		if !dnbOK || (bet.Odds1 == odds1 && bet.Odds2 == odds2) {
+			continue
+		}
+		bet.Odds1 = odds1
+		bet.Odds2 = odds2
 		db.Save(&bet)
 
 		editSportsBetMessages(s, db, bet, formattedTime)

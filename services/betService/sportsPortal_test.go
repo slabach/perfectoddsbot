@@ -312,3 +312,120 @@ func TestBuildMLBAndUFCGameOptions(t *testing.T) {
 		t.Errorf("unexpected UFC moneylines: %v / %v", ufcOpt.HomeMoneyline, ufcOpt.AwayMoneyline)
 	}
 }
+
+func TestDeriveTwoWayMoneylineOdds(t *testing.T) {
+	cases := []struct {
+		name      string
+		homeML    int
+		awayML    int
+		wantHome  int
+		wantAway  int
+		wantValid bool
+	}{
+		{"50/50 match yields -110 / -110", 150, 150, -110, -110, true},
+		{"Fulham vs Brentford (+180 / +140)", 180, 140, 105, -130, true},
+		{"Liverpool vs Leeds (-125 / +310)", -125, 310, -245, 205, true},
+		{"Man City vs Chelsea (-195 / +450)", -195, 450, -390, 320, true},
+		{"Heavy favorite (-900 / +1800)", -900, 1800, -1830, 1400, true},
+		{"Zero odds rejected", 0, 150, 0, 0, false},
+		{"Invalid American range rejected", 50, -150, 0, 0, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, a, ok := DeriveTwoWayMoneylineOdds(tc.homeML, tc.awayML)
+			if ok != tc.wantValid {
+				t.Fatalf("ok=%v, want %v", ok, tc.wantValid)
+			}
+			if !ok {
+				return
+			}
+			if h != tc.wantHome || a != tc.wantAway {
+				t.Errorf("got %d / %d, want %d / %d", h, a, tc.wantHome, tc.wantAway)
+			}
+			// Verify valid American odds bounds and zero arbitrage (implied prob sum > 1.0).
+			if (h > -100 && h < 100) || (a > -100 && a < 100) {
+				t.Errorf("invalid American odds range: %d / %d", h, a)
+			}
+			pH, _ := americanToImpliedProb(h)
+			pA, _ := americanToImpliedProb(a)
+			if pH+pA <= 1.0 {
+				t.Errorf("expected overround > 1.0 (no arbitrage), got %.4f", pH+pA)
+			}
+		})
+	}
+}
+
+func TestBuildEPLGameOption(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	futureStr := now.Add(48 * time.Hour).Format(time.RFC3339)
+
+	ev := external.ESPN_Event{
+		ID:   "401878742",
+		Date: futureStr,
+		Competitions: []external.ESPN_Comp{
+			{
+				ID: "401878742",
+				Competitors: []external.ESPN_Competitor{
+					{
+						ID:       "382",
+						HomeAway: "home",
+						Team: external.ESPN_Team{
+							DisplayName:      "Manchester City",
+							ShortDisplayName: "Man City",
+						},
+					},
+					{
+						ID:       "363",
+						HomeAway: "away",
+						Team: external.ESPN_Team{
+							DisplayName:      "Chelsea",
+							ShortDisplayName: "Chelsea",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	line := &external.ESPN_Line{
+		Spread: -1.5,
+		HomeTeamOdds: external.TeamOdds{
+			MoneyLine:  -195,
+			SpreadOdds: 120,
+		},
+		AwayTeamOdds: external.TeamOdds{
+			MoneyLine:  450,
+			SpreadOdds: -175,
+		},
+	}
+	line.Provider.Name = "DraftKings"
+
+	opt, ok := buildESPNTeamGameOption("epl", ev, line, now)
+	if !ok || opt == nil {
+		t.Fatalf("expected valid EPL option")
+	}
+	if !opt.IsSoccer || opt.Sport != "epl" {
+		t.Errorf("expected IsSoccer=true and sport=epl, got %+v", opt)
+	}
+	if opt.HomeTeam != "Manchester City" || opt.AwayTeam != "Chelsea" {
+		t.Errorf("expected full club DisplayName, got %q vs %q", opt.HomeTeam, opt.AwayTeam)
+	}
+	if opt.Spread == nil || *opt.Spread != -1.5 {
+		t.Errorf("expected spread -1.5, got %v", opt.Spread)
+	}
+	if opt.HomeSpreadOdds != 120 || opt.AwaySpreadOdds != -175 {
+		t.Errorf("expected spread odds 120/-175, got %d/%d", opt.HomeSpreadOdds, opt.AwaySpreadOdds)
+	}
+	if opt.HomeMoneyline == nil || *opt.HomeMoneyline != -390 || opt.AwayMoneyline == nil || *opt.AwayMoneyline != 320 {
+		t.Errorf("expected derived 2-way moneylines -390/320, got %v/%v", opt.HomeMoneyline, opt.AwayMoneyline)
+	}
+
+	// Whole-number goal spread adjusts +0.5 identically to US sports.
+	wholeLine := *line
+	wholeLine.Spread = -1.0
+	wholeOpt, ok := buildESPNTeamGameOption("epl", ev, &wholeLine, now)
+	if !ok || wholeOpt.Spread == nil || *wholeOpt.Spread != -0.5 {
+		t.Errorf("expected whole spread -1.0 to adjust to -0.5, got %v", wholeOpt)
+	}
+}

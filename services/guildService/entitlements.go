@@ -186,7 +186,7 @@ func SyncLegacySubscribedTeam(db *gorm.DB, guildID string) {
 func AddGuildSportSubscription(db *gorm.DB, guildID, sport, teamID, teamName, logoURL string) (*models.GuildSportSubscription, error) {
 	sport = strings.ToLower(strings.TrimSpace(sport))
 	switch sport {
-	case "college", "nfl", "nba", "mlb", "nhl", "mma":
+	case "college", "nfl", "nba", "mlb", "nhl", "epl", "mma":
 	default:
 		return nil, ErrInvalidSubSport
 	}

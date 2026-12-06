@@ -120,6 +120,8 @@ function betTypeBadge(betType: BotAdminRecentBet['betType']): { label: string; c
     case 'mlb':
     case 'nhl':
       return { label: betType.toUpperCase(), cls: 'bg-blue-500/15 text-blue-600 dark:text-blue-400' };
+    case 'epl':
+      return { label: 'EPL', cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' };
     case 'mma':
       return { label: 'UFC', cls: 'bg-red-500/15 text-red-600 dark:text-red-400' };
     case 'rating-ou':

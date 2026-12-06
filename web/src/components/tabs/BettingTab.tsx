@@ -83,6 +83,7 @@ const SPORT_TABS: Array<{ key: SportKey; label: string; fullName: string; startN
   { key: 'nba', label: 'NBA', fullName: 'NBA', startNoun: 'tipoff' },
   { key: 'mlb', label: 'MLB', fullName: 'MLB', startNoun: 'first pitch' },
   { key: 'nhl', label: 'NHL', fullName: 'NHL', startNoun: 'puck drop' },
+  { key: 'epl', label: 'EPL', fullName: 'Premier League', startNoun: 'kickoff' },
   { key: 'mma', label: 'UFC', fullName: 'UFC / MMA', startNoun: 'fight start' },
   { key: 'cfb', label: 'CFB', fullName: 'College Football', startNoun: 'kickoff' },
   { key: 'cbb', label: 'CBB', fullName: "Men's College Basketball", startNoun: 'tipoff' },
@@ -608,7 +609,7 @@ export const BettingTab: React.FC<Props> = ({
 
   const classifyBet = (bet: BetDTO): BetCategory => {
     if (bet.watchlistItemId && bet.ratingOverUnder) return 'rating-ou';
-    if (bet.sport && ['nfl', 'nba', 'mlb', 'nhl', 'mma', 'cfb', 'cbb'].includes(bet.sport)) {
+    if (bet.sport && ['nfl', 'nba', 'mlb', 'nhl', 'epl', 'mma', 'cfb', 'cbb'].includes(bet.sport)) {
       return bet.sport as SportKey;
     }
     if (bet.cfbdId) return 'cfb';
@@ -848,6 +849,7 @@ export const BettingTab: React.FC<Props> = ({
       nba: 0,
       mlb: 0,
       nhl: 0,
+      epl: 0,
       mma: 0,
       cfb: 0,
       cbb: 0,
@@ -987,7 +989,7 @@ export const BettingTab: React.FC<Props> = ({
                     </div>
                     <p className="leading-relaxed">
                       Unlock live spreads &amp; moneylines, automatic start-time locking, automatic payouts, push refunds, and auto-bet team &amp; UFC Main Event subscriptions across{' '}
-                      <strong className="text-[var(--pf-text)]">NFL, NBA, MLB, NHL, UFC, CFB &amp; CBB</strong> using Server Points.
+                      <strong className="text-[var(--pf-text)]">NFL, NBA, MLB, NHL, EPL, UFC, CFB &amp; CBB</strong> using Server Points.
                     </p>
                   </div>
                 </div>
@@ -1169,6 +1171,8 @@ export const BettingTab: React.FC<Props> = ({
                               .join(', ');
                             const title = g.isCombat
                               ? `${g.isMainEvent ? '★ Main Event: ' : ''}${g.homeTeam} vs ${g.awayTeam}`
+                              : g.isSoccer
+                              ? `${home} vs ${away}`
                               : `${away} @ ${home}`;
                             return (
                               <option key={key} value={key}>
@@ -1194,6 +1198,8 @@ export const BettingTab: React.FC<Props> = ({
                             )}
                             <span>
                               {selectedSportsGame.isCombat
+                                ? `${selectedSportsGame.homeTeam} vs ${selectedSportsGame.awayTeam}`
+                                : selectedSportsGame.isSoccer
                                 ? `${selectedSportsGame.homeTeam} vs ${selectedSportsGame.awayTeam}`
                                 : `${formatRankedTeam(selectedSportsGame.awayTeam, selectedSportsGame.awayRank)} @ ${formatRankedTeam(selectedSportsGame.homeTeam, selectedSportsGame.homeRank)}`}
                             </span>
@@ -1270,10 +1276,17 @@ export const BettingTab: React.FC<Props> = ({
                           {/* Moneyline Card */}
                           <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] p-3 flex flex-col justify-between gap-3">
                             <div className="space-y-1.5">
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs font-bold uppercase tracking-wider text-green-400">
-                                  {selectedSportsGame.isCombat ? 'Fight Winner (Moneyline)' : 'Moneyline'}
-                                </span>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-bold uppercase tracking-wider text-green-400">
+                                    {selectedSportsGame.isCombat ? 'Fight Winner (Moneyline)' : 'Moneyline'}
+                                  </span>
+                                  {selectedSportsGame.isSoccer && (
+                                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)]">
+                                      Draw = Refund
+                                    </span>
+                                  )}
+                                </div>
                                 {selectedSportsGame.existingMlBetId && (
                                   <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400">
                                     Live #{selectedSportsGame.existingMlBetId}
@@ -1660,6 +1673,7 @@ export const BettingTab: React.FC<Props> = ({
                   ['nba', `NBA${categoryCounts.nba ? ` (${categoryCounts.nba})` : ''}`],
                   ['mlb', `MLB${categoryCounts.mlb ? ` (${categoryCounts.mlb})` : ''}`],
                   ['nhl', `NHL${categoryCounts.nhl ? ` (${categoryCounts.nhl})` : ''}`],
+                  ['epl', `EPL${categoryCounts.epl ? ` (${categoryCounts.epl})` : ''}`],
                   ['mma', `UFC${categoryCounts.mma ? ` (${categoryCounts.mma})` : ''}`],
                   ['cfb', `CFB${categoryCounts.cfb ? ` (${categoryCounts.cfb})` : ''}`],
                   ['cbb', `CBB${categoryCounts.cbb ? ` (${categoryCounts.cbb})` : ''}`],
@@ -1812,6 +1826,8 @@ export const BettingTab: React.FC<Props> = ({
                               className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
                                 cat === 'mma'
                                   ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                                  : cat === 'epl'
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                                   : cat === 'cbb'
                                   ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
                                   : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'

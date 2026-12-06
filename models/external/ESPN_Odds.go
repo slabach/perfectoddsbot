@@ -15,6 +15,7 @@ type ESPN_OddsMarket struct {
 	ShortDisplayName string            `json:"shortDisplayName"`
 	Home             ESPN_OddsTeamLine `json:"home"`
 	Away             ESPN_OddsTeamLine `json:"away"`
+	Draw             ESPN_OddsTeamLine `json:"draw"`
 }
 
 type ESPN_Odds struct {
@@ -76,6 +77,9 @@ type ESPN_Odds struct {
 	} `json:"homeAthleteOdds"`
 	Moneyline   ESPN_OddsMarket `json:"moneyline"`
 	PointSpread ESPN_OddsMarket `json:"pointSpread"`
+	DrawOdds    struct {
+		MoneyLine int `json:"moneyLine"`
+	} `json:"drawOdds"`
 	Open struct {
 		Over struct {
 			Value                 float64 `json:"value"`

@@ -34,10 +34,12 @@ func isESPNCompleted(statusName string, completed bool) bool {
 	return u == "STATUS_FINAL" || u == "STATUS_FINAL_OT" || u == "STATUS_FINAL_SO" || u == "STATUS_FULL_TIME"
 }
 
-// PushAndRefundSportsBet refunds all straight wagers, voids/recalculates parlay legs,
-// and posts a clean push/refund embed when a game is postponed, cancelled, tied on ML, or a UFC Draw/NC.
+// PushAndRefundSportsBet refunds all straight wagers, returns held Syndicate attachments,
+// voids/recalculates parlay legs, and posts a clean push/refund embed when a game is
+// postponed, cancelled, tied on ML, or a UFC Draw/NC.
 func PushAndRefundSportsBet(s *discordgo.Session, db *gorm.DB, bet models.Bet, reason string) error {
 	var refundedEntries []models.BetEntry
+	claimed := false
 	err := db.Transaction(func(tx *gorm.DB) error {
 		claim := tx.Model(&models.Bet{}).
 			Where("id = ? AND paid = ?", bet.ID, false).
@@ -51,6 +53,7 @@ func PushAndRefundSportsBet(s *discordgo.Session, db *gorm.DB, bet models.Bet, r
 		if claim.RowsAffected == 0 {
 			return nil
 		}
+		claimed = true
 
 		if err := tx.Where("bet_id = ?", bet.ID).Find(&refundedEntries).Error; err != nil {
 			return err
@@ -64,11 +67,14 @@ func PushAndRefundSportsBet(s *discordgo.Session, db *gorm.DB, bet models.Bet, r
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !claimed {
 		return err
 	}
 
-	_ = cardService.ClearBetAttachments(db, bet.ID)
+	returnedCards, retErr := cardService.ReturnBetAttachmentsOnPush(db, bet.ID)
+	if retErr != nil {
+		log.Printf("Error returning card attachments for pushed bet %d: %v", bet.ID, retErr)
+	}
 	if parlayErr := betService.VoidParlayLegsOnBetPush(s, db, bet.ID, reason); parlayErr != nil {
 		log.Printf("Error voiding parlay legs for pushed bet %d: %v", bet.ID, parlayErr)
 	}
@@ -76,10 +82,22 @@ func PushAndRefundSportsBet(s *discordgo.Session, db *gorm.DB, bet models.Bet, r
 	if s != nil {
 		messageService.CloseBetMessages(s, db, bet, fmt.Sprintf("🤝 Bet Pushed / Voided (%s) — Wagers Refunded", reason))
 		guild, gErr := guildService.GetGuildInfo(s, db, bet.GuildID, bet.ChannelID)
-		if gErr == nil && strings.TrimSpace(guild.BetChannelID) != "" && len(refundedEntries) > 0 {
+		if gErr == nil && strings.TrimSpace(guild.BetChannelID) != "" && (len(refundedEntries) > 0 || len(returnedCards) > 0) {
+			desc := fmt.Sprintf("**%s**\n\n**Reason:** %s\nAll %d straight wager(s) have been refunded in full, and affected parlay legs were voided.", bet.Description, reason, len(refundedEntries))
+			if len(returnedCards) > 0 {
+				nameSeen := make(map[string]bool, len(returnedCards))
+				names := make([]string, 0, len(returnedCards))
+				for _, rc := range returnedCards {
+					if !nameSeen[rc.CardName] {
+						nameSeen[rc.CardName] = true
+						names = append(names, rc.CardName)
+					}
+				}
+				desc += fmt.Sprintf("\nReturned %d attached card(s) to player inventories (%s).", len(returnedCards), strings.Join(names, ", "))
+			}
 			embed := &discordgo.MessageEmbed{
 				Title:       "🤝 Bet Pushed / Refunded",
-				Description: fmt.Sprintf("**%s**\n\n**Reason:** %s\nAll %d straight wager(s) have been refunded in full, and affected parlay legs were voided.", bet.Description, reason, len(refundedEntries)),
+				Description: desc,
 				Color:       0x95a5a6,
 			}
 			_, _ = s.ChannelMessageSendComplex(guild.BetChannelID, &discordgo.MessageSend{
@@ -345,7 +363,7 @@ func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 				continue
 			}
 
-			// ESPN Team Sport resolution (CBB, NFL, NBA, MLB, NHL).
+			// ESPN Team Sport resolution (CBB, NFL, NBA, MLB, NHL, EPL).
 			comp := obj.Competitions[0]
 			statusName := comp.Status.Type.Name
 			if statusName == "" {
@@ -364,12 +382,14 @@ func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 				var betEntries []models.BetEntry
 				entriesResult := db.Where("bet_id = ?", bet.ID).Find(&betEntries)
 
-				op1Name := common.GetSchoolName(bet.Option1)
+				op1Name := strings.TrimSpace(common.GetSchoolName(bet.Option1))
 				var score1, score2 int
 				var matched bool
 
 				for _, competitor := range comp.Competitors {
-					if strings.EqualFold(strings.TrimSpace(extService.CompetitorDisplayName(competitor)), strings.TrimSpace(op1Name)) {
+					sportName := strings.TrimSpace(extService.CompetitorNameForSport(effSport, competitor))
+					dispName := strings.TrimSpace(extService.CompetitorDisplayName(competitor))
+					if strings.EqualFold(sportName, op1Name) || strings.EqualFold(dispName, op1Name) {
 						score1, _ = strconv.Atoi(competitor.Score)
 						matched = true
 					} else {
@@ -395,9 +415,13 @@ func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 
 				scoreDiff := score1 - score2
 
-				// Moneyline tie (e.g., NFL tie) -> Push & refund!
+				// Moneyline tie / draw (e.g., EPL draw or NFL tie) -> Push & refund!
 				if bet.Spread == nil && scoreDiff == 0 {
-					if pushErr := PushAndRefundSportsBet(s, db, bet, "Game ended in a tie"); pushErr != nil {
+					pushReason := "Game ended in a tie"
+					if effSport == "epl" {
+						pushReason = "Match ended in a draw (Moneyline refunded)"
+					}
+					if pushErr := PushAndRefundSportsBet(s, db, bet, pushReason); pushErr != nil {
 						log.Printf("Error pushing tied bet %d: %v", bet.ID, pushErr)
 					}
 					continue

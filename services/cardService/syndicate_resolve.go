@@ -334,6 +334,93 @@ func ClearBetAttachments(db *gorm.DB, betID uint) error {
 	return db.Where("target_bet_id = ? AND deleted_at IS NULL", betID).Delete(&models.UserInventory{}).Error
 }
 
+// ReturnedCardAttachment describes a card attachment restored to a user's held inventory on a push.
+type ReturnedCardAttachment struct {
+	UserID   uint
+	CardID   uint
+	CardCode string
+	CardName string
+}
+
+func attachmentCardName(cardID uint, code string) string {
+	if c := GetCardByID(cardID); c != nil && c.Name != "" {
+		return c.Name
+	}
+	switch cardID {
+	case cards.LoadedDiceCardID:
+		return "Loaded Dice"
+	case cards.BrassKnucklesCardID:
+		return "Brass Knuckles"
+	case cards.TheFixIsInCardID:
+		return "The Fix Is In"
+	case cards.SpeakeasyParlayCardID:
+		return "Speakeasy Parlay"
+	default:
+		if code != "" {
+			return code
+		}
+		return fmt.Sprintf("Card #%d", cardID)
+	}
+}
+
+// ReturnBetAttachmentsOnPush restores held-in-hand Syndicate bet-attached cards
+// (Loaded Dice, Brass Knuckles, The Fix Is In) back to unattached inventory when a bet pushes,
+// while clearing non-held bet-attached cards (e.g., draw-triggered Uno Reverse).
+func ReturnBetAttachmentsOnPush(db *gorm.DB, betID uint) ([]ReturnedCardAttachment, error) {
+	var rows []models.UserInventory
+	if err := db.Where("target_bet_id = ? AND deleted_at IS NULL", betID).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+
+	var returned []ReturnedCardAttachment
+	for _, row := range rows {
+		switch row.CardID {
+		case cards.LoadedDiceCardID, cards.BrassKnucklesCardID, cards.TheFixIsInCardID:
+			if err := db.Model(&models.UserInventory{}).Where("id = ? AND deleted_at IS NULL", row.ID).
+				Updates(map[string]interface{}{
+					"target_bet_id":   nil,
+					"target_entry_id": nil,
+					"target_user_id":  nil,
+					"expires_at":      nil,
+					"bet_amount":      0,
+					"times_applied":   0,
+				}).Error; err != nil {
+				return returned, err
+			}
+			returned = append(returned, ReturnedCardAttachment{
+				UserID:   row.UserID,
+				CardID:   row.CardID,
+				CardCode: row.CardCode,
+				CardName: attachmentCardName(row.CardID, row.CardCode),
+			})
+		default:
+			if err := db.Delete(&row).Error; err != nil {
+				return returned, err
+			}
+		}
+	}
+	return returned, nil
+}
+
+// ReturnParlaySpeakeasy unattaches a Speakeasy Parlay row so the card returns to the user's held inventory.
+func ReturnParlaySpeakeasy(db *gorm.DB, parlayID uint) (bool, error) {
+	res := db.Model(&models.UserInventory{}).
+		Where("card_id = ? AND target_parlay_id = ? AND deleted_at IS NULL", cards.SpeakeasyParlayCardID, parlayID).
+		Updates(map[string]interface{}{
+			"target_parlay_id": nil,
+			"target_bet_id":    nil,
+			"target_entry_id":  nil,
+			"target_user_id":   nil,
+			"expires_at":       nil,
+			"bet_amount":       0,
+			"times_applied":    0,
+		})
+	return res.RowsAffected > 0, res.Error
+}
+
 // ParlayHasSpeakeasy reports whether a ticket is insured.
 func ParlayHasSpeakeasy(db *gorm.DB, parlayID uint) (bool, error) {
 	var count int64

@@ -35,7 +35,7 @@ type Bet struct {
 	RatingOverUnder    *float64
 }
 
-// EffectiveSport returns the normalized sport key ("cfb", "cbb", "nfl", "nba", "mlb", "nhl", "mma")
+// EffectiveSport returns the normalized sport key ("cfb", "cbb", "nfl", "nba", "mlb", "nhl", "epl", "mma")
 // for a sports bet, or "" for custom / watchlist bets.
 func (b Bet) EffectiveSport() string {
 	s := strings.ToLower(strings.TrimSpace(b.Sport))

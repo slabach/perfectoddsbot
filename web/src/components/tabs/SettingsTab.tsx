@@ -13,6 +13,7 @@ const SUB_SPORTS: Array<{ key: SubscriptionSportKey; label: string; max: number 
   { key: 'nba', label: 'NBA', max: 2 },
   { key: 'mlb', label: 'MLB', max: 2 },
   { key: 'nhl', label: 'NHL', max: 2 },
+  { key: 'epl', label: 'EPL', max: 2 },
   { key: 'college', label: 'College (CFB & CBB)', max: 2 },
   { key: 'mma', label: 'UFC (Main Event)', max: 1 },
 ];
@@ -1355,7 +1356,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
               <div className="pf-micro text-primary-400">All-Sports Auto-Betting</div>
               <h3 className="pf-display text-base font-bold mt-0.5">Sports Auto-Bet Subscriptions</h3>
               <p className="text-xs text-[var(--pf-muted)] mt-1">
-                Automatically posts Spread bets to your Betting Payout Channel for up to <strong>2 teams per sport</strong> (NFL, NBA, MLB, NHL &amp; College), plus optional <strong>UFC Main Event</strong> Moneyline auto-bets.
+                Automatically posts Spread bets to your Betting Payout Channel for up to <strong>2 teams per sport</strong> (NFL, NBA, MLB, NHL, EPL &amp; College), plus optional <strong>UFC Main Event</strong> Moneyline auto-bets.
               </p>
             </div>
             <span
@@ -1433,7 +1434,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                     Upgrade to All-Sports Premium ($4.99/mo per server)
                   </div>
                   <p className="mt-0.5">
-                    Unlock automated bets and live lines across NFL, NBA, MLB, NHL, UFC, CFB &amp; CBB for every member in this server.
+                    Unlock automated bets and live lines across NFL, NBA, MLB, NHL, EPL, UFC, CFB &amp; CBB for every member in this server.
                   </p>
                 </div>
               </div>

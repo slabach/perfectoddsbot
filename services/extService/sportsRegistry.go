@@ -11,20 +11,22 @@ import (
 var ErrCFBOffseason = errors.New("College Football is currently in the offseason (Aug–Feb)")
 
 type SportConfig struct {
-	Key                 string // "nfl", "nba", "mlb", "nhl", "mma", "cfb", "cbb"
-	DisplayName         string // "NFL", "NBA", "MLB", "NHL", "UFC", "CFB", "CBB"
-	FullName            string // "NFL", "NBA", "MLB", "NHL", "UFC / MMA", "College Football", "Men's College Basketball"
-	Provider            string // "espn" or "cfbd"
-	ESPNSport           string // "football", "basketball", "baseball", "hockey", "mma"
-	ESPNLeague          string // "nfl", "nba", "mlb", "nhl", "ufc", "mens-college-basketball"
-	ScoreboardQS        string // optional query string (e.g., "groups=50&limit=500" for CBB)
-	FeaturedScoreboard  bool   // whether /list uses a featured scoreboard without ScoreboardQS
-	SupportsSpread      bool   // false for MMA
-	IsCombat            bool   // true for MMA (multi-bout events, athlete competitors, winner bool)
-	IsDaily             bool   // true for daily-slate sports (NBA, MLB, NHL, CBB) that need ?dates=YYYYMMDD (ET)
-	WeeklyLineRefresh   bool   // true for CFB, NFL, UFC (daily 9 AM line refresh)
-	SubscriptionSport   string // "nfl", "nba", "mlb", "nhl", "mma", "college"
-	StartNoun           string // "kickoff", "tipoff", "first pitch", "puck drop", "fight start"
+	Key                   string // "nfl", "nba", "mlb", "nhl", "epl", "mma", "cfb", "cbb"
+	DisplayName           string // "NFL", "NBA", "MLB", "NHL", "EPL", "UFC", "CFB", "CBB"
+	FullName              string // "NFL", "NBA", "MLB", "NHL", "Premier League", "UFC / MMA", "College Football", "Men's College Basketball"
+	Provider              string // "espn" or "cfbd"
+	ESPNSport             string // "football", "basketball", "baseball", "hockey", "soccer", "mma"
+	ESPNLeague            string // "nfl", "nba", "mlb", "nhl", "eng.1", "ufc", "mens-college-basketball"
+	ScoreboardQS          string // optional query string (e.g., "groups=50&limit=500" for CBB)
+	FeaturedScoreboard    bool   // whether /list uses a featured scoreboard without ScoreboardQS
+	SupportsSpread        bool   // false for MMA
+	IsCombat              bool   // true for MMA (multi-bout events, athlete competitors, winner bool)
+	IsSoccer              bool   // true for soccer leagues (Home vs Away formatting, 2-way ML derived from 3-way odds)
+	IsDaily               bool   // true for daily-slate sports (NBA, MLB, NHL, CBB) that need ?dates=YYYYMMDD (ET)
+	CalendarLookaheadDays int    // when > 0, merge upcoming matchdays from leagues[0].calendar within N days
+	WeeklyLineRefresh     bool   // true for CFB, NFL, EPL, UFC (daily 9 AM line refresh / 7-day subscription horizon)
+	SubscriptionSport     string // "nfl", "nba", "mlb", "nhl", "epl", "mma", "college"
+	StartNoun             string // "kickoff", "tipoff", "first pitch", "puck drop", "fight start"
 }
 
 // SportTeamOption is a normalized team entry returned by /api/teams?sport=... and Discord subscription pickers.
@@ -39,7 +41,7 @@ type SportTeamOption struct {
 	Sport        string `json:"sport"`
 }
 
-var supportedSportsOrder = []string{"nfl", "nba", "mlb", "nhl", "mma", "cfb", "cbb"}
+var supportedSportsOrder = []string{"nfl", "nba", "mlb", "nhl", "epl", "mma", "cfb", "cbb"}
 
 var sportRegistry = map[string]SportConfig{
 	"nfl": {
@@ -97,6 +99,21 @@ var sportRegistry = map[string]SportConfig{
 		SubscriptionSport: "nhl",
 		StartNoun:         "puck drop",
 	},
+	"epl": {
+		Key:                   "epl",
+		DisplayName:           "EPL",
+		FullName:              "Premier League",
+		Provider:              "espn",
+		ESPNSport:             "soccer",
+		ESPNLeague:            "eng.1",
+		SupportsSpread:        true,
+		IsCombat:              false,
+		IsSoccer:              true,
+		CalendarLookaheadDays: 14,
+		WeeklyLineRefresh:     true,
+		SubscriptionSport:     "epl",
+		StartNoun:             "kickoff",
+	},
 	"mma": {
 		Key:               "mma",
 		DisplayName:       "UFC",
@@ -141,8 +158,11 @@ var sportRegistry = map[string]SportConfig{
 
 func NormalizeSportKey(raw string) string {
 	k := strings.ToLower(strings.TrimSpace(raw))
-	if k == "ufc" {
+	switch k {
+	case "ufc":
 		return "mma"
+	case "premier-league", "premierleague", "soccer":
+		return "epl"
 	}
 	return k
 }
@@ -162,7 +182,7 @@ func SupportedSports() []SportConfig {
 
 func IsValidSubscriptionSport(sport string) bool {
 	switch strings.ToLower(strings.TrimSpace(sport)) {
-	case "college", "nfl", "nba", "mlb", "nhl", "mma":
+	case "college", "nfl", "nba", "mlb", "nhl", "epl", "mma":
 		return true
 	default:
 		return false
@@ -181,6 +201,8 @@ func SubscriptionSportLabel(sport string) string {
 		return "MLB"
 	case "nhl":
 		return "NHL"
+	case "epl":
+		return "Premier League (EPL)"
 	case "mma":
 		return "UFC / MMA"
 	default:

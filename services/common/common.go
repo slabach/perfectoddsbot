@@ -179,7 +179,7 @@ func SendPremiumRequired(s *discordgo.Session, i *discordgo.InteractionCreate, d
 	isAdmin := IsAdmin(s, i)
 	canTrial := guild != nil && guild.CanStartPremiumTrial()
 
-	desc := "Live odds, auto-closing, and auto-resolving bets across **NFL, NBA, MLB, NHL, UFC, CFB & CBB** — plus automatic team & UFC Main Event subscriptions — require a **Premium Server Subscription** ($4.99/mo, unlocks for every member in the server)."
+	desc := "Live odds, auto-closing, and auto-resolving bets across **NFL, NBA, MLB, NHL, EPL, UFC, CFB & CBB** — plus automatic team & UFC Main Event subscriptions — require a **Premium Server Subscription** ($4.99/mo, unlocks for every member in the server)."
 	if canTrial {
 		if isAdmin {
 			desc += "\n\n🎁 **This server is eligible for a free 14-day trial** — click below to activate it immediately with no credit card required!"

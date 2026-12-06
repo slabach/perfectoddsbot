@@ -247,6 +247,39 @@ func TestCalculateBetEntryWin(t *testing.T) {
 			expected:  false,
 			scenario:  "Tie game, away needs to cover 0.5, loses",
 		},
+		// ===== EPL DRAW (scoreDiff = 0) HALF-GOAL SPREADS =====
+		{
+			name:      "EPL draw home favored -0.5 loses",
+			option:    1,
+			scoreDiff: 0,
+			spread:    -0.5,
+			expected:  false,
+			scenario:  "EPL draw (1-1), home -0.5 loses",
+		},
+		{
+			name:      "EPL draw away underdog +0.5 covers",
+			option:    2,
+			scoreDiff: 0,
+			spread:    -0.5,
+			expected:  true,
+			scenario:  "EPL draw (1-1), away +0.5 covers",
+		},
+		{
+			name:      "EPL draw away favored +0.5 home underdog covers",
+			option:    1,
+			scoreDiff: 0,
+			spread:    0.5,
+			expected:  true,
+			scenario:  "EPL draw (0-0), home +0.5 covers",
+		},
+		{
+			name:      "EPL draw away favored -0.5 loses",
+			option:    2,
+			scoreDiff: 0,
+			spread:    0.5,
+			expected:  false,
+			scenario:  "EPL draw (0-0), away -0.5 loses",
+		},
 
 		// ===== NEGATIVE SPREAD EDGE CASES =====
 		{

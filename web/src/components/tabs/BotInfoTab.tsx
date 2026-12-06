@@ -96,13 +96,13 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
   // Premium All-Sports
   {
     command: '/sports-bet',
-    description: 'Post a live spread or moneyline bet for NFL, NBA, MLB, NHL, UFC, CFB, or CBB to your server.',
+    description: 'Post a live spread or moneyline bet for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB to your server.',
     category: 'betting',
     premium: true,
   },
   {
     command: '/sports-lines',
-    description: 'List upcoming matchups and live sportsbook lines for NFL, NBA, MLB, NHL, UFC, CFB, or CBB.',
+    description: 'List upcoming matchups and live sportsbook lines for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB.',
     category: 'betting',
     premium: true,
     ephemeral: true,
@@ -239,7 +239,7 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
   },
   {
     command: '/subscribe-to-team',
-    description: 'Manage server auto-bet subscriptions (up to 2 teams per sport across NFL, NBA, MLB, NHL & College, plus UFC Main Events).',
+    description: 'Manage server auto-bet subscriptions (up to 2 teams per sport across NFL, NBA, MLB, NHL, EPL & College, plus UFC Main Events).',
     category: 'admin',
     adminOnly: true,
     premium: true,
@@ -252,21 +252,21 @@ const SCHEDULED_JOBS: ScheduleDoc[] = [
     cadence: 'Every 5 minutes',
     season: 'Year-Round',
     title: 'Auto-Lock All Sports Bets',
-    description: 'Checks start times (and live UFC bout states) and automatically locks open NFL, NBA, MLB, NHL, UFC, CFB & CBB bets.',
+    description: 'Checks start times (and live UFC bout states) and automatically locks open NFL, NBA, MLB, NHL, EPL, UFC, CFB & CBB bets.',
     module: 'premium',
   },
   {
     cadence: 'Every 30 minutes',
     season: 'Year-Round',
     title: 'Auto-Resolve Sports Payouts & Pushes',
-    description: 'Checks final scores/winners across all 7 sports, distributes straight & parlay payouts, and refunds postponed/tied/drawn matchups.',
+    description: 'Checks final scores/winners across all 8 sports, distributes straight & parlay payouts, and refunds postponed/tied/drawn matchups.',
     module: 'premium',
   },
   {
     cadence: 'Daily at 9:00 AM ET',
-    season: 'Aug – Feb (CFB/NFL) • Year-Round (UFC)',
+    season: 'Aug – Feb (CFB/NFL) • Aug – May (EPL) • Year-Round (UFC)',
     title: 'Weekly Line Refresh & Subscribed Matchups',
-    description: 'Refreshes open CFB, NFL & UFC lines and posts upcoming games/Main Events for subscribed teams and UFC cards.',
+    description: 'Refreshes open CFB, NFL, EPL & UFC lines and posts upcoming games/Main Events for subscribed teams and UFC cards.',
     module: 'premium',
   },
   {

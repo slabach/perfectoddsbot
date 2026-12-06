@@ -1476,6 +1476,8 @@ func UpdateParlaysOnBetResolution(s *discordgo.Session, db *gorm.DB, betID uint,
 					continue
 				}
 				_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
+			} else if speakeasy {
+				_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
 			}
 			var err error
 			payout, _, err = cardService.ApplyHeismanCampaignIfApplicable(db, user, payout)
@@ -1577,18 +1579,22 @@ func VoidParlayLegsOnBetPush(s *discordgo.Session, db *gorm.DB, betID uint, reas
 			}
 		}
 
-		// Case 1: All legs in the parlay pushed/voided -> full stake refund.
+		// Case 1: All legs in the parlay pushed/voided -> full stake refund & return Speakeasy if attached.
 		if activeLegs == 0 {
+			returnedSpeakeasy, returnErr := cardService.ReturnParlaySpeakeasy(db, parlay.ID)
+			if returnErr != nil {
+				log.Printf("Error returning Speakeasy for pushed parlay %d: %v", parlay.ID, returnErr)
+			}
 			parlay.TotalOdds = 1.0
 			parlay.Status = "push"
-			db.Save(&parlay)
+			db.Omit(clause.Associations).Save(&parlay)
 
 			var user models.User
 			if err := db.First(&user, parlay.UserID).Error; err == nil && user.ID != 0 {
 				user.Points += float64(parlay.Amount)
 				db.Save(&user)
 			}
-			sendParlayPushRefundNotification(s, db, parlay, reason)
+			sendParlayPushRefundNotification(s, db, parlay, reason, returnedSpeakeasy)
 			continue
 		}
 
@@ -1599,10 +1605,17 @@ func VoidParlayLegsOnBetPush(s *discordgo.Session, db *gorm.DB, betID uint, reas
 		if speakeasyErr != nil {
 			speakeasy = false
 		}
+		// Speakeasy insurance only applies when 2+ active legs remain; a 1-leg parlay cannot insure itself.
+		if speakeasy && activeLegs == 1 {
+			if _, returnErr := cardService.ReturnParlaySpeakeasy(db, parlay.ID); returnErr != nil {
+				log.Printf("Error returning Speakeasy for 1-leg parlay %d: %v", parlay.ID, returnErr)
+			}
+			speakeasy = false
+		}
 
 		if allResolved && (!hasLoss || (speakeasy && lossCount == 1)) {
 			parlay.Status = "won"
-			db.Save(&parlay)
+			db.Omit(clause.Associations).Save(&parlay)
 
 			var user models.User
 			db.First(&user, parlay.UserID)
@@ -1613,7 +1626,7 @@ func VoidParlayLegsOnBetPush(s *discordgo.Session, db *gorm.DB, betID uint, reas
 					payout = repriced
 				} else {
 					parlay.Status = "lost"
-					db.Save(&parlay)
+					db.Omit(clause.Associations).Save(&parlay)
 					_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
 					user.TotalBetsLost++
 					user.TotalPointsLost += float64(parlay.Amount)
@@ -1625,6 +1638,8 @@ func VoidParlayLegsOnBetPush(s *discordgo.Session, db *gorm.DB, betID uint, reas
 					SendParlayResolutionNotification(s, db, parlay, false)
 					continue
 				}
+				_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
+			} else if speakeasy {
 				_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
 			}
 			var err error
@@ -1643,7 +1658,7 @@ func VoidParlayLegsOnBetPush(s *discordgo.Session, db *gorm.DB, betID uint, reas
 			SendParlayResolutionNotification(s, db, parlay, true, payout)
 		} else if allResolved && hasLoss {
 			parlay.Status = "lost"
-			db.Save(&parlay)
+			db.Omit(clause.Associations).Save(&parlay)
 			if speakeasy {
 				_ = cardService.ConsumeParlaySpeakeasy(db, parlay.ID)
 			}
@@ -1661,14 +1676,14 @@ func VoidParlayLegsOnBetPush(s *discordgo.Session, db *gorm.DB, betID uint, reas
 			if parlay.Status == "pending" {
 				parlay.Status = "partial"
 			}
-			db.Save(&parlay)
+			db.Omit(clause.Associations).Save(&parlay)
 		}
 	}
 
 	return nil
 }
 
-func sendParlayPushRefundNotification(s *discordgo.Session, db *gorm.DB, parlay models.Parlay, reason string) {
+func sendParlayPushRefundNotification(s *discordgo.Session, db *gorm.DB, parlay models.Parlay, reason string, returnedSpeakeasy bool) {
 	if s == nil {
 		return
 	}
@@ -1685,6 +1700,9 @@ func sendParlayPushRefundNotification(s *discordgo.Session, db *gorm.DB, parlay 
 	if strings.TrimSpace(reason) != "" {
 		desc += fmt.Sprintf("\n\n**Reason:** %s", reason)
 	}
+	if returnedSpeakeasy {
+		desc += "\n\n🥃 Your **Speakeasy Parlay** card was returned to your inventory."
+	}
 	embed := &discordgo.MessageEmbed{
 		Title:       "🤝 Parlay Refunded (Push / Void)",
 		Description: desc,
@@ -1696,6 +1714,9 @@ func sendParlayPushRefundNotification(s *discordgo.Session, db *gorm.DB, parlay 
 }
 
 func SendParlayResolutionNotification(s *discordgo.Session, db *gorm.DB, parlay models.Parlay, won bool, actualPayoutWhenWon ...float64) {
+	if s == nil {
+		return
+	}
 	guild, err := guildService.GetGuildInfo(s, db, parlay.GuildID, "")
 	if err != nil || guild.BetChannelID == "" {
 		return

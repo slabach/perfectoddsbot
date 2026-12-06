@@ -25,6 +25,9 @@ type ESPN_Line struct {
 	HomeTeamOdds    TeamOdds `json:"homeTeamOdds,omitempty"`
 	AwayAthleteOdds TeamOdds `json:"awayAthleteOdds,omitempty"`
 	HomeAthleteOdds TeamOdds `json:"homeAthleteOdds,omitempty"`
+	DrawOdds        struct {
+		MoneyLine int `json:"moneyLine"`
+	} `json:"drawOdds,omitempty"`
 	Links        []struct {
 		Language   string   `json:"language"`
 		Rel        []string `json:"rel"`

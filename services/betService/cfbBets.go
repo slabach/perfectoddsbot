@@ -61,7 +61,7 @@ func CreateCFBBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "College Football is currently in the offseason (Aug–Feb). Use `/sports-bet` for NFL, NBA, MLB, NHL, CBB, or UFC!",
+				Content: "College Football is currently in the offseason (Aug–Feb). Use `/sports-bet` for NFL, NBA, MLB, NHL, EPL, CBB, or UFC!",
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -207,7 +207,7 @@ func CreateCFBBetSelector(s *discordgo.Session, i *discordgo.InteractionCreate, 
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "College Football is currently in the offseason (Aug–Feb). Use `/sports-bet` for NFL, NBA, MLB, NHL, CBB, or UFC!",
+				Content: "College Football is currently in the offseason (Aug–Feb). Use `/sports-bet` for NFL, NBA, MLB, NHL, EPL, CBB, or UFC!",
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})

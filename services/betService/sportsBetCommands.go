@@ -62,7 +62,7 @@ func CreateSportsBetSelector(s *discordgo.Session, i *discordgo.InteractionCreat
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "College Football is currently in the offseason (Aug–Feb). Try NFL, NBA, MLB, NHL, CBB, or UFC!",
+				Content: "College Football is currently in the offseason (Aug–Feb). Try NFL, NBA, MLB, NHL, EPL, CBB, or UFC!",
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -92,6 +92,8 @@ func CreateSportsBetSelector(s *discordgo.Session, i *discordgo.InteractionCreat
 				prefix = "★ Main Event: "
 			}
 			label = fmt.Sprintf("%s%s vs %s", prefix, g.HomeTeam, g.AwayTeam)
+		} else if cfg.IsSoccer {
+			label = fmt.Sprintf("%s vs %s", g.HomeTeam, g.AwayTeam)
 		} else {
 			label = fmt.Sprintf("%s @ %s", g.AwayTeam, g.HomeTeam)
 		}
@@ -241,6 +243,9 @@ func ShowSportsBetTypeSelection(s *discordgo.Session, i *discordgo.InteractionCr
 		mlField := fmt.Sprintf("**Moneyline**\n1️⃣ %s (Odds: %s)\n2️⃣ %s (Odds: %s)",
 			chosen.HomeTeam, common.FormatOdds(float64(*chosen.HomeMoneyline)),
 			chosen.AwayTeam, common.FormatOdds(float64(*chosen.AwayMoneyline)))
+		if cfg.IsSoccer {
+			mlField += "\n*Draw = Refund*"
+		}
 		fields = append(fields, &discordgo.MessageEmbedField{
 			Name:  "💰 Moneyline Bet",
 			Value: mlField,
@@ -258,9 +263,13 @@ func ShowSportsBetTypeSelection(s *discordgo.Session, i *discordgo.InteractionCr
 		Style:    discordgo.DangerButton,
 	})
 
+	matchupText := fmt.Sprintf("**%s @ %s**", chosen.AwayTeam, chosen.HomeTeam)
+	if cfg.IsSoccer {
+		matchupText = fmt.Sprintf("**%s vs %s**", chosen.HomeTeam, chosen.AwayTeam)
+	}
 	embed := &discordgo.MessageEmbed{
 		Title:       fmt.Sprintf("Select %s Bet Type", cfg.DisplayName),
-		Description: fmt.Sprintf("**%s @ %s**\n\nChoose the type of bet you want to post:", chosen.AwayTeam, chosen.HomeTeam),
+		Description: fmt.Sprintf("%s\n\nChoose the type of bet you want to post:", matchupText),
 		Fields:      fields,
 		Color:       0x3498db,
 	}

@@ -10,7 +10,7 @@ const (
 )
 
 // GuildSportSubscription tracks automated sports bet subscriptions for a guild.
-// Team sports ("college", "nfl", "nba", "mlb", "nhl") allow up to MaxTeamSubsPerSport entries per sport.
+// Team sports ("college", "nfl", "nba", "mlb", "nhl", "epl") allow up to MaxTeamSubsPerSport entries per sport.
 // Combat sports ("mma") allow a single "main_event" subscription per guild.
 type GuildSportSubscription struct {
 	gorm.Model

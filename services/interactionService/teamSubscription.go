@@ -486,7 +486,7 @@ func HandleStartPremiumTrialButton(s *discordgo.Session, i *discordgo.Interactio
 	embed := &discordgo.MessageEmbed{
 		Title: "🎉 14-Day All-Sports Premium Trial Activated!",
 		Description: fmt.Sprintf(
-			"Your server now has full access to automated **NFL, NBA, MLB, NHL, UFC, CFB & CBB** betting until **%s**.\n\n"+
+			"Your server now has full access to automated **NFL, NBA, MLB, NHL, EPL, UFC, CFB & CBB** betting until **%s**.\n\n"+
 				"• Run `/sports-bet` to post live spreads & moneylines\n"+
 				"• Run `/subscribe-to-team` (or open `/config` → **Settings**) to set up automatic team & UFC Main Event bets!",
 			endsAt.Format("Jan 2, 2006"),

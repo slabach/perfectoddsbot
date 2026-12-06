@@ -65,11 +65,35 @@ func parseESPNAmericanOdds(raw string) int {
 	return v
 }
 
+func parseESPNSpreadLine(raw string) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "OFF") {
+		return 0, false
+	}
+	if strings.EqualFold(s, "PK") || strings.EqualFold(s, "EVEN") || strings.EqualFold(s, "EV") {
+		return 0, true
+	}
+	v, err := strconv.ParseFloat(strings.TrimPrefix(s, "+"), 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
 func firstNonEmptyOdds(primary, fallback string) int {
 	if v := parseESPNAmericanOdds(primary); v != 0 {
 		return v
 	}
 	return parseESPNAmericanOdds(fallback)
+}
+
+func firstParsedSpreadLine(candidates ...string) (float64, bool) {
+	for _, c := range candidates {
+		if v, ok := parseESPNSpreadLine(c); ok {
+			return v, true
+		}
+	}
+	return 0, false
 }
 
 // NormalizeESPNLines copies athlete odds (used by ESPN MMA/UFC) into HomeTeamOdds / AwayTeamOdds
@@ -105,8 +129,41 @@ func NormalizeESPNLines(lines external.ESPN_Lines) external.ESPN_Lines {
 				line.AwayTeamOdds.MoneyLine = firstNonEmptyOdds(line.AwayAthleteOdds.Current.MoneyLine.American, line.AwayAthleteOdds.Close.MoneyLine.American)
 			}
 		}
+		if line.Spread == 0 {
+			if v, ok := firstParsedSpreadLine(
+				line.HomeTeamOdds.Current.PointSpread.American,
+				line.HomeTeamOdds.Close.PointSpread.American,
+				line.HomeTeamOdds.Open.PointSpread.American,
+			); ok {
+				line.Spread = v
+			} else if v, ok := firstParsedSpreadLine(
+				line.AwayTeamOdds.Current.PointSpread.American,
+				line.AwayTeamOdds.Close.PointSpread.American,
+				line.AwayTeamOdds.Open.PointSpread.American,
+			); ok {
+				line.Spread = -v
+			}
+		}
 	}
 	return lines
+}
+
+func isEmptyScoreboardOdds(o external.ESPN_Odds) bool {
+	return strings.TrimSpace(o.Provider.Name) == "" &&
+		strings.TrimSpace(o.Details) == "" &&
+		o.Spread == 0 &&
+		o.OverUnder == 0 &&
+		o.HomeTeamOdds.MoneyLine == 0 &&
+		o.AwayTeamOdds.MoneyLine == 0 &&
+		o.HomeAthleteOdds.MoneyLine == 0 &&
+		o.AwayAthleteOdds.MoneyLine == 0 &&
+		o.DrawOdds.MoneyLine == 0 &&
+		strings.TrimSpace(o.Moneyline.Home.Close.Odds) == "" &&
+		strings.TrimSpace(o.Moneyline.Away.Close.Odds) == "" &&
+		strings.TrimSpace(o.PointSpread.Home.Close.Line) == "" &&
+		strings.TrimSpace(o.PointSpread.Home.Open.Line) == "" &&
+		strings.TrimSpace(o.PointSpread.Away.Close.Line) == "" &&
+		strings.TrimSpace(o.PointSpread.Away.Open.Line) == ""
 }
 
 // ESPNLinesFromScoreboardOdds converts the odds slice embedded directly in an
@@ -119,6 +176,9 @@ func ESPNLinesFromScoreboardOdds(odds []external.ESPN_Odds) external.ESPN_Lines 
 
 	items := make([]external.ESPN_Line, 0, len(odds))
 	for _, o := range odds {
+		if isEmptyScoreboardOdds(o) {
+			continue
+		}
 		var line external.ESPN_Line
 		line.Provider.ID = o.Provider.ID
 		line.Provider.Name = o.Provider.Name
@@ -126,6 +186,13 @@ func ESPNLinesFromScoreboardOdds(odds []external.ESPN_Odds) external.ESPN_Lines 
 		line.Details = o.Details
 		line.OverUnder = o.OverUnder
 		line.Spread = o.Spread
+		if line.Spread == 0 {
+			if v, ok := firstParsedSpreadLine(o.PointSpread.Home.Close.Line, o.PointSpread.Home.Open.Line); ok {
+				line.Spread = v
+			} else if v, ok := firstParsedSpreadLine(o.PointSpread.Away.Close.Line, o.PointSpread.Away.Open.Line); ok {
+				line.Spread = -v
+			}
+		}
 
 		line.HomeTeamOdds.Favorite = o.HomeTeamOdds.Favorite || o.HomeAthleteOdds.Favorite
 		line.HomeTeamOdds.Underdog = o.HomeTeamOdds.Underdog || o.HomeAthleteOdds.Underdog
@@ -159,8 +226,13 @@ func ESPNLinesFromScoreboardOdds(odds []external.ESPN_Odds) external.ESPN_Lines 
 		if awayML == 0 {
 			awayML = firstNonEmptyOdds(o.Moneyline.Away.Close.Odds, o.Moneyline.Away.Open.Odds)
 		}
+		drawML := o.DrawOdds.MoneyLine
+		if drawML == 0 {
+			drawML = firstNonEmptyOdds(o.Moneyline.Draw.Close.Odds, o.Moneyline.Draw.Open.Odds)
+		}
 		line.HomeTeamOdds.MoneyLine = homeML
 		line.AwayTeamOdds.MoneyLine = awayML
+		line.DrawOdds.MoneyLine = drawML
 
 		homeSpreadOdds := o.HomeTeamOdds.SpreadOdds
 		if homeSpreadOdds == 0 {
@@ -187,6 +259,132 @@ func ESPNLinesFromScoreboardOdds(odds []external.ESPN_Odds) external.ESPN_Lines 
 		PageCount: 1,
 		Items:     items,
 	}
+}
+
+func fetchESPNScoreboard(cfg SportConfig, dateYYYYMMDD string) (external.ESPN_Scoreboard, error) {
+	scoreboardResp, err := common.ESPNWrapper(cfg.ScoreboardURL(dateYYYYMMDD, false))
+	if err != nil {
+		return external.ESPN_Scoreboard{}, err
+	}
+	defer scoreboardResp.Body.Close()
+
+	var scoreboard external.ESPN_Scoreboard
+	if err := json.NewDecoder(scoreboardResp.Body).Decode(&scoreboard); err != nil {
+		return external.ESPN_Scoreboard{}, err
+	}
+	return scoreboard, nil
+}
+
+func extractUpcomingCalendarDates(scoreboard external.ESPN_Scoreboard, now time.Time, lookaheadDays int, maxDates int) []string {
+	if lookaheadDays <= 0 || maxDates <= 0 || len(scoreboard.Leagues) == 0 {
+		return nil
+	}
+	nowUTC := now.UTC()
+	todayStr := nowUTC.Format("20060102")
+	cutoffStr := nowUTC.AddDate(0, 0, lookaheadDays).Format("20060102")
+	loadedDay := strings.ReplaceAll(strings.TrimSpace(scoreboard.Day.Date), "-", "")
+
+	seen := make(map[string]bool)
+	dates := make([]string, 0, maxDates)
+	for _, raw := range scoreboard.Leagues[0].Calendar {
+		str, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		str = strings.TrimSpace(str)
+		if str == "" {
+			continue
+		}
+		var parsed time.Time
+		var err error
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04Z", "2006-01-02"} {
+			if parsed, err = time.Parse(layout, str); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			continue
+		}
+		d := parsed.UTC().Format("20060102")
+		if d < todayStr || d > cutoffStr || d == loadedDay || seen[d] {
+			continue
+		}
+		seen[d] = true
+		dates = append(dates, d)
+	}
+	sort.Strings(dates)
+	if len(dates) > maxDates {
+		dates = dates[:maxDates]
+	}
+	return dates
+}
+
+func fetchESPNCalendarScoreboardEvents(cfg SportConfig, ttl time.Duration) ([]external.ESPN_Event, error) {
+	cacheKey := cfg.Key + ":upcoming"
+	now := time.Now()
+
+	espnScoreboardCacheMu.RLock()
+	if entry, found := espnScoreboardCache[cacheKey]; found && now.Sub(entry.fetchedAt) < ttl {
+		cached := make([]external.ESPN_Event, len(entry.events))
+		copy(cached, entry.events)
+		espnScoreboardCacheMu.RUnlock()
+		return cached, nil
+	}
+	espnScoreboardCacheMu.RUnlock()
+
+	unlock := lockESPNKey(&espnScoreboardFetchMu, cacheKey)
+	defer unlock()
+
+	now = time.Now()
+	espnScoreboardCacheMu.RLock()
+	if entry, found := espnScoreboardCache[cacheKey]; found && now.Sub(entry.fetchedAt) < ttl {
+		cached := make([]external.ESPN_Event, len(entry.events))
+		copy(cached, entry.events)
+		espnScoreboardCacheMu.RUnlock()
+		return cached, nil
+	}
+	espnScoreboardCacheMu.RUnlock()
+
+	scoreboard, err := fetchESPNScoreboard(cfg, "")
+	if err != nil {
+		return []external.ESPN_Event{}, err
+	}
+
+	merged := make([]external.ESPN_Event, 0, len(scoreboard.Events)+16)
+	seen := make(map[string]bool, len(scoreboard.Events)+16)
+	for _, ev := range scoreboard.Events {
+		if ev.ID != "" {
+			seen[ev.ID] = true
+		}
+		merged = append(merged, ev)
+	}
+
+	for _, dt := range extractUpcomingCalendarDates(scoreboard, time.Now().UTC(), cfg.CalendarLookaheadDays, 5) {
+		dayEvents, dayErr := GetESPNGamesByDate(cfg.Key, dt)
+		if dayErr != nil {
+			continue
+		}
+		for _, ev := range dayEvents {
+			if ev.ID != "" && seen[ev.ID] {
+				continue
+			}
+			if ev.ID != "" {
+				seen[ev.ID] = true
+			}
+			merged = append(merged, ev)
+		}
+	}
+
+	espnScoreboardCacheMu.Lock()
+	copied := make([]external.ESPN_Event, len(merged))
+	copy(copied, merged)
+	espnScoreboardCache[cacheKey] = espnEventsCacheEntry{
+		events:    copied,
+		fetchedAt: time.Now(),
+	}
+	espnScoreboardCacheMu.Unlock()
+
+	return merged, nil
 }
 
 func fetchESPNScoreboardEvents(sportKey, dateYYYYMMDD string, ttl time.Duration) ([]external.ESPN_Event, error) {
@@ -220,14 +418,8 @@ func fetchESPNScoreboardEvents(sportKey, dateYYYYMMDD string, ttl time.Duration)
 	}
 	espnScoreboardCacheMu.RUnlock()
 
-	scoreboardResp, err := common.ESPNWrapper(cfg.ScoreboardURL(dateYYYYMMDD, false))
+	scoreboard, err := fetchESPNScoreboard(cfg, dateYYYYMMDD)
 	if err != nil {
-		return []external.ESPN_Event{}, err
-	}
-	defer scoreboardResp.Body.Close()
-
-	var scoreboard external.ESPN_Scoreboard
-	if err := json.NewDecoder(scoreboardResp.Body).Decode(&scoreboard); err != nil {
 		return []external.ESPN_Event{}, err
 	}
 
@@ -246,10 +438,14 @@ func fetchESPNScoreboardEvents(sportKey, dateYYYYMMDD string, ttl time.Duration)
 // GetESPNGames returns the current scoreboard events for an ESPN-backed sport.
 // Daily-slate sports (NBA, MLB, NHL, CBB) explicitly query today in America/New_York
 // so morning lookups never get stuck on yesterday's completed slate.
+// Calendar-lookahead sports (EPL) merge today's scoreboard with upcoming matchdays from leagues[0].calendar.
 func GetESPNGames(sportKey string) ([]external.ESPN_Event, error) {
 	cfg, ok := GetSportConfig(sportKey)
 	if !ok || cfg.Provider != "espn" {
 		return nil, fmt.Errorf("unsupported ESPN sport: %s", sportKey)
+	}
+	if cfg.CalendarLookaheadDays > 0 {
+		return fetchESPNCalendarScoreboardEvents(cfg, espnScoreboardCacheTTL)
 	}
 	dateStr := ""
 	if cfg.IsDaily {
@@ -375,7 +571,7 @@ func GetESPNLines(sportKey, eventID, compID string) (external.ESPN_Lines, error)
 	return external.ESPN_Lines{}, errors.New("bet not found")
 }
 
-// GetESPNTeams returns the cached team roster for an ESPN team sport (nfl, nba, mlb, nhl).
+// GetESPNTeams returns the cached team roster for an ESPN team sport (nfl, nba, mlb, nhl, epl).
 func GetESPNTeams(sportKey string) ([]SportTeamOption, error) {
 	cfg, ok := GetSportConfig(sportKey)
 	if !ok || cfg.Provider != "espn" || cfg.IsCombat {
@@ -528,6 +724,70 @@ func CompetitorDisplayName(c external.ESPN_Competitor) string {
 	return strings.TrimSpace(c.Team.Name)
 }
 
+// CompetitorNameForSport returns the preferred competitor name for a sport.
+// Soccer leagues (like EPL) use full club DisplayName so bet options match GetESPNTeams
+// subscriptions and card effects identically.
+func CompetitorNameForSport(sportKey string, c external.ESPN_Competitor) string {
+	if cfg, ok := GetSportConfig(sportKey); ok && cfg.IsSoccer {
+		if n := strings.TrimSpace(c.Team.DisplayName); n != "" {
+			return n
+		}
+		if n := strings.TrimSpace(c.Team.ShortDisplayName); n != "" {
+			return n
+		}
+		return strings.TrimSpace(c.Team.Name)
+	}
+	return CompetitorDisplayName(c)
+}
+
+func formatSoccerSportsLine(cfg SportConfig, event external.ESPN_Event, game external.ESPN_Comp, line *external.ESPN_Line) (matchupTitle string, lineText string) {
+	var homeName, awayName string
+	for _, comp := range game.Competitors {
+		name := CompetitorNameForSport(cfg.Key, comp)
+		if strings.EqualFold(comp.HomeAway, "home") {
+			homeName = name
+		} else if strings.EqualFold(comp.HomeAway, "away") {
+			awayName = name
+		}
+	}
+	if homeName != "" && awayName != "" {
+		matchupTitle = fmt.Sprintf("%s vs %s", homeName, awayName)
+	} else {
+		matchupTitle = event.Name
+	}
+
+	lineText = "No Line Available"
+	if line == nil {
+		return matchupTitle, lineText
+	}
+	hasSpread := line.Spread != 0 ||
+		strings.EqualFold(strings.TrimSpace(line.Details), "EVEN") ||
+		line.HomeTeamOdds.SpreadOdds != 0 ||
+		line.AwayTeamOdds.SpreadOdds != 0
+	if hasSpread && homeName != "" && awayName != "" {
+		adj := line.Spread
+		if adj == float64(int(adj)) {
+			adj += 0.5
+		}
+		homeOdds := -110.0
+		if line.HomeTeamOdds.SpreadOdds != 0 {
+			homeOdds = line.HomeTeamOdds.SpreadOdds
+		}
+		awayOdds := -110.0
+		if line.AwayTeamOdds.SpreadOdds != 0 {
+			awayOdds = line.AwayTeamOdds.SpreadOdds
+		}
+		lineText = fmt.Sprintf("%s %s (%s) / %s %s (%s)",
+			homeName, common.FormatOdds(adj), common.FormatOdds(homeOdds),
+			awayName, common.FormatOdds(adj*-1), common.FormatOdds(awayOdds))
+		return matchupTitle, lineText
+	}
+	if strings.TrimSpace(line.Details) != "" {
+		lineText = line.Details
+	}
+	return matchupTitle, lineText
+}
+
 // ListSportsGames handles /sports-lines (and legacy /list-cbb-games / /list-cfb-games).
 func ListSportsGames(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, sportKey string) {
 	cfg, ok := GetSportConfig(sportKey)
@@ -550,33 +810,45 @@ func ListSportsGames(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		return
 	}
 
-	dateStr := ""
-	if cfg.IsDaily {
-		dateStr = EasternDateString(time.Now())
-	}
-	scoreboardResp, err := common.ESPNWrapper(cfg.ScoreboardURL(dateStr, cfg.FeaturedScoreboard))
-	if err != nil {
-		common.SendError(s, i, err, db)
-		return
-	}
-	defer scoreboardResp.Body.Close()
+	var events []external.ESPN_Event
+	var dayDate string
+	if cfg.CalendarLookaheadDays > 0 {
+		events, err = GetESPNGames(cfg.Key)
+		if err != nil {
+			common.SendError(s, i, err, db)
+			return
+		}
+	} else {
+		dateStr := ""
+		if cfg.IsDaily {
+			dateStr = EasternDateString(time.Now())
+		}
+		scoreboardResp, fetchErr := common.ESPNWrapper(cfg.ScoreboardURL(dateStr, cfg.FeaturedScoreboard))
+		if fetchErr != nil {
+			common.SendError(s, i, fetchErr, db)
+			return
+		}
+		defer scoreboardResp.Body.Close()
 
-	var scoreboard external.ESPN_Scoreboard
-	if err := json.NewDecoder(scoreboardResp.Body).Decode(&scoreboard); err != nil {
-		common.SendError(s, i, err, db)
-		return
+		var scoreboard external.ESPN_Scoreboard
+		if err := json.NewDecoder(scoreboardResp.Body).Decode(&scoreboard); err != nil {
+			common.SendError(s, i, err, db)
+			return
+		}
+		events = scoreboard.Events
+		dayDate = strings.TrimSpace(scoreboard.Day.Date)
 	}
 
 	var b strings.Builder
-	if len(scoreboard.Events) == 0 {
+	if len(events) == 0 {
 		b.WriteString(fmt.Sprintf("There are no upcoming %s games to list right now.", cfg.DisplayName))
 	} else {
 		header := fmt.Sprintf("**%s Lines**", cfg.DisplayName)
-		if strings.TrimSpace(scoreboard.Day.Date) != "" {
-			header = fmt.Sprintf("**%s Lines (%s)**", cfg.DisplayName, scoreboard.Day.Date)
+		if dayDate != "" {
+			header = fmt.Sprintf("**%s Lines (%s)**", cfg.DisplayName, dayDate)
 		}
 		b.WriteString(header + "\n")
-		for _, event := range scoreboard.Events {
+		for _, event := range events {
 			if cfg.IsCombat {
 				b.WriteString(fmt.Sprintf("\n__%s__\n", event.Name))
 				for idx := len(event.Competitions) - 1; idx >= 0; idx-- {
@@ -617,7 +889,7 @@ func ListSportsGames(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 			}
 
 			for _, game := range event.Competitions {
-				if game.Status.Type.Name != "STATUS_FINAL" && !game.Status.Type.Completed {
+				if game.Status.Type.Name != "STATUS_FINAL" && !game.Status.Type.Completed && game.Status.Type.Name != "STATUS_FULL_TIME" {
 					lines := ESPNLinesFromScoreboardOdds(game.Odds)
 					line, lineErr := common.PickESPNLine(lines)
 					if lineErr != nil {
@@ -625,13 +897,22 @@ func ListSportsGames(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 							line, lineErr = common.PickESPNLine(fetched)
 						}
 					}
-					lineText := "No Line Available"
-					if lineErr == nil && line != nil && strings.TrimSpace(line.Details) != "" {
-						lineText = line.Details
+					if cfg.IsSoccer {
+						matchupTitle, lineText := formatSoccerSportsLine(cfg, event, game, line)
+						b.WriteString(fmt.Sprintf("* `%s`: %s\n", matchupTitle, lineText))
+					} else {
+						lineText := "No Line Available"
+						if lineErr == nil && line != nil && strings.TrimSpace(line.Details) != "" {
+							lineText = line.Details
+						}
+						b.WriteString(fmt.Sprintf("* `%s`: %s\n", event.Name, lineText))
 					}
-					b.WriteString(fmt.Sprintf("* `%s`: %s\n", event.Name, lineText))
 				} else {
-					b.WriteString(fmt.Sprintf("* `%s` — FINAL\n", event.Name))
+					title := event.Name
+					if cfg.IsSoccer {
+						title, _ = formatSoccerSportsLine(cfg, event, game, nil)
+					}
+					b.WriteString(fmt.Sprintf("* `%s` — FINAL\n", title))
 				}
 				if b.Len() > 1750 {
 					b.WriteString("…use `/sports-bet` or `/config` to browse all matchups.")

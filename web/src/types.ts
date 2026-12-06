@@ -31,8 +31,8 @@ export interface OverviewMe {
   openWagersCount: number;
 }
 
-export type SportKey = 'nfl' | 'nba' | 'mlb' | 'nhl' | 'mma' | 'cfb' | 'cbb';
-export type SubscriptionSportKey = 'nfl' | 'nba' | 'mlb' | 'nhl' | 'college' | 'mma';
+export type SportKey = 'nfl' | 'nba' | 'mlb' | 'nhl' | 'epl' | 'mma' | 'cfb' | 'cbb';
+export type SubscriptionSportKey = 'nfl' | 'nba' | 'mlb' | 'nhl' | 'epl' | 'college' | 'mma';
 export type BetCategory = SportKey | 'rating-ou' | 'custom';
 export type PremiumStatus = 'active' | 'trial' | 'none';
 
@@ -487,6 +487,7 @@ export interface SportsGameOption {
   weightClass?: string;
   isMainEvent?: boolean;
   isCombat?: boolean;
+  isSoccer?: boolean;
   supportsSpread?: boolean;
   homeTeam: string;
   awayTeam: string;
