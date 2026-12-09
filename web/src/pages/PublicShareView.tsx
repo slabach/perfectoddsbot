@@ -20,6 +20,12 @@ export const PublicShareView: React.FC<{ token: string }> = ({ token }) => {
   const [tab, setTab] = useState<'watchlist' | 'insights'>('watchlist');
 
   useEffect(() => {
+    document.title = data?.guildName
+      ? `${data.guildName} Watchlist — PerfectOddsBot`
+      : 'Shared Watchlist — PerfectOddsBot';
+  }, [data?.guildName]);
+
+  useEffect(() => {
     let active = true;
     setData(null);
     setError(null);
@@ -34,6 +40,12 @@ export const PublicShareView: React.FC<{ token: string }> = ({ token }) => {
       active = false;
     };
   }, [token]);
+
+  useEffect(() => {
+    document.title = data?.guildName
+      ? `${data.guildName} Watchlist — PerfectOddsBot`
+      : 'Shared Watchlist — PerfectOddsBot';
+  }, [data?.guildName]);
 
   useEffect(() => {
     const id = window.setInterval(() => {

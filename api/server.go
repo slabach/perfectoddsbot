@@ -1,7 +1,9 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/api/handlers"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -172,10 +175,22 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/bot-admin/contact/{id}", a.RequireBotAdmin(h.HandleBotAdminDeleteContact))
 	mux.HandleFunc("GET /api/bot-admin/portal-usage", a.RequireBotAdmin(h.HandleBotAdminPortalUsage))
 
-	// Embedded React SPA fallback
-	mux.Handle("/", spaHandler())
+	var db *gorm.DB
+	var baseURL, clientID string
+	var tracker *analytics.Tracker
+	if h != nil {
+		db = h.DB
+		tracker = h.Tracker
+	}
+	if a != nil {
+		baseURL = a.BaseURL
+		clientID = a.ClientID
+	}
 
-	return securityHeaders(csrfOriginCheck(a.BaseURL, a.ClientID, portalActivityMiddleware(a, h.Tracker, mux)))
+	// Embedded React SPA fallback
+	mux.Handle("/", spaHandler(db, baseURL))
+
+	return gzipMiddleware(securityHeaders(csrfOriginCheck(baseURL, clientID, portalActivityMiddleware(a, tracker, mux))))
 }
 
 func portalActivityMiddleware(a *auth.Manager, tracker *analytics.Tracker, next http.Handler) http.Handler {
@@ -248,6 +263,118 @@ func csrfOriginCheck(baseURL string, clientID string, next http.Handler) http.Ha
 			}
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
+}
+
+func isCompressibleContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	return strings.HasPrefix(mediaType, "text/") ||
+		mediaType == "application/javascript" ||
+		mediaType == "application/json" ||
+		mediaType == "application/xml" ||
+		mediaType == "image/svg+xml"
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	decided     bool
+	compress    bool
+	acceptsGzip bool
+}
+
+func (g *gzipResponseWriter) decide(statusCode int, sniff []byte) {
+	if g.decided {
+		return
+	}
+	g.decided = true
+
+	ct := g.Header().Get("Content-Type")
+	if ct == "" && len(sniff) > 0 {
+		ct = http.DetectContentType(sniff)
+		g.Header().Set("Content-Type", ct)
+	}
+
+	if !isCompressibleContentType(ct) {
+		return
+	}
+
+	// Mark Vary: Accept-Encoding on compressible responses for caches/proxies.
+	if !strings.Contains(strings.ToLower(g.Header().Get("Vary")), "accept-encoding") {
+		g.Header().Add("Vary", "Accept-Encoding")
+	}
+
+	if !g.acceptsGzip ||
+		statusCode == http.StatusNoContent ||
+		statusCode == http.StatusNotModified ||
+		g.Header().Get("Content-Encoding") != "" {
+		return
+	}
+
+	g.compress = true
+	g.Header().Del("Content-Length")
+	g.Header().Set("Content-Encoding", "gzip")
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(g.ResponseWriter)
+	g.gz = gz
+}
+
+func (g *gzipResponseWriter) WriteHeader(statusCode int) {
+	g.decide(statusCode, nil)
+	g.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (g *gzipResponseWriter) Write(b []byte) (int, error) {
+	if !g.decided {
+		g.decide(http.StatusOK, b)
+	}
+	if g.compress && g.gz != nil {
+		return g.gz.Write(b)
+	}
+	return g.ResponseWriter.Write(b)
+}
+
+func (g *gzipResponseWriter) Flush() {
+	if g.compress && g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	if flusher, ok := g.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return g.ResponseWriter
+}
+
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			next.ServeHTTP(w, r)
+			return
+		}
+		acceptsGzip := strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
+		gw := &gzipResponseWriter{
+			ResponseWriter: w,
+			acceptsGzip:    acceptsGzip,
+		}
+		defer func() {
+			if gw.gz != nil {
+				_ = gw.gz.Close()
+				gw.gz.Reset(io.Discard)
+				gzipWriterPool.Put(gw.gz)
+			}
+		}()
+		next.ServeHTTP(gw, r)
 	})
 }
 

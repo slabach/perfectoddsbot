@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -38,20 +38,45 @@ import {
 } from './discordActivity';
 import { useTheme } from './theme';
 import { AuthState, GuildOverview, MutualGuild } from './types';
-import { PublicShareView } from './pages/PublicShareView';
-import { BotAdminPage } from './pages/BotAdminPage';
 import { ContactModal, SUPPORT_EMAIL } from './components/ContactModal';
 import { LandingLiveStats } from './components/LandingLiveStats';
-import { OverviewTab } from './components/tabs/OverviewTab';
-import { WatchlistTab } from './components/tabs/WatchlistTab';
-import { InsightsTab } from './components/tabs/InsightsTab';
-import { PollsTab } from './components/tabs/PollsTab';
-import { ActivityTab } from './components/tabs/ActivityTab';
-import { BettingTab } from './components/tabs/BettingTab';
-import { LeaderboardTab } from './components/tabs/LeaderboardTab';
-import { CardsTab } from './components/tabs/CardsTab';
-import { SettingsTab } from './components/tabs/SettingsTab';
-import { BotInfoTab } from './components/tabs/BotInfoTab';
+
+const PublicShareView = lazy(() =>
+  import('./pages/PublicShareView').then((m) => ({ default: m.PublicShareView }))
+);
+const BotAdminPage = lazy(() =>
+  import('./pages/BotAdminPage').then((m) => ({ default: m.BotAdminPage }))
+);
+const OverviewTab = lazy(() =>
+  import('./components/tabs/OverviewTab').then((m) => ({ default: m.OverviewTab }))
+);
+const WatchlistTab = lazy(() =>
+  import('./components/tabs/WatchlistTab').then((m) => ({ default: m.WatchlistTab }))
+);
+const InsightsTab = lazy(() =>
+  import('./components/tabs/InsightsTab').then((m) => ({ default: m.InsightsTab }))
+);
+const PollsTab = lazy(() =>
+  import('./components/tabs/PollsTab').then((m) => ({ default: m.PollsTab }))
+);
+const ActivityTab = lazy(() =>
+  import('./components/tabs/ActivityTab').then((m) => ({ default: m.ActivityTab }))
+);
+const BettingTab = lazy(() =>
+  import('./components/tabs/BettingTab').then((m) => ({ default: m.BettingTab }))
+);
+const LeaderboardTab = lazy(() =>
+  import('./components/tabs/LeaderboardTab').then((m) => ({ default: m.LeaderboardTab }))
+);
+const CardsTab = lazy(() =>
+  import('./components/tabs/CardsTab').then((m) => ({ default: m.CardsTab }))
+);
+const SettingsTab = lazy(() =>
+  import('./components/tabs/SettingsTab').then((m) => ({ default: m.SettingsTab }))
+);
+const BotInfoTab = lazy(() =>
+  import('./components/tabs/BotInfoTab').then((m) => ({ default: m.BotInfoTab }))
+);
 
 type TabKey =
   | 'overview'
@@ -69,6 +94,35 @@ type BackendStatus = 'loading' | 'ready' | 'unreachable';
 
 const BOT_INVITE_URL = 'https://discord.com/oauth2/authorize?client_id=1277792972418711632';
 const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
+const DEFAULT_DOCUMENT_TITLE = 'PerfectOddsBot — Discord Betting, Card Games & Movie Club Bot';
+const SESSION_HINT_KEY = 'pob_had_session';
+
+function readSessionHint(): boolean {
+  try {
+    return window.localStorage.getItem(SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSessionHint(active: boolean): void {
+  try {
+    if (active) {
+      window.localStorage.setItem(SESSION_HINT_KEY, '1');
+    } else {
+      window.localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+const LazyFallback: React.FC<{ label?: string }> = ({ label = 'Loading...' }) => (
+  <div className="flex-1 flex items-center justify-center gap-2.5 py-12 text-sm text-[var(--pf-muted)]">
+    <Loader2 className="w-5 h-5 animate-spin text-primary-500" />
+    <span>{label}</span>
+  </div>
+);
 
 const LANDING_FEATURES = [
   {
@@ -93,11 +147,40 @@ const LANDING_FEATURES = [
   },
 ];
 
+const LANDING_FAQS = [
+  {
+    question: 'Does PerfectOddsBot use real money?',
+    answer:
+      'No. Every wager, parlay, and card draw uses free Server Points (like Twitch Channel Points) earned through Discord chat activity and bets purely for server competition and leaderboard bragging rights.',
+  },
+  {
+    question: 'Which sports leagues and bet types are supported?',
+    answer:
+      'Automated live spreads, moneylines, auto-locking, and auto-payouts cover NFL, NBA, MLB, NHL, EPL, UFC, CFB, and CBB—alongside unlimited custom server bets, Rating Over/Under markets, and multi-leg parlays.',
+  },
+  {
+    question: 'How does the Movie Club & Watchlist expansion work?',
+    answer:
+      'Build shared server watchlists and a cross-server personal list with automatic TMDB/IMDb posters, trailers, runtime, and streaming availability, then pick what to watch using weighted wheel spins, voting polls, and 1–10 ratings.',
+  },
+  {
+    question: 'What is the Collectible Card Game?',
+    answer:
+      'Members spend Server Points to draw random modifier cards or buy directly from the store—plus optional Tarot, Collegiate, and Syndicate expansion decks—to steal points, boost payouts, or shake up active bets.',
+  },
+  {
+    question: 'Does it work inside Discord as an Activity and on mobile?',
+    answer:
+      'Yes. PerfectOddsBot runs natively inside Discord as an Activity, through Discord slash commands and buttons, and on this responsive web console across desktop and mobile—all synced in real time.',
+  },
+];
+
 const ConsoleApp: React.FC = () => {
   const inActivity = useMemo(() => isDiscordActivity(), []);
   const inMobileActivity = useMemo(() => isMobileDiscordActivity(), []);
   const { mode, toggle } = useTheme();
   const [auth, setAuth] = useState<AuthState | null>(null);
+  const [hadSessionHint] = useState<boolean>(() => readSessionHint());
   const [backendStatus, setBackendStatus] = useState<BackendStatus>('loading');
   const [retrying, setRetrying] = useState(false);
   const [activityGuildId, setActivityGuildId] = useState<string | null>(null);
@@ -274,6 +357,7 @@ const ConsoleApp: React.FC = () => {
     }
     try {
       const res = await apiFetch<AuthState>('/api/me');
+      writeSessionHint(Boolean(res.authenticated));
       setAuth(res);
       setBackendStatus('ready');
       setError(null);
@@ -423,6 +507,7 @@ const ConsoleApp: React.FC = () => {
     setProfileMenuOpen(false);
     setViewAsMember(false);
     closeBotAdmin();
+    writeSessionHint(false);
     try {
       await apiFetch('/auth/logout', { method: 'POST' });
     } catch {
@@ -435,6 +520,18 @@ const ConsoleApp: React.FC = () => {
       setOverview(null);
     }
   };
+
+  useEffect(() => {
+    if (isBotAdmin && showBotAdmin) {
+      document.title = 'Bot Admin — PerfectOddsBot';
+    } else if (auth?.authenticated && overview?.guild.name) {
+      document.title = `${overview.guild.name} — PerfectOddsBot`;
+    } else if (auth?.authenticated && !selectedGuildId) {
+      document.title = 'Your Servers — PerfectOddsBot';
+    } else {
+      document.title = DEFAULT_DOCUMENT_TITLE;
+    }
+  }, [isBotAdmin, showBotAdmin, auth?.authenticated, overview?.guild.name, selectedGuildId]);
 
   const navItems: Array<{
     key: TabKey;
@@ -465,7 +562,7 @@ const ConsoleApp: React.FC = () => {
       (!item.requiresWatchlist || watchlistOn) &&
       (!item.requiresCards || cardsOn)
   );
-  const canLogin = backendStatus === 'ready' && auth?.oauthConfigured !== false;
+  const canLogin = backendStatus !== 'unreachable' && auth?.oauthConfigured !== false;
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -819,7 +916,7 @@ const ConsoleApp: React.FC = () => {
 
       {/* Main Content */}
       <div className="flex-1 flex max-w-[1280px] w-full mx-auto">
-        {backendStatus === 'loading' && !auth ? (
+        {backendStatus === 'loading' && !auth && (inActivity || hadSessionHint) ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-[var(--pf-muted)]">
             <Loader2 className="w-6 h-6 animate-spin text-primary-500" />
             <span>{inActivity ? 'Connecting to Discord...' : 'Loading console...'}</span>
@@ -871,6 +968,9 @@ const ConsoleApp: React.FC = () => {
                   <img
                     src="/logo.jpg"
                     alt="PerfectOddsBot Logo"
+                    width={112}
+                    height={112}
+                    fetchPriority="high"
                     className="w-20 h-20 sm:w-28 sm:h-28 rounded-full object-cover shadow-xl ring-2 ring-primary-500/60"
                   />
 
@@ -946,7 +1046,7 @@ const ConsoleApp: React.FC = () => {
                     </a>
                   </div>
 
-                  <LandingLiveStats enabled={backendStatus === 'ready'} />
+                  <LandingLiveStats enabled={backendStatus !== 'unreachable'} />
                 </div>
               </div>
 
@@ -1026,10 +1126,35 @@ const ConsoleApp: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {/* Frequently Asked Questions */}
+              <section aria-labelledby="faq-heading" className="pf-card p-5 sm:p-8 space-y-5">
+                <div className="space-y-1.5">
+                  <div className="pf-micro text-primary-500 dark:text-primary-400">FAQ</div>
+                  <h2 id="faq-heading" className="text-lg sm:text-xl font-bold leading-snug">
+                    Frequently Asked Questions
+                  </h2>
+                </div>
+                <dl className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {LANDING_FAQS.map((item, idx) => (
+                    <div
+                      key={item.question}
+                      className={`rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5 ${
+                        idx === LANDING_FAQS.length - 1 && LANDING_FAQS.length % 2 === 1 ? 'md:col-span-2' : ''
+                      }`}
+                    >
+                      <dt className="text-sm font-semibold text-[var(--pf-text)]">{item.question}</dt>
+                      <dd className="text-xs text-[var(--pf-muted)] leading-relaxed">{item.answer}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
             </div>
           </main>
         ) : isBotAdmin && showBotAdmin ? (
-          <BotAdminPage onBack={closeBotAdmin} onUnreadCountChange={setUnreadContactCount} />
+          <Suspense fallback={<LazyFallback label="Loading Bot Admin..." />}>
+            <BotAdminPage onBack={closeBotAdmin} onUnreadCountChange={setUnreadContactCount} />
+          </Suspense>
         ) : !selectedGuildId ? (
           <main className="flex-1 p-5 sm:p-8 space-y-5">
             {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
@@ -1241,66 +1366,68 @@ const ConsoleApp: React.FC = () => {
                   <div className="text-center py-12 text-sm text-[var(--pf-muted)]">Loading server dashboard...</div>
                 )
               ) : effectiveOverview ? (
-                <div key={selectedGuildId} className="space-y-5">
-                  {tab === 'overview' && (
-                    <OverviewTab
-                      overview={effectiveOverview}
-                      onRefresh={() => loadOverview(selectedGuildId)}
-                      onNavigate={(targetTab) => setTab(targetTab)}
-                    />
-                  )}
-                  {tab === 'watchlist' && effectiveOverview.guild.watchlistExpansion && (
-                    <WatchlistTab
-                      guildId={selectedGuildId}
-                      isAdmin={effectiveIsAdmin}
-                      currentUserId={auth.user?.id || ''}
-                    />
-                  )}
-                  {tab === 'insights' && effectiveOverview.guild.watchlistExpansion && <InsightsTab guildId={selectedGuildId} />}
-                  {tab === 'polls' && effectiveOverview.guild.watchlistExpansion && (
-                    <PollsTab guildId={selectedGuildId} isAdmin={effectiveIsAdmin} />
-                  )}
-                  {tab === 'activity' && (
-                    <ActivityTab
-                      guildId={selectedGuildId}
-                      watchlistExpansion={effectiveOverview.guild.watchlistExpansion}
-                    />
-                  )}
-                  {tab === 'betting' && (
-                    <BettingTab
-                      guildId={selectedGuildId}
-                      isAdmin={effectiveIsAdmin}
-                      premiumEnabled={effectiveOverview.guild.premiumEnabled}
-                      premiumStatus={effectiveOverview.guild.premiumStatus}
-                      premiumTrialEndsAt={effectiveOverview.guild.premiumTrialEndsAt}
-                      premiumTrialAvailable={effectiveOverview.guild.premiumTrialAvailable}
-                      onPremiumUpdated={() => loadOverview(selectedGuildId)}
-                      watchlistExpansion={effectiveOverview.guild.watchlistExpansion}
-                      customBetsMode={effectiveOverview.guild.customBetsMode || 'admins'}
-                      canCreateCustomBets={effectiveCanCreateCustomBets}
-                      canManageAllCustomBets={effectiveCanManageAllCustomBets}
-                      currentUserId={auth?.user?.id || ''}
-                    />
-                  )}
-                  {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}
-                  {tab === 'cards' && effectiveOverview.guild.cardDrawingEnabled !== false && (
-                    <CardsTab
-                      guildId={selectedGuildId}
-                      currentUserId={auth?.user?.id || ''}
-                      onBalanceUpdated={() => loadOverview(selectedGuildId)}
-                    />
-                  )}
-                  {tab === 'settings' && effectiveIsAdmin && (
-                    <SettingsTab
-                      guildId={selectedGuildId}
-                      guildName={overview.guild.name}
-                      onSettingsSaved={() => loadOverview(selectedGuildId)}
-                    />
-                  )}
-                  {tab === 'bot-info' && (
-                    <BotInfoTab overview={effectiveOverview} onOpenContact={() => setContactModalOpen(true)} />
-                  )}
-                </div>
+                <Suspense fallback={<LazyFallback label="Loading tab..." />}>
+                  <div key={selectedGuildId} className="space-y-5">
+                    {tab === 'overview' && (
+                      <OverviewTab
+                        overview={effectiveOverview}
+                        onRefresh={() => loadOverview(selectedGuildId)}
+                        onNavigate={(targetTab) => setTab(targetTab)}
+                      />
+                    )}
+                    {tab === 'watchlist' && effectiveOverview.guild.watchlistExpansion && (
+                      <WatchlistTab
+                        guildId={selectedGuildId}
+                        isAdmin={effectiveIsAdmin}
+                        currentUserId={auth.user?.id || ''}
+                      />
+                    )}
+                    {tab === 'insights' && effectiveOverview.guild.watchlistExpansion && <InsightsTab guildId={selectedGuildId} />}
+                    {tab === 'polls' && effectiveOverview.guild.watchlistExpansion && (
+                      <PollsTab guildId={selectedGuildId} isAdmin={effectiveIsAdmin} />
+                    )}
+                    {tab === 'activity' && (
+                      <ActivityTab
+                        guildId={selectedGuildId}
+                        watchlistExpansion={effectiveOverview.guild.watchlistExpansion}
+                      />
+                    )}
+                    {tab === 'betting' && (
+                      <BettingTab
+                        guildId={selectedGuildId}
+                        isAdmin={effectiveIsAdmin}
+                        premiumEnabled={effectiveOverview.guild.premiumEnabled}
+                        premiumStatus={effectiveOverview.guild.premiumStatus}
+                        premiumTrialEndsAt={effectiveOverview.guild.premiumTrialEndsAt}
+                        premiumTrialAvailable={effectiveOverview.guild.premiumTrialAvailable}
+                        onPremiumUpdated={() => loadOverview(selectedGuildId)}
+                        watchlistExpansion={effectiveOverview.guild.watchlistExpansion}
+                        customBetsMode={effectiveOverview.guild.customBetsMode || 'admins'}
+                        canCreateCustomBets={effectiveCanCreateCustomBets}
+                        canManageAllCustomBets={effectiveCanManageAllCustomBets}
+                        currentUserId={auth?.user?.id || ''}
+                      />
+                    )}
+                    {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}
+                    {tab === 'cards' && effectiveOverview.guild.cardDrawingEnabled !== false && (
+                      <CardsTab
+                        guildId={selectedGuildId}
+                        currentUserId={auth?.user?.id || ''}
+                        onBalanceUpdated={() => loadOverview(selectedGuildId)}
+                      />
+                    )}
+                    {tab === 'settings' && effectiveIsAdmin && (
+                      <SettingsTab
+                        guildId={selectedGuildId}
+                        guildName={overview.guild.name}
+                        onSettingsSaved={() => loadOverview(selectedGuildId)}
+                      />
+                    )}
+                    {tab === 'bot-info' && (
+                      <BotInfoTab overview={effectiveOverview} onOpenContact={() => setContactModalOpen(true)} />
+                    )}
+                  </div>
+                </Suspense>
               ) : null}
             </main>
           </>
@@ -1352,7 +1479,11 @@ export const App: React.FC = () => {
   // Detect public share route: /share/<token>
   const shareMatch = window.location.pathname.match(/^\/share\/([^/]+)/);
   if (shareMatch) {
-    return <PublicShareView token={shareMatch[1]} />;
+    return (
+      <Suspense fallback={<div className="min-h-screen flex items-center justify-center"><LazyFallback label="Loading shared watchlist..." /></div>}>
+        <PublicShareView token={shareMatch[1]} />
+      </Suspense>
+    );
   }
   return <ConsoleApp />;
 };

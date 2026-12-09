@@ -103,9 +103,9 @@ export const LandingLiveStats: React.FC<LandingLiveStatsProps> = ({ enabled }) =
     return (
       <div
         aria-hidden="true"
-        className="w-full max-w-md pt-5 mt-2 border-t border-[var(--pf-border)] flex flex-col items-center gap-3"
+        className="w-full max-w-md pt-5 mt-2 border-t border-[var(--pf-border)] flex flex-col items-center gap-3 min-h-[96px] justify-center"
       >
-        <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-4">
+        <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-5">
           <div className="flex flex-col items-center gap-1.5">
             <div className="h-7 w-16 rounded bg-[var(--pf-border)] animate-pulse" />
             <div className="h-3 w-24 rounded bg-[var(--pf-border)] animate-pulse" />
@@ -116,7 +116,7 @@ export const LandingLiveStats: React.FC<LandingLiveStatsProps> = ({ enabled }) =
             <div className="h-3 w-16 rounded bg-[var(--pf-border)] animate-pulse" />
           </div>
         </div>
-        <div className="h-3 w-36 rounded bg-[var(--pf-border)] animate-pulse" />
+        <div className="h-4 w-36 rounded bg-[var(--pf-border)] animate-pulse" />
       </div>
     );
   }
@@ -127,7 +127,7 @@ export const LandingLiveStats: React.FC<LandingLiveStatsProps> = ({ enabled }) =
 
   return (
     <div
-      className="w-full max-w-md pt-5 mt-2 border-t border-[var(--pf-border)] flex flex-col items-center gap-3"
+      className="w-full max-w-md pt-5 mt-2 border-t border-[var(--pf-border)] flex flex-col items-center gap-3 min-h-[96px] justify-center"
       aria-live="polite"
     >
       <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-5">

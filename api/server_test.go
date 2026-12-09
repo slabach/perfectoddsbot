@@ -2,7 +2,10 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"perfectOddsBot/api/auth"
@@ -2013,4 +2016,250 @@ func TestHandleGiveAndResetPoints(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}
+}
+
+func newTestSPARouter(db *gorm.DB) http.Handler {
+	mgr := &auth.Manager{
+		SessionSecret: []byte("test-secret-key"),
+		ClientID:      "cid",
+		ClientSecret:  "csec",
+		BaseURL:       "https://bot.perfectfall.com",
+	}
+	srv := &Server{
+		Auth:     mgr,
+		Handlers: handlers.New(nil, db, mgr, mgr.BaseURL),
+	}
+	return srv.Handler()
+}
+
+func TestGzipMiddleware(t *testing.T) {
+	router := newTestSPARouter(nil)
+
+	for _, path := range []string{"/", "/health"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept-Encoding", "gzip, deflate")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, rec.Code)
+		}
+		if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
+			t.Fatalf("GET %s Content-Encoding = %q, want gzip", path, got)
+		}
+		if vary := rec.Header().Get("Vary"); !strings.Contains(vary, "Accept-Encoding") {
+			t.Fatalf("GET %s Vary = %q, want Accept-Encoding", path, vary)
+		}
+
+		zr, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("GET %s gzip.NewReader failed: %v", path, err)
+		}
+		decoded, err := io.ReadAll(zr)
+		_ = zr.Close()
+		if err != nil {
+			t.Fatalf("GET %s gzip decode failed: %v", path, err)
+		}
+		if path == "/" && !strings.Contains(string(decoded), "PerfectOddsBot") {
+			t.Fatalf("GET / decoded HTML missing PerfectOddsBot")
+		}
+		if path == "/health" && !strings.Contains(string(decoded), `"status":"ok"`) {
+			t.Fatalf("GET /health decoded body = %s, want status ok", string(decoded))
+		}
+	}
+
+	// Binary image and font assets must NOT be gzip-encoded
+	for _, path := range []string{"/logo.jpg", "/fonts/Industry-Bold.otf"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, rec.Code)
+		}
+		if got := rec.Header().Get("Content-Encoding"); got != "" {
+			t.Fatalf("GET %s Content-Encoding = %q, want empty for binary asset", path, got)
+		}
+	}
+}
+
+func TestSPAHeadersAndRouting(t *testing.T) {
+	router := newTestSPARouter(nil)
+
+	// 1. Landing page /
+	recRoot := httptest.NewRecorder()
+	router.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recRoot.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", recRoot.Code)
+	}
+	if cc := recRoot.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("GET / Cache-Control = %q, want no-cache", cc)
+	}
+	rootBody := recRoot.Body.String()
+	for _, want := range []string{
+		`<link rel="canonical" href="https://bot.perfectfall.com/" />`,
+		`property="og:image" content="https://bot.perfectfall.com/og-image.png"`,
+		`name="twitter:card" content="summary_large_image"`,
+		`"@type": "SoftwareApplication"`,
+	} {
+		if !strings.Contains(rootBody, want) {
+			t.Errorf("GET / HTML missing %s", want)
+		}
+	}
+
+	// 2. Hashed JS/CSS bundle in /assets/* and fonts in /fonts/* get immutable caching
+	assetMatches, err := fs.Glob(embeddedDist, "dist/assets/*.js")
+	if err != nil || len(assetMatches) == 0 {
+		t.Fatalf("expected at least one built JS asset in embeddedDist, got err=%v len=%d", err, len(assetMatches))
+	}
+	assetPath := "/" + strings.TrimPrefix(assetMatches[0], "dist/")
+	for _, immutablePath := range []string{assetPath, "/fonts/Industry-Bold.otf"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, immutablePath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", immutablePath, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+			t.Errorf("GET %s Cache-Control = %q, want immutable", immutablePath, cc)
+		}
+	}
+
+	// 3. Social/logo image assets get 1-day public cache
+	for _, imgPath := range []string{"/logo.jpg", "/og-image.png", "/apple-touch-icon.png"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, imgPath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", imgPath, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=86400" {
+			t.Errorf("GET %s Cache-Control = %q, want public, max-age=86400", imgPath, cc)
+		}
+	}
+
+	// 4. robots.txt and sitemap.xml
+	recRobots := httptest.NewRecorder()
+	router.ServeHTTP(recRobots, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))
+	if recRobots.Code != http.StatusOK {
+		t.Fatalf("GET /robots.txt status = %d, want 200", recRobots.Code)
+	}
+	robotsBody := recRobots.Body.String()
+	for _, want := range []string{"Allow: /", "Disallow: /api/", "Disallow: /auth/", "Disallow: /admin", "Disallow: /health", "Sitemap: https://bot.perfectfall.com/sitemap.xml"} {
+		if !strings.Contains(robotsBody, want) {
+			t.Errorf("robots.txt missing %q", want)
+		}
+	}
+	if strings.Contains(robotsBody, "Disallow: /share/") {
+		t.Errorf("robots.txt must not disallow /share/ so crawlers can read X-Robots-Tag noindex")
+	}
+
+	recSitemap := httptest.NewRecorder()
+	router.ServeHTTP(recSitemap, httptest.NewRequest(http.MethodGet, "/sitemap.xml", nil))
+	if recSitemap.Code != http.StatusOK || !strings.Contains(recSitemap.Body.String(), "https://bot.perfectfall.com/") {
+		t.Fatalf("unexpected /sitemap.xml response: code=%d body=%s", recSitemap.Code, recSitemap.Body.String())
+	}
+
+	// 5. /admin sets noindex header and meta
+	recAdmin := httptest.NewRecorder()
+	router.ServeHTTP(recAdmin, httptest.NewRequest(http.MethodGet, "/admin", nil))
+	if recAdmin.Code != http.StatusOK {
+		t.Fatalf("GET /admin status = %d, want 200", recAdmin.Code)
+	}
+	if xrt := recAdmin.Header().Get("X-Robots-Tag"); xrt != "noindex, nofollow" {
+		t.Errorf("GET /admin X-Robots-Tag = %q, want noindex, nofollow", xrt)
+	}
+	if !strings.Contains(recAdmin.Body.String(), `<meta name="robots" content="noindex, nofollow" />`) {
+		t.Errorf("GET /admin missing noindex meta tag")
+	}
+
+	// 6. Unknown routes return HTTP 404 (not soft-404 200)
+	rec404 := httptest.NewRecorder()
+	router.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/does-not-exist", nil))
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("GET /does-not-exist status = %d, want 404", rec404.Code)
+	}
+	if xrt := rec404.Header().Get("X-Robots-Tag"); xrt != "noindex, nofollow" {
+		t.Errorf("GET /does-not-exist X-Robots-Tag = %q, want noindex, nofollow", xrt)
+	}
+	if cc := rec404.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("GET /does-not-exist Cache-Control = %q, want no-cache", cc)
+	}
+}
+
+func TestShareRouteDynamicOGAndNoIndex(t *testing.T) {
+	t.Run("valid share token injects escaped guild OG tags and noindex", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		guildName := `Byron's <Movie> & "Club" $100`
+		mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE").
+			WithArgs("tok123", true, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "guild_name", "watchlist_expansion", "watchlist_share_token"}).
+				AddRow(1, "g-share-1", guildName, true, "tok123"))
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM `watchlist_items` WHERE").
+			WithArgs("g-share-1").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(12))
+
+		router := newTestSPARouter(db)
+		req := httptest.NewRequest(http.MethodGet, "/share/tok123", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /share/tok123 status = %d, want 200", rec.Code)
+		}
+		if xrt := rec.Header().Get("X-Robots-Tag"); xrt != "noindex, nofollow" {
+			t.Errorf("X-Robots-Tag = %q, want noindex, nofollow", xrt)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Errorf("Cache-Control = %q, want no-cache", cc)
+		}
+
+		body := rec.Body.String()
+		if strings.Contains(body, `rel="canonical"`) {
+			t.Errorf("share page should not keep homepage canonical link")
+		}
+		if strings.Contains(body, "<Movie>") {
+			t.Errorf("share page leaked unescaped HTML in guild name: %s", body)
+		}
+		for _, want := range []string{
+			`<meta name="robots" content="noindex, nofollow" />`,
+			`Byron&#39;s &lt;Movie&gt; &amp; &#34;Club&#34; $100 Watchlist — PerfectOddsBot`,
+			`12 titles`,
+			`<meta property="og:url" content="https://bot.perfectfall.com/share/tok123" />`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("share HTML missing %q", want)
+			}
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("invalid or revoked share token returns 404 with noindex", func(t *testing.T) {
+		db, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE").
+			WithArgs("bad-tok", true, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "guild_name", "watchlist_expansion", "watchlist_share_token"}))
+
+		router := newTestSPARouter(db)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/share/bad-tok", nil))
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET /share/bad-tok status = %d, want 404", rec.Code)
+		}
+		if xrt := rec.Header().Get("X-Robots-Tag"); xrt != "noindex, nofollow" {
+			t.Errorf("X-Robots-Tag = %q, want noindex, nofollow", xrt)
+		}
+		if !strings.Contains(rec.Body.String(), `<meta name="robots" content="noindex, nofollow" />`) {
+			t.Errorf("invalid share HTML missing noindex meta tag")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
 }

@@ -1,4 +1,4 @@
-import { DiscordSDK } from '@discord/embedded-app-sdk';
+import type { DiscordSDK } from '@discord/embedded-app-sdk';
 import type React from 'react';
 import { apiFetch, setAuthToken } from './api';
 import type { AuthState } from './types';
@@ -116,7 +116,8 @@ async function runActivityInit(): Promise<ActivityInitResult> {
   }
 
   if (!sdkInstance) {
-    sdkInstance = new DiscordSDK(cfg.clientId);
+    const { DiscordSDK: DiscordSDKCtor } = await import('@discord/embedded-app-sdk');
+    sdkInstance = new DiscordSDKCtor(cfg.clientId);
   }
   if (!sdkReady) {
     await sdkInstance.ready();
