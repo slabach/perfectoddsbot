@@ -1,13 +1,12 @@
 package handlers
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
-	"perfectOddsBot/models/external"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/guildService"
@@ -15,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -33,91 +31,32 @@ type teamOptionDTO struct {
 	Sport        string `json:"sport"`
 }
 
-var (
-	teamCacheMu        sync.RWMutex
-	teamCacheItems     []teamOptionDTO
-	teamCacheExpiresAt time.Time
-)
-
 func (h *Handler) HandleListTeams(w http.ResponseWriter, r *http.Request) {
 	sport := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sport")))
 	if sport == "" || sport == "cfb" || sport == "cbb" {
 		sport = "college"
 	}
 
-	if sport != "college" {
-		espnTeams, err := extService.GetESPNTeams(sport)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load %s team list: %v", strings.ToUpper(sport), err))
-			return
-		}
-		out := make([]teamOptionDTO, 0, len(espnTeams))
-		for _, t := range espnTeams {
-			out = append(out, teamOptionDTO{
-				ID:           t.ID,
-				Name:         t.Name,
-				ShortName:    t.ShortName,
-				Mascot:       t.Mascot,
-				Conference:   t.Conference,
-				Abbreviation: t.Abbreviation,
-				LogoURL:      t.LogoURL,
-				Sport:        t.Sport,
-			})
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"teams": out})
-		return
-	}
-
-	teamCacheMu.RLock()
-	if len(teamCacheItems) > 0 && time.Now().Before(teamCacheExpiresAt) {
-		cached := make([]teamOptionDTO, len(teamCacheItems))
-		copy(cached, teamCacheItems)
-		teamCacheMu.RUnlock()
-		writeJSON(w, http.StatusOK, map[string]interface{}{"teams": cached})
-		return
-	}
-	teamCacheMu.RUnlock()
-
-	resp, err := common.PFWrapper("https://api.perfectfall.com/school-list")
+	teams, err := extService.GetSubscriptionTeams(sport)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load team list: %v", err))
-		return
-	}
-	defer resp.Body.Close()
-
-	var raw external.TeamList
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to parse team list: %v", err))
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load %s team list: %v", strings.ToUpper(sport), err))
 		return
 	}
 
-	teams := make([]teamOptionDTO, 0, len(raw))
-	for _, t := range raw {
-		name := strings.TrimSpace(t.Name)
-		if name == "" {
-			continue
-		}
-		teams = append(teams, teamOptionDTO{
-			ID:           name,
-			Name:         name,
-			ShortName:    name,
-			Mascot:       strings.TrimSpace(t.Mascot),
-			Conference:   strings.TrimSpace(t.Conference),
-			Abbreviation: strings.TrimSpace(t.Abbreviation),
-			LogoURL:      strings.TrimSpace(t.LogoURL),
-			Sport:        "college",
+	out := make([]teamOptionDTO, 0, len(teams))
+	for _, t := range teams {
+		out = append(out, teamOptionDTO{
+			ID:           t.ID,
+			Name:         t.Name,
+			ShortName:    t.ShortName,
+			Mascot:       t.Mascot,
+			Conference:   t.Conference,
+			Abbreviation: t.Abbreviation,
+			LogoURL:      t.LogoURL,
+			Sport:        t.Sport,
 		})
 	}
-	sort.Slice(teams, func(i, j int) bool {
-		return strings.ToLower(teams[i].Name) < strings.ToLower(teams[j].Name)
-	})
-
-	teamCacheMu.Lock()
-	teamCacheItems = teams
-	teamCacheExpiresAt = time.Now().Add(time.Hour)
-	teamCacheMu.Unlock()
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{"teams": teams})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"teams": out})
 }
 
 type channelDTO struct {
@@ -563,6 +502,186 @@ func (h *Handler) HandleRemoveSportSubscription(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":                 true,
 		"sportSubscriptions": h.loadGuildSportSubscriptions(gCtx.Guild.GuildID),
+	})
+}
+
+func formatPortalActor(adminID, adminName string) string {
+	if id := strings.TrimSpace(adminID); id != "" {
+		return fmt.Sprintf("<@%s>", id)
+	}
+	if name := strings.TrimSpace(adminName); name != "" {
+		return name
+	}
+	return "An admin"
+}
+
+func buildGivePointsEmbed(adminID, adminName, targetDiscordID string, amount, newPoints float64) *discordgo.MessageEmbed {
+	actor := formatPortalActor(adminID, adminName)
+	target := fmt.Sprintf("<@%s>", strings.TrimSpace(targetDiscordID))
+
+	title := "💰 Points Awarded"
+	color := watchlistService.ColorPerfectFallWin
+	desc := fmt.Sprintf("%s gave **+%.1f pts** to %s.", actor, amount, target)
+	if amount < 0 {
+		title = "⚖️ Points Adjusted"
+		color = watchlistService.ColorPerfectFallOrange
+		desc = fmt.Sprintf("%s deducted **%.1f pts** from %s.", actor, math.Abs(amount), target)
+	}
+
+	return &discordgo.MessageEmbed{
+		Title:       title,
+		Description: desc,
+		Color:       color,
+		Fields: []*discordgo.MessageEmbedField{
+			{
+				Name:   "New Balance",
+				Value:  fmt.Sprintf("%.1f pts", newPoints),
+				Inline: true,
+			},
+		},
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Updated via PerfectOddsBot Portal",
+		},
+	}
+}
+
+func buildResetPointsEmbed(adminID, adminName string, resetAmount float64, usersUpdated int64) *discordgo.MessageEmbed {
+	actor := formatPortalActor(adminID, adminName)
+	return &discordgo.MessageEmbed{
+		Title:       "🔄 Server Points Reset",
+		Description: fmt.Sprintf("%s reset all members' points to **%.1f pts** (%d member(s) updated).", actor, resetAmount, usersUpdated),
+		Color:       watchlistService.ColorPerfectFallOrange,
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Updated via PerfectOddsBot Portal",
+		},
+	}
+}
+
+func (h *Handler) HandleGivePoints(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	guildID := gCtx.Guild.GuildID
+
+	var body struct {
+		DiscordID string  `json:"discordId"`
+		Amount    float64 `json:"amount"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+
+	discordID := strings.TrimSpace(body.DiscordID)
+	if discordID == "" {
+		writeError(w, http.StatusBadRequest, "Member discordId is required")
+		return
+	}
+	if math.IsNaN(body.Amount) || math.IsInf(body.Amount, 0) || body.Amount == 0 || math.Abs(body.Amount) > 1_000_000_000 {
+		writeError(w, http.StatusBadRequest, "Amount must be a non-zero number up to 1,000,000,000")
+		return
+	}
+
+	var user models.User
+	res := h.DB.FirstOrCreate(&user, models.User{DiscordID: discordID, GuildID: guildID})
+	if res.Error != nil {
+		writeError(w, http.StatusInternalServerError, res.Error.Error())
+		return
+	}
+	if res.RowsAffected == 1 {
+		user.Points = gCtx.Guild.StartingPoints
+	}
+
+	displayName := ""
+	if user.Username != nil {
+		displayName = strings.TrimSpace(*user.Username)
+	}
+	if h.Session != nil && displayName == "" {
+		if m, err := h.Session.GuildMember(guildID, discordID); err == nil && m != nil && m.User != nil {
+			if nick := strings.TrimSpace(m.Nick); nick != "" {
+				displayName = nick
+			} else {
+				displayName = strings.TrimSpace(common.GetUsernameFromUser(m.User))
+			}
+		}
+	}
+	if displayName != "" {
+		common.UpdateUserUsername(h.DB, &user, displayName)
+	} else {
+		displayName = discordID
+	}
+
+	user.Points += body.Amount
+	if user.Points < 0 {
+		user.Points = 0
+	}
+	if err := h.DB.Save(&user).Error; err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if h.Session != nil {
+		if chID := strings.TrimSpace(gCtx.Guild.BetChannelID); chID != "" {
+			embed := buildGivePointsEmbed(gCtx.Session.UserID, gCtx.Session.DisplayName, user.DiscordID, body.Amount, user.Points)
+			_, _ = h.Session.ChannelMessageSendEmbed(chID, embed)
+		}
+	}
+
+	watchlistService.LogActivity(h.DB, guildID, nil, gCtx.Session.UserID, gCtx.Session.DisplayName,
+		models.ActivityCategoryConsole, "give_points", displayName,
+		fmt.Sprintf("Adjusted %s's points by %+.1f (new balance: %.1f)", displayName, body.Amount, user.Points))
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":        true,
+		"discordId": user.DiscordID,
+		"username":  displayName,
+		"amount":    body.Amount,
+		"newPoints": user.Points,
+	})
+}
+
+func (h *Handler) HandleResetPoints(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	guildID := gCtx.Guild.GuildID
+
+	var body struct {
+		Amount *float64 `json:"amount"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+
+	resetAmount := gCtx.Guild.StartingPoints
+	if body.Amount != nil {
+		resetAmount = *body.Amount
+	} else if resetAmount <= 0 {
+		resetAmount = 1000
+	}
+	if math.IsNaN(resetAmount) || math.IsInf(resetAmount, 0) || resetAmount < 0 || resetAmount > 1_000_000_000 {
+		writeError(w, http.StatusBadRequest, "Reset amount must be between 0 and 1,000,000,000")
+		return
+	}
+
+	res := h.DB.Model(&models.User{}).Where("guild_id = ?", guildID).Update("points", resetAmount)
+	if res.Error != nil {
+		writeError(w, http.StatusInternalServerError, res.Error.Error())
+		return
+	}
+
+	if h.Session != nil {
+		if chID := strings.TrimSpace(gCtx.Guild.BetChannelID); chID != "" {
+			embed := buildResetPointsEmbed(gCtx.Session.UserID, gCtx.Session.DisplayName, resetAmount, res.RowsAffected)
+			_, _ = h.Session.ChannelMessageSendEmbed(chID, embed)
+		}
+	}
+
+	watchlistService.LogActivity(h.DB, guildID, nil, gCtx.Session.UserID, gCtx.Session.DisplayName,
+		models.ActivityCategoryConsole, "reset_points", gCtx.Guild.GuildName,
+		fmt.Sprintf("Reset all members' points to %.1f (%d updated)", resetAmount, res.RowsAffected))
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":           true,
+		"amount":       resetAmount,
+		"usersUpdated": res.RowsAffected,
 	})
 }
 

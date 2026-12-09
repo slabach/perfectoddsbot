@@ -41,7 +41,23 @@ func matchesSportSubscription(comp external.ESPN_Competitor, sub models.GuildSpo
 	if sub.TeamID != "" && comp.ID != "" && strings.EqualFold(strings.TrimSpace(comp.ID), strings.TrimSpace(sub.TeamID)) {
 		return true
 	}
-	return matchesESPNTeam(comp.Team, sub.TeamName) || matchesESPNTeam(comp.Team, sub.TeamID)
+	if matchesESPNTeam(comp.Team, sub.TeamName) || matchesESPNTeam(comp.Team, sub.TeamID) {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(sub.Sport), "college") {
+		wantKey := extService.CanonicalCollegeTeamKey(sub.TeamName)
+		if wantKey == "" {
+			wantKey = extService.CanonicalCollegeTeamKey(sub.TeamID)
+		}
+		if wantKey != "" {
+			for _, candidate := range []string{comp.Team.ShortDisplayName, comp.Team.Location} {
+				if extService.CanonicalCollegeTeamKey(candidate) == wantKey {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func loadActivePremiumGuilds(db *gorm.DB) (map[string]models.Guild, error) {

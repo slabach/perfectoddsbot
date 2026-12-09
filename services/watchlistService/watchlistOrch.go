@@ -106,18 +106,7 @@ func HandleConfigPortalLink(s *discordgo.Session, i *discordgo.InteractionCreate
 		Description: "Manage your server's settings, economy, betting channel, subscribed team, cards, watchlists, automated wheel spins, spoiler discussion threads, and insights from the web portal — or launch **PerfectOddsBot** right inside Discord using the **Activities (App Launcher)** button.",
 		Color:       ColorPerfectFallOrange,
 	}
-	components := []discordgo.MessageComponent{
-		discordgo.ActionsRow{
-			Components: []discordgo.MessageComponent{
-				discordgo.Button{
-					Label: "Open Web Portal",
-					Style: discordgo.LinkButton,
-					URL:   portalURL,
-					Emoji: &discordgo.ComponentEmoji{Name: "🌐"},
-				},
-			},
-		},
-	}
+	components := common.PortalLaunchButtons(portalURL)
 	_ = respondWithEmbed(s, i, embed, components, true)
 }
 

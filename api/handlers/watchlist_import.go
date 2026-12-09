@@ -50,8 +50,9 @@ var (
 )
 
 type guildMemberDTO struct {
-	DiscordID string `json:"discordId"`
-	Username  string `json:"username"`
+	DiscordID string   `json:"discordId"`
+	Username  string   `json:"username"`
+	Points    *float64 `json:"points,omitempty"`
 }
 
 func (h *Handler) HandleListGuildMembers(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +60,7 @@ func (h *Handler) HandleListGuildMembers(w http.ResponseWriter, r *http.Request)
 	guildID := gCtx.Guild.GuildID
 
 	byID := make(map[string]string)
+	pointsByID := make(map[string]float64)
 
 	// Always include the signed-in user
 	if gCtx.Session != nil && gCtx.Session.UserID != "" {
@@ -80,6 +82,7 @@ func (h *Handler) HandleListGuildMembers(w http.ResponseWriter, r *http.Request)
 			if id == "" {
 				continue
 			}
+			pointsByID[id] = u.Points
 			name := ""
 			if u.Username != nil {
 				name = strings.TrimSpace(*u.Username)
@@ -112,10 +115,15 @@ func (h *Handler) HandleListGuildMembers(w http.ResponseWriter, r *http.Request)
 
 	out := make([]guildMemberDTO, 0, len(byID))
 	for id, name := range byID {
-		out = append(out, guildMemberDTO{
+		dto := guildMemberDTO{
 			DiscordID: id,
 			Username:  name,
-		})
+		}
+		if pts, ok := pointsByID[id]; ok {
+			p := pts
+			dto.Points = &p
+		}
+		out = append(out, dto)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return strings.ToLower(out[i].Username) < strings.ToLower(out[j].Username)

@@ -294,6 +294,8 @@ func interactionCreate(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		switch i.ApplicationCommandData().Name {
 		case "create-bet":
 			betService.HandleCreateBetAutocomplete(s, i)
+		case "subscribe-to-team":
+			interactionService.HandleTeamSubscribeAutocomplete(s, i)
 		default:
 			watchlistService.HandleAutocomplete(s, i, db)
 		}

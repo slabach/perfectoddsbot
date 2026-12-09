@@ -205,8 +205,6 @@ func LockCustomBet(s *discordgo.Session, db *gorm.DB, bet *models.Bet, creatorFo
 		var secondaryMsgs []models.BetMessage
 		if err := db.Where("active = 1 AND bet_id = ?", bet.ID).Find(&secondaryMsgs).Error; err == nil {
 			for _, msg := range secondaryMsgs {
-				msg.Active = false
-				_ = db.Save(&msg).Error
 				if msg.MessageID == nil {
 					continue
 				}

@@ -27,9 +27,9 @@ PerfectOddsBot includes an optional “card game” that sits on top of the poin
   - 1st draw in the cycle costs `CardDrawCost` (default: 10 points)
   - 2nd draw costs `CardDrawCost * 10`
   - 3rd+ draws cost `CardDrawCost * 50`
-- **Server toggle**: Admins can enable/disable drawing per server with `/toggle-card-drawing` or via the web dashboard.
+- **Server toggle**: Admins can enable/disable drawing per server in `/config` → **Settings → Cards** (Discord App or Web Portal).
 - **Rarities & expansion decks**: Cards come in **Common**, **Uncommon**, **Rare**, **Epic**, and **Mythic** rarities, with optional themed expansion decks (**Tarot**, **Collegiate**, and **Syndicate**).
-- **Subscription-gated cards**: Some cards are only eligible if your server has a subscribed team set via `/subscribe-to-team` (these are treated as “premium” cards in the deck logic).
+- **Subscription-gated cards**: Some cards are only eligible if your server has a subscribed team set via `/subscribe-to-team` or `/config` → **Settings → Betting** (these are treated as “premium” cards in the deck logic).
 
 ### Instant cards vs inventory cards
 
@@ -71,7 +71,7 @@ PerfectOddsBot includes an optional Movie Club & Watchlist module that works in 
 | Command | Description | Admin Only | Premium | Ephemeral |
 |---|---|---|---|---|
 | `/help` | Show this help message with all available commands | No | No | Yes |
-| `/config` | Open the PerfectOddsBot web portal to manage server settings, watchlists, and bets | No | No | Yes |
+| `/config` | Launch the Discord App or open the Web Portal to manage server settings, member points, team subscriptions, watchlists, and bets | No | No | Yes |
 | `/my-points` | Display your current point total | No | No | Yes |
 | `/my-stats` | Show your betting statistics | No | No | Yes |
 | `/leaderboard` | Display the leaderboard with the top users based on points | No | No | No |
@@ -90,16 +90,11 @@ PerfectOddsBot includes an optional Movie Club & Watchlist module that works in 
 | `/watchlist spin` | Spin the wheel to pick the next title | Yes** | No* | No |
 | `/watchlist poll` | Start an interactive watchlist poll or quick interest check | Yes | No* | No |
 | `/create-bet` | Create a new bet with specified options and odds | Yes | No | No |
-| `/give-points` | Give points to a specific user | Yes | No | No |
-| `/reset-points` | Reset all users' points to a default value | Yes | No | No |
-| `/set-betting-channel` | Set the current channel to your Server's 'bet channel' where auto msgs get sent | Yes | No | Yes |
-| `/set-points-per-message` | Set the amount of points a user will receive for each message they send | Yes | No | Yes |
 | `/list-cfb-games` | List this weeks CFB games and their current lines | No | Yes | Yes |
 | `/list-cbb-games` | List the currently open CBB games | No | Yes | Yes |
 | `/create-cfb-bet` | Create new CFB bet for provided game id | No | Yes | No |
 | `/create-cbb-bet` | Create new CBB bet for provided game id | No | Yes | No |
-| `/subscribe-to-team` | Choose a College team to subscribe to all CFB & CBB events for | Yes | Yes | Yes |
-| `/toggle-card-drawing` | Toggle card drawing on/off for this server | Yes | No | Yes |
+| `/subscribe-to-team` | Subscribe to auto-bet teams (NFL, NBA, MLB, NHL, EPL & College) or toggle UFC Main Events | Yes | Yes | Yes |
 
 \* Watchlist commands require the Movie Club / Watchlist expansion. \*\* Personal list spins are open to all members.
 

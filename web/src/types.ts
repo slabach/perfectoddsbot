@@ -336,6 +336,7 @@ export interface ActivityEvent {
 export interface GuildMemberOption {
   discordId: string;
   username: string;
+  points?: number;
 }
 
 export interface TeamOption {

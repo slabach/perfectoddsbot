@@ -288,3 +288,145 @@ func TestHandleLockWebBet_Rules(t *testing.T) {
 		}
 	})
 }
+
+func TestHandleGuildBets_ReturnsAllLockedUnresolvedBets(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+	h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+
+	// 1. Open bets (none)
+	mock.ExpectQuery("SELECT \\* FROM `bets` WHERE").
+		WithArgs("g1", true, false).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "description", "option1", "option2", "odds1", "odds2", "active", "paid", "guild_id",
+		}))
+
+	// 2. Locked unresolved bets (no LIMIT clause — all must be returned)
+	mock.ExpectQuery("SELECT \\* FROM `bets` WHERE").
+		WithArgs("g1", false, false).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "description", "option1", "option2", "odds1", "odds2", "active", "paid", "guild_id", "created_by_discord_id",
+		}).AddRow(42, "Locked Custom Bet", "Yes", "No", -110, -110, false, false, "g1", "u-admin"))
+
+	// 3. Recent resolved bets (LIMIT 30)
+	mock.ExpectQuery("SELECT \\* FROM `bets` WHERE").
+		WithArgs("g1", true, 30).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "description", "option1", "option2", "odds1", "odds2", "active", "paid", "guild_id", "created_by_discord_id",
+		}).AddRow(41, "Resolved Bet", "A", "B", -110, -110, false, true, "g1", "u-admin"))
+
+	// 4. Current user lookup (not found -> skips myEntries & ticket count queries)
+	mock.ExpectQuery("SELECT \\* FROM `users` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	// 5. Bet entry counts grouped by bet_id and option
+	mock.ExpectQuery("SELECT bet_id, `option`, COUNT\\(\\*\\) AS cnt FROM `bet_entries`").
+		WillReturnRows(sqlmock.NewRows([]string{"bet_id", "option", "cnt"}))
+
+	// 6. Spin pools
+	mock.ExpectQuery("SELECT \\* FROM `watchlist_spin_pools` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/guilds/g1/bets", nil)
+	req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+		Guild:   &models.Guild{GuildID: "g1", CustomBetsMode: models.CustomBetsModeAdmins},
+		Session: &auth.SessionData{UserID: "u-admin", DisplayName: "Admin"},
+		Mutual:  auth.MutualGuild{ID: "g1", IsAdmin: true},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleGuildBets(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Bets []struct {
+			ID        uint   `json:"id"`
+			Active    bool   `json:"active"`
+			Paid      bool   `json:"paid"`
+			CanManage bool   `json:"canManage"`
+		} `json:"bets"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Bets) != 2 {
+		t.Fatalf("expected 2 bets (1 locked + 1 resolved), got %d", len(resp.Bets))
+	}
+	if resp.Bets[0].ID != 42 || resp.Bets[0].Active || resp.Bets[0].Paid || !resp.Bets[0].CanManage {
+		t.Fatalf("unexpected locked bet DTO: %+v", resp.Bets[0])
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet mock expectations: %v", err)
+	}
+}
+
+func TestHandleResolveWebBet_ResolvesLockedCustomBet(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+	h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+
+	// 1. Handler lookup
+	mock.ExpectQuery("SELECT \\* FROM `bets` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "description", "option1", "option2", "odds1", "odds2", "active", "paid", "guild_id", "created_by_discord_id",
+		}).AddRow(42, "Locked Custom Bet", "Yes", "No", -110, -110, false, false, "g1", "u-admin"))
+
+	// 2. SettleBetByID atomic claim + reloads
+	mock.ExpectExec("UPDATE `bets` SET").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT \\* FROM `bets` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "description", "option1", "option2", "odds1", "odds2", "active", "paid", "guild_id", "created_by_discord_id",
+		}).AddRow(42, "Locked Custom Bet", "Yes", "No", -110, -110, false, true, "g1", "u-admin"))
+	mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "guild_id", "guild_name"}).AddRow(1, "g1", "Test Guild"))
+	mock.ExpectQuery("SELECT \\* FROM `bet_entries` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "bet_id", "option", "amount"}))
+
+	// 3. ConsumeFixForBet + ClearBetAttachments
+	mock.ExpectExec("UPDATE `user_inventories` SET `deleted_at`=").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("UPDATE `user_inventories` SET `deleted_at`=").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	// 4. UpdateParlaysOnBetResolution
+	mock.ExpectQuery("SELECT \\* FROM `parlay_entries` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery("SELECT \\* FROM `bets` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "description", "option1", "option2", "odds1", "odds2", "active", "paid", "guild_id",
+		}).AddRow(42, "Locked Custom Bet", "Yes", "No", -110, -110, false, true, "g1"))
+
+	// 5. Activity log
+	mock.ExpectExec("INSERT INTO `watchlist_activities`").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/bets/42/resolve", bytes.NewBufferString(`{"winningOption":1}`))
+	req.SetPathValue("betId", "42")
+	req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+		Guild:   &models.Guild{GuildID: "g1", CustomBetsMode: models.CustomBetsModeAdmins},
+		Session: &auth.SessionData{UserID: "u-admin", DisplayName: "Admin"},
+		Mutual:  auth.MutualGuild{ID: "g1", IsAdmin: true},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleResolveWebBet(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK     bool   `json:"ok"`
+		Winner string `json:"winner"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !resp.OK || resp.Winner != "Yes" {
+		t.Fatalf("unexpected resolve response: %+v", resp)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet mock expectations: %v", err)
+	}
+}

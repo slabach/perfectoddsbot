@@ -75,6 +75,10 @@ function isBetOpen(bet: BetDTO): boolean {
   return bet.active && !bet.paid && (!bet.closesAt || new Date(bet.closesAt).getTime() > Date.now());
 }
 
+function isBetLocked(bet: BetDTO): boolean {
+  return !bet.paid && !isBetOpen(bet);
+}
+
 const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
 const BOT_STORE_URL = `${BOT_DISCOVERY_URL}/store`;
 
@@ -158,7 +162,7 @@ export const BettingTab: React.FC<Props> = ({
   // Sportsbook Board vs My Bets view + filters
   const [boardView, setBoardView] = useState<'board' | 'my-bets'>('board');
   const [boardSearch, setBoardSearch] = useState('');
-  const [boardStatus, setBoardStatus] = useState<'open' | 'closed' | 'all'>('open');
+  const [boardStatus, setBoardStatus] = useState<'open' | 'locked' | 'resolved' | 'all'>('open');
   const [boardCategory, setBoardCategory] = useState<'all' | BetCategory>('all');
   const [myBetsStatus, setMyBetsStatus] = useState<TicketStatusFilter>('open');
   const [myBetsType, setMyBetsType] = useState<TicketTypeFilter>('all');
@@ -413,7 +417,7 @@ export const BettingTab: React.FC<Props> = ({
         setMyOpenTicketsCount(betRes.myOpenTicketsCount);
       }
       // Drop any slip legs whose bets are no longer open
-      const openIds = new Set(nextBets.filter((b) => b.active && !b.paid).map((b) => b.id));
+      const openIds = new Set(nextBets.filter((b) => isBetOpen(b)).map((b) => b.id));
       setSlipLegs((prev) => prev.filter((leg) => openIds.has(leg.betId)));
 
       const allItems = itemsRes.items || [];
@@ -563,7 +567,7 @@ export const BettingTab: React.FC<Props> = ({
     try {
       await apiFetch(`/api/guilds/${guildId}/bets/${bet.id}/lock`, { method: 'POST' });
       setSlipLegs((prev) => prev.filter((l) => l.betId !== bet.id));
-      setBanner(`Bet #${bet.id} locked — no longer accepting new wagers.`);
+      setBanner(`Bet #${bet.id} locked — no longer accepting new wagers. Resolve it from the Locked tab when ready.`);
       load(true);
     } catch (err: any) {
       setError(err.message);
@@ -615,6 +619,20 @@ export const BettingTab: React.FC<Props> = ({
     if (bet.cfbdId) return 'cfb';
     if (bet.espnId) return 'cbb';
     return 'custom';
+  };
+
+  const canUserResolveBet = (bet: BetDTO): boolean => {
+    if (bet.paid) return false;
+    const cat = classifyBet(bet);
+    if (cat === 'rating-ou') return isAdmin;
+    if (cat !== 'custom') return false;
+    return (
+      isAdmin ||
+      canManageAllCustomBets ||
+      (customBetsMode === 'everyone' &&
+        Boolean(currentUserId) &&
+        bet.createdByDiscordId === currentUserId)
+    );
   };
 
   const handleToggleSlipPick = (bet: BetDTO, option: 1 | 2) => {
@@ -819,7 +837,13 @@ export const BettingTab: React.FC<Props> = ({
   const ratingSourceLabel =
     selectedItem?.ExternalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB';
   const openBetsCount = useMemo(() => bets.filter((b) => isBetOpen(b)).length, [bets]);
-  const closedBetsCount = useMemo(() => bets.filter((b) => !isBetOpen(b)).length, [bets]);
+  const lockedBetsCount = useMemo(() => bets.filter((b) => isBetLocked(b)).length, [bets]);
+  const resolvedBetsCount = useMemo(() => bets.filter((b) => b.paid).length, [bets]);
+  const resolvableLockedBets = useMemo(
+    () => bets.filter((b) => isBetLocked(b) && canUserResolveBet(b)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bets, isAdmin, canManageAllCustomBets, customBetsMode, currentUserId]
+  );
 
   const myBetsCounts = useMemo(() => {
     let open = 0;
@@ -857,9 +881,9 @@ export const BettingTab: React.FC<Props> = ({
       custom: 0,
     };
     for (const b of bets) {
-      const isOpen = isBetOpen(b);
-      if (boardStatus === 'open' && !isOpen) continue;
-      if (boardStatus === 'closed' && isOpen) continue;
+      if (boardStatus === 'open' && !isBetOpen(b)) continue;
+      if (boardStatus === 'locked' && !isBetLocked(b)) continue;
+      if (boardStatus === 'resolved' && !b.paid) continue;
       counts[classifyBet(b)]++;
     }
     return counts;
@@ -869,9 +893,9 @@ export const BettingTab: React.FC<Props> = ({
     const q = boardSearch.trim().toLowerCase();
     const qId = q.startsWith('#') ? q.slice(1) : q;
     return bets.filter((bet) => {
-      const isOpen = isBetOpen(bet);
-      if (boardStatus === 'open' && !isOpen) return false;
-      if (boardStatus === 'closed' && isOpen) return false;
+      if (boardStatus === 'open' && !isBetOpen(bet)) return false;
+      if (boardStatus === 'locked' && !isBetLocked(bet)) return false;
+      if (boardStatus === 'resolved' && !bet.paid) return false;
       const cat = classifyBet(bet);
       if (boardCategory !== 'all' && cat !== boardCategory) return false;
       if (!q) return true;
@@ -903,6 +927,20 @@ export const BettingTab: React.FC<Props> = ({
           <span className="whitespace-nowrap px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/15 text-green-800 dark:text-green-400 font-semibold">
             {openBetsCount} Open
           </span>
+          {lockedBetsCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setBoardView('board');
+                setBoardStatus('locked');
+                setBoardCategory('all');
+                setBoardSearch('');
+              }}
+              className="whitespace-nowrap px-2.5 py-1 rounded bg-amber-100 dark:bg-pf-heat/20 text-amber-800 dark:text-amber-300 font-semibold hover:opacity-90 transition cursor-pointer"
+            >
+              {lockedBetsCount} Locked
+            </button>
+          )}
           <span className="hidden sm:inline-flex whitespace-nowrap px-2.5 py-1 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)] font-medium">
             {bets.length} Recent
           </span>
@@ -1643,12 +1681,13 @@ export const BettingTab: React.FC<Props> = ({
                   className="pf-input w-full pl-8 pr-3 py-2 text-xs sm:text-sm"
                 />
               </div>
-              <div className="grid grid-cols-3 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card)] p-0.5 text-xs shrink-0">
+              <div className="grid grid-cols-2 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card)] p-0.5 text-xs shrink-0">
                 {([
                   ['open', `Open (${openBetsCount})`],
-                  ['closed', `Closed (${closedBetsCount})`],
+                  ['locked', `Locked (${lockedBetsCount})`],
+                  ['resolved', `Resolved (${resolvedBetsCount})`],
                   ['all', 'All'],
-                ] as Array<['open' | 'closed' | 'all', string]>).map(([val, label]) => (
+                ] as Array<['open' | 'locked' | 'resolved' | 'all', string]>).map(([val, label]) => (
                   <button
                     key={val}
                     type="button"
@@ -1656,6 +1695,8 @@ export const BettingTab: React.FC<Props> = ({
                     className={`px-2.5 py-1.5 rounded-md font-semibold transition cursor-pointer text-center ${
                       boardStatus === val
                         ? 'bg-primary-500 text-white'
+                        : val === 'locked' && lockedBetsCount > 0
+                        ? 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/10'
                         : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
                     }`}
                   >
@@ -1765,6 +1806,27 @@ export const BettingTab: React.FC<Props> = ({
         >
           {/* Left 8 cols: Sportsbook Odds Board */}
           <div className="lg:col-span-8 space-y-3.5">
+            {!loading && boardStatus !== 'locked' && boardStatus !== 'all' && resolvableLockedBets.length > 0 && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300 font-medium">
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    {resolvableLockedBets.length} locked bet{resolvableLockedBets.length === 1 ? '' : 's'} awaiting your resolution.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBoardStatus('locked');
+                    setBoardCategory('all');
+                    setBoardSearch('');
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-900 dark:text-amber-200 font-semibold transition cursor-pointer"
+                >
+                  Resolve Locked {resolvableLockedBets.length === 1 ? 'Bet' : 'Bets'}
+                </button>
+              </div>
+            )}
             {loading ? (
               <div className="pf-card p-10 text-center text-sm text-[var(--pf-muted)]">Loading odds board...</div>
             ) : filteredBoardBets.length === 0 ? (
@@ -1780,19 +1842,11 @@ export const BettingTab: React.FC<Props> = ({
               <div className="space-y-3">
                 {filteredBoardBets.map((bet) => {
                   const isOpen = isBetOpen(bet);
+                  const isLocked = isBetLocked(bet);
                   const cat = classifyBet(bet);
                   const isRatingOU = cat === 'rating-ou';
                   const isSports = cat !== 'custom' && cat !== 'rating-ou';
-                  const canResolveCustom =
-                    !isSports &&
-                    !isRatingOU &&
-                    (isAdmin ||
-                      canManageAllCustomBets ||
-                      (customBetsMode === 'everyone' &&
-                        Boolean(currentUserId) &&
-                        bet.createdByDiscordId === currentUserId));
-                  const showAdminResolve =
-                    !bet.paid && ((isAdmin && isRatingOU) || canResolveCustom);
+                  const showAdminResolve = canUserResolveBet(bet);
                   const selectedOption = slipMap.get(bet.id);
 
                   return (
@@ -1910,29 +1964,48 @@ export const BettingTab: React.FC<Props> = ({
                       </div>
 
                       {/* Footer metadata: close time, existing user wagers, admin resolve */}
-                      {(bet.closesAt && !bet.paid) || bet.myEntries.length > 0 || showAdminResolve ? (
+                      {(bet.closesAt && !bet.paid) || isLocked || bet.myEntries.length > 0 || showAdminResolve ? (
                         <div className="space-y-2 pt-1">
-                          {bet.closesAt && !bet.paid && (
+                          {((bet.closesAt && !bet.paid) || isLocked) && (
                             <div className="flex items-center gap-1.5 text-xs text-[var(--pf-muted)]">
-                              <Clock className="w-3.5 h-3.5 shrink-0" />
                               {isSports ? (
-                                isOpen ? (
-                                  <span>
-                                    Closes at {SPORT_TABS.find((t) => t.key === cat)?.startNoun || 'start'}: {new Date(bet.closesAt).toLocaleString()} • Auto-resolves when final
-                                  </span>
+                                isOpen && bet.closesAt ? (
+                                  <>
+                                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      Closes at {SPORT_TABS.find((t) => t.key === cat)?.startNoun || 'start'}: {new Date(bet.closesAt).toLocaleString()} • Auto-resolves when final
+                                    </span>
+                                  </>
                                 ) : (
-                                  <span>Game in progress — auto-resolves when final</span>
+                                  <>
+                                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Game in progress — auto-resolves when final</span>
+                                  </>
                                 )
                               ) : isRatingOU ? (
-                                isOpen ? (
-                                  <span>Betting closes: {new Date(bet.closesAt).toLocaleString()}</span>
+                                isOpen && bet.closesAt ? (
+                                  <>
+                                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Betting closes: {new Date(bet.closesAt).toLocaleString()}</span>
+                                  </>
                                 ) : (
-                                  <span>Betting closed — awaiting resolution (auto-resolves on next wheel spin)</span>
+                                  <>
+                                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Betting closed — awaiting resolution (auto-resolves on next wheel spin)</span>
+                                  </>
                                 )
-                              ) : isOpen ? (
-                                <span>Auto-locks: {new Date(bet.closesAt).toLocaleString()}</span>
+                              ) : isOpen && bet.closesAt ? (
+                                <>
+                                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Auto-locks: {new Date(bet.closesAt).toLocaleString()}</span>
+                                </>
                               ) : (
-                                <span>Betting locked — awaiting resolution</span>
+                                <>
+                                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                                  <span className="text-amber-700 dark:text-amber-300 font-medium">
+                                    Betting locked — awaiting resolution
+                                  </span>
+                                </>
                               )}
                             </div>
                           )}
@@ -1952,7 +2025,11 @@ export const BettingTab: React.FC<Props> = ({
                                 <div className="flex justify-end">
                                   <button
                                     onClick={() => handleAutoResolveRating(bet)}
-                                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 px-3 py-1.5 text-xs font-semibold text-primary-500 dark:text-primary-400 cursor-pointer"
+                                    className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold cursor-pointer transition ${
+                                      isLocked
+                                        ? 'bg-primary-500 hover:bg-primary-600 text-white border-transparent'
+                                        : 'border-[var(--pf-border)] hover:border-primary-500 text-primary-500 dark:text-primary-400'
+                                    }`}
                                   >
                                     <CheckCircle2 className="w-3.5 h-3.5" /> Resolve Bet
                                   </button>
@@ -1970,11 +2047,20 @@ export const BettingTab: React.FC<Props> = ({
                                       {lockingBetId === bet.id ? 'Locking...' : 'Lock Betting (Stop New Wagers)'}
                                     </button>
                                   )}
+                                  {isLocked && (
+                                    <div className="text-[11px] font-semibold text-[var(--pf-muted)]">
+                                      Select winning option to resolve &amp; pay out:
+                                    </div>
+                                  )}
                                   <div className="grid grid-cols-2 gap-2">
                                     <button
                                       onClick={() => handleResolve(bet, 1)}
                                       title={`Resolve Winner: ${bet.option1}`}
-                                      className="min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--pf-border)] hover:border-green-500/50 text-xs text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400 cursor-pointer transition"
+                                      className={`min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition ${
+                                        isLocked
+                                          ? 'border-green-500/40 bg-green-500/5 hover:bg-green-500/15 text-green-700 dark:text-green-400 font-semibold'
+                                          : 'border-[var(--pf-border)] hover:border-green-500/50 text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400'
+                                      }`}
                                     >
                                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                       <span className="truncate">Win: {bet.option1}</span>
@@ -1982,7 +2068,11 @@ export const BettingTab: React.FC<Props> = ({
                                     <button
                                       onClick={() => handleResolve(bet, 2)}
                                       title={`Resolve Winner: ${bet.option2}`}
-                                      className="min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--pf-border)] hover:border-green-500/50 text-xs text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400 cursor-pointer transition"
+                                      className={`min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition ${
+                                        isLocked
+                                          ? 'border-green-500/40 bg-green-500/5 hover:bg-green-500/15 text-green-700 dark:text-green-400 font-semibold'
+                                          : 'border-[var(--pf-border)] hover:border-green-500/50 text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400'
+                                      }`}
                                     >
                                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                       <span className="truncate">Win: {bet.option2}</span>

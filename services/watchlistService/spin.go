@@ -196,8 +196,8 @@ func BuildSpinWinnerEmbed(list *models.WatchlistList, winner *models.WatchlistIt
 			Inline: true,
 		},
 		{
-			Name:   "Fair Draw Odds",
-			Value:  fmt.Sprintf("1 in %d (equal odds)", totalCandidates),
+			Name:   "Draw Odds",
+			Value:  fmt.Sprintf("1 in %d", totalCandidates),
 			Inline: true,
 		},
 	}

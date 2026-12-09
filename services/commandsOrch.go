@@ -5,7 +5,6 @@ import (
 	"perfectOddsBot/services/betService"
 	cardService "perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/extService"
-	"perfectOddsBot/services/guildService"
 	"perfectOddsBot/services/interactionService"
 	"perfectOddsBot/services/watchlistService"
 
@@ -32,10 +31,6 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 		ShowLeaderboard(s, i, db)
 	case "create-bet":
 		betService.CreateCustomBet(s, i, db)
-	case "give-points":
-		GivePoints(s, i, db)
-	case "reset-points":
-		ResetPoints(s, i, db)
 	case "my-bets":
 		betService.MyOpenBets(s, i, db)
 	case "list-cfb-games":
@@ -58,12 +53,6 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 			sport = opts[0].StringValue()
 		}
 		betService.CreateSportsBetSelector(s, i, db, sport)
-	case "set-betting-channel":
-		guildService.SetBettingChannel(s, i, db)
-	case "set-points-per-message":
-		guildService.SetPointsPerMessage(s, i, db)
-	case "set-starting-points":
-		guildService.SetStartingPoints(s, i, db)
 	case "subscribe-to-team":
 		interactionService.TeamSubscriptionMessage(s, i, db)
 	case "create-parlay":
@@ -80,8 +69,6 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 		cardService.ShowStore(s, i, db)
 	case "recap":
 		cardService.ShowRecap(s, i, db)
-	case "toggle-card-drawing":
-		guildService.ToggleCardDrawing(s, i, db)
 	case "watchlist":
 		watchlistService.HandleWatchlistCommand(s, i, db)
 	case "config":
@@ -92,6 +79,7 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
 	commands := []commandInfo{
 		{"help", "Show this help message with all available commands", false, false},
+		{"config", "Launch the Discord App or open the Web Portal for server settings, points & team subscriptions", false, false},
 		{"my-points", "Show your current points", false, false},
 		{"my-stats", "Show your betting statistics", false, false},
 		{"leaderboard", "Show the top users by points", false, false},
@@ -104,19 +92,13 @@ func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB)
 		{"play-card", "Play a card from your inventory", false, false},
 		{"recap", "View your card play history (last X days)", false, false},
 		{"create-bet", "Create a custom bet (admin-only by default; configurable in web portal)", false, false},
-		{"give-points", "Give points to a user", true, false},
-		{"reset-points", "Reset all users' points to a default value", true, false},
-		{"set-betting-channel", "Set the current channel as the main channel for payouts", true, false},
-		{"set-points-per-message", "Set the amount of points users get per message", true, false},
-		{"set-starting-points", "Set the amount of points new users start with", true, false},
 		{"sports-bet", "Create an automated bet for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB", false, true},
 		{"sports-lines", "List upcoming games & live lines for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB", false, true},
 		{"list-cfb-games", "List this week's CFB games and their current lines", false, true},
 		{"list-cbb-games", "List the currently open CBB games", false, true},
 		{"create-cfb-bet", "Create a new College Football bet", false, true},
 		{"create-cbb-bet", "Create a new College Basketball bet", false, true},
-		{"subscribe-to-team", "Manage auto-bet team & UFC Main Event subscriptions (up to 2 teams/sport)", true, true},
-		{"toggle-card-drawing", "Toggle card drawing on/off for this server", true, false},
+		{"subscribe-to-team", "Subscribe to auto-bet teams or UFC Main Events (manage/remove in /config)", true, true},
 		{"watchlist", "Manage server and cross-server personal movie/TV watchlists", false, false},
 	}
 
@@ -280,52 +262,6 @@ func RegisterCommands(s *discordgo.Session) error {
 			},
 		},
 		{
-			Name:        "give-points",
-			Description: "🛡 Give points to a user - ADMIN ONLY",
-			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Name:        "user",
-					Description: "User to give points to",
-					Type:        discordgo.ApplicationCommandOptionUser,
-					Required:    true,
-				},
-				{
-					Name:        "amount",
-					Description: "Amount of points to give",
-					Type:        discordgo.ApplicationCommandOptionInteger,
-					Required:    true,
-				},
-			},
-		},
-		{
-			Name:        "reset-points",
-			Description: "🛡 Reset all users' points to a default value - ADMIN ONLY",
-			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Name:        "amount",
-					Description: "Amount to reset points to (default 1000)",
-					Type:        discordgo.ApplicationCommandOptionInteger,
-					Required:    false,
-				},
-			},
-		},
-		{
-			Name:        "set-betting-channel",
-			Description: "🛡 Sets the current channel to the main channel for payouts to be sent to - ADMIN ONLY",
-		},
-		{
-			Name:        "set-points-per-message",
-			Description: "🛡 Sets the amount of points a user gets for each message they send in the server - ADMIN ONLY",
-			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Name:        "points",
-					Description: "Amount to reset points to (default 0.5)",
-					Type:        discordgo.ApplicationCommandOptionString,
-					Required:    true,
-				},
-			},
-		},
-		{
 			Name:        "my-points",
 			Description: "Show your current points",
 		},
@@ -339,14 +275,21 @@ func RegisterCommands(s *discordgo.Session) error {
 		},
 		{
 			Name:        "subscribe-to-team",
-			Description: "★ Manage auto-bet team & UFC Main Event subscriptions (max 2 teams/sport) (PREMIUM)",
+			Description: "★ Subscribe to a team or toggle UFC Main Events (manage/remove in /config) (PREMIUM)",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Name:        "sport",
-					Description: "Sport to subscribe to (omit to manage current subscriptions)",
+					Description: "Sport to subscribe to",
 					Type:        discordgo.ApplicationCommandOptionString,
-					Required:    false,
+					Required:    true,
 					Choices:     subSportChoices,
+				},
+				{
+					Name:         "team",
+					Description:  "Search & pick a team (or UFC Main Event)",
+					Type:         discordgo.ApplicationCommandOptionString,
+					Required:     true,
+					Autocomplete: true,
 				},
 			},
 		},
@@ -387,12 +330,8 @@ func RegisterCommands(s *discordgo.Session) error {
 			},
 		},
 		{
-			Name:        "toggle-card-drawing",
-			Description: "🛡 Toggle card drawing on/off for this server - ADMIN ONLY",
-		},
-		{
 			Name:        "config",
-			Description: "⚙️ Open the PerfectOddsBot web portal to manage server settings, watchlists, and bets",
+			Description: "⚙️ Launch the Discord App or Web Portal for server settings, points, team subscriptions & watchlists",
 		},
 		buildWatchlistApplicationCommand(),
 	}

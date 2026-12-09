@@ -18,6 +18,7 @@ type SportConfig struct {
 	ESPNSport             string // "football", "basketball", "baseball", "hockey", "soccer", "mma"
 	ESPNLeague            string // "nfl", "nba", "mlb", "nhl", "eng.1", "ufc", "mens-college-basketball"
 	ScoreboardQS          string // optional query string (e.g., "groups=50&limit=500" for CBB)
+	TeamsQS               string // optional query string for /teams, defaults to "limit=100"
 	FeaturedScoreboard    bool   // whether /list uses a featured scoreboard without ScoreboardQS
 	SupportsSpread        bool   // false for MMA
 	IsCombat              bool   // true for MMA (multi-bout events, athlete competitors, winner bool)
@@ -146,6 +147,7 @@ var sportRegistry = map[string]SportConfig{
 		ESPNSport:          "basketball",
 		ESPNLeague:         "mens-college-basketball",
 		ScoreboardQS:       "groups=50&limit=500",
+		TeamsQS:            "groups=50&limit=1000",
 		FeaturedScoreboard: true,
 		SupportsSpread:     true,
 		IsCombat:           false,
@@ -239,8 +241,12 @@ func (c SportConfig) SummaryURL(eventID string) string {
 }
 
 func (c SportConfig) TeamsURL() string {
-	return fmt.Sprintf("https://site.api.espn.com/apis/site/v2/sports/%s/%s/teams?limit=100",
-		c.ESPNSport, c.ESPNLeague)
+	qs := strings.TrimSpace(c.TeamsQS)
+	if qs == "" {
+		qs = "limit=100"
+	}
+	return fmt.Sprintf("https://site.api.espn.com/apis/site/v2/sports/%s/%s/teams?%s",
+		c.ESPNSport, c.ESPNLeague, qs)
 }
 
 // EasternDateString formats t as YYYYMMDD in America/New_York (ESPN's scoreboard slate timezone).

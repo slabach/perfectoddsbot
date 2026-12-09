@@ -85,21 +85,28 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
 	guildID := gCtx.Guild.GuildID
 
-	// Return ALL open bets (no 50-bet cutoff for high-volume servers) plus up to 30 recent locked/resolved bets.
+	// Return ALL open bets and ALL locked-unresolved bets (no 30-bet cutoff so locked bets awaiting
+	// resolution never disappear on busy servers), plus up to 30 recent resolved bets.
 	var openBets []models.Bet
 	h.DB.Where("guild_id = ? AND active = ? AND paid = ?", guildID, true, false).
 		Order("created_at DESC").
 		Find(&openBets)
 
-	var closedBets []models.Bet
-	h.DB.Where("guild_id = ? AND (active = ? OR paid = ?)", guildID, false, true).
-		Order("paid ASC, created_at DESC").
-		Limit(30).
-		Find(&closedBets)
+	var lockedBets []models.Bet
+	h.DB.Where("guild_id = ? AND active = ? AND paid = ?", guildID, false, false).
+		Order("created_at DESC").
+		Find(&lockedBets)
 
-	bets := make([]models.Bet, 0, len(openBets)+len(closedBets))
+	var resolvedBets []models.Bet
+	h.DB.Where("guild_id = ? AND paid = ?", guildID, true).
+		Order("updated_at DESC, created_at DESC").
+		Limit(30).
+		Find(&resolvedBets)
+
+	bets := make([]models.Bet, 0, len(openBets)+len(lockedBets)+len(resolvedBets))
 	bets = append(bets, openBets...)
-	bets = append(bets, closedBets...)
+	bets = append(bets, lockedBets...)
+	bets = append(bets, resolvedBets...)
 
 	var currentUser models.User
 	h.DB.Where("guild_id = ? AND discord_id = ?", guildID, gCtx.Session.UserID).First(&currentUser)

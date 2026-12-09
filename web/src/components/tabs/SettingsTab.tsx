@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ExternalLink, Film, Lock, Megaphone, Pencil, Plus, Save, Search, ShieldAlert, SlidersHorizontal, Sparkles, Trash2, Trophy, X } from 'lucide-react';
+import { CheckCircle2, Coins, ExternalLink, Film, Lock, Megaphone, Pencil, Plus, RotateCcw, Save, Search, ShieldAlert, SlidersHorizontal, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { handleExternalLinkClick, resolveImageUrl } from '../../discordActivity';
-import { CustomBetsMode, GuildSettingsPayload, SportSubscriptionDTO, SubscriptionSportKey, TeamOption, WatchlistList } from '../../types';
+import { CustomBetsMode, GuildMemberOption, GuildSettingsPayload, SportSubscriptionDTO, SubscriptionSportKey, TeamOption, WatchlistList } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
 
 const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
@@ -120,6 +120,13 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const [creatingList, setCreatingList] = useState(false);
   const [wipeConfirmName, setWipeConfirmName] = useState('');
   const [wipingServer, setWipingServer] = useState(false);
+  const [members, setMembers] = useState<GuildMemberOption[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [giveMemberId, setGiveMemberId] = useState('');
+  const [giveAmount, setGiveAmount] = useState('');
+  const [givingPoints, setGivingPoints] = useState(false);
+  const [resetAmount, setResetAmount] = useState('1000');
+  const [resettingPoints, setResettingPoints] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<SettingsSubTab>('general');
@@ -132,12 +139,26 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const [editingListId, setEditingListId] = useState<number | null>(null);
   const [editForm, setEditForm] = useState<ListFormState>(() => defaultListForm());
 
+  const loadMembers = async () => {
+    setMembersLoading(true);
+    try {
+      const mRes = await apiFetch<{ members: GuildMemberOption[] }>(`/api/guilds/${guildId}/members`);
+      setMembers(mRes.members || []);
+    } catch {
+      setMembers([]);
+    } finally {
+      setMembersLoading(false);
+    }
+  };
+
   const load = async () => {
     setError(null);
     try {
       const sRes = await apiFetch<GuildSettingsPayload>(`/api/guilds/${guildId}/settings`);
       setData(sRes);
       setDirty(false);
+      setResetAmount(String(sRes.settings.startingPoints > 0 ? sRes.settings.startingPoints : 1000));
+      void loadMembers();
       if (sRes.settings.watchlistExpansion) {
         try {
           const lRes = await apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`);
@@ -177,13 +198,17 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const filteredTeams = useMemo(() => {
     const q = teamQuery.trim().toLowerCase();
     if (!q) return activeTeams;
-    return activeTeams.filter(
-      (t) =>
+    return activeTeams.filter((t) => {
+      const fullName = `${t.name} ${t.mascot}`.trim().toLowerCase();
+      return (
         t.name.toLowerCase().includes(q) ||
+        (t.shortName || '').toLowerCase().includes(q) ||
         t.mascot.toLowerCase().includes(q) ||
+        fullName.includes(q) ||
         t.conference.toLowerCase().includes(q) ||
         t.abbreviation.toLowerCase().includes(q)
-    );
+      );
+    });
   }, [activeTeams, teamQuery]);
 
   const sportSubscriptions: SportSubscriptionDTO[] = data?.sportSubscriptions || [];
@@ -447,6 +472,74 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       load();
     } catch (err: any) {
       setError(err.message);
+    }
+  };
+
+  const handleGivePoints = async () => {
+    const amt = Number(giveAmount);
+    if (!giveMemberId) {
+      setError('Select a member to give or adjust points.');
+      return;
+    }
+    if (!Number.isFinite(amt) || amt === 0) {
+      setError('Enter a non-zero point amount (positive to award, negative to deduct).');
+      return;
+    }
+    setGivingPoints(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await apiFetch<{ username: string; newPoints: number }>(
+        `/api/guilds/${guildId}/points/give`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ discordId: giveMemberId, amount: amt }),
+        }
+      );
+      setGiveAmount('');
+      setBanner(`Adjusted ${res.username}'s balance (${amt > 0 ? `+${amt}` : amt}) — new balance: ${res.newPoints.toLocaleString()} pts.`);
+      await loadMembers();
+      onSettingsSaved?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to adjust member points');
+    } finally {
+      setGivingPoints(false);
+    }
+  };
+
+  const handleResetPoints = async () => {
+    const amt = Number(resetAmount);
+    if (!Number.isFinite(amt) || amt < 0) {
+      setError('Reset amount must be 0 or greater.');
+      return;
+    }
+    const ok = await confirmDialog({
+      eyebrow: 'Reset Server Economy',
+      title: `Reset all members' points to ${amt.toLocaleString()}?`,
+      message: `Every member in "${guildName}" will have their current point balance overwritten with ${amt.toLocaleString()} pts. Open bets and historical stats are unaffected.`,
+      confirmLabel: 'Reset All Points',
+      tone: 'danger',
+    });
+    if (!ok) return;
+
+    setResettingPoints(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const res = await apiFetch<{ amount: number; usersUpdated: number }>(
+        `/api/guilds/${guildId}/points/reset`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ amount: amt }),
+        }
+      );
+      setBanner(`Reset all members' points to ${res.amount.toLocaleString()} pts (${res.usersUpdated} updated).`);
+      await loadMembers();
+      onSettingsSaved?.();
+    } catch (err: any) {
+      setError(err.message || 'Failed to reset points');
+    } finally {
+      setResettingPoints(false);
     }
   };
 
@@ -942,6 +1035,96 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                   className="pf-input w-full px-3 py-1.5 text-sm"
                 />
                 <p className="text-[11px] text-[var(--pf-muted)] mt-1">Initial balance for new members.</p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* General: Member Points Management */}
+        {subTab === 'general' && (
+          <div className="pf-card p-5 space-y-4">
+            <div>
+              <div className="pf-micro text-primary-400 inline-flex items-center gap-1.5">
+                <Coins className="w-3 h-3" /> Member Points Management
+              </div>
+              <h3 className="pf-display text-base font-bold mt-0.5">Give, Adjust &amp; Reset Points</h3>
+              <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                Award bonus points, deduct points, or reset every member&apos;s balance immediately.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="text-xs font-medium block mb-1">Member</label>
+                <select
+                  disabled={membersLoading}
+                  value={giveMemberId}
+                  onChange={(e) => setGiveMemberId(e.target.value)}
+                  className="pf-input w-full px-3 py-2 text-sm disabled:opacity-50"
+                >
+                  <option value="">
+                    {membersLoading ? 'Loading members...' : 'Choose a member...'}
+                  </option>
+                  {members.map((m) => (
+                    <option key={m.discordId} value={m.discordId}>
+                      {m.username}
+                      {m.points !== undefined ? ` (${m.points.toLocaleString()} pts)` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium block mb-1">Amount (+ or −)</label>
+                <input
+                  type="number"
+                  step="10"
+                  value={giveAmount}
+                  onChange={(e) => setGiveAmount(e.target.value)}
+                  placeholder="e.g. 500 or -200"
+                  className="pf-input w-full px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  disabled={givingPoints || !giveMemberId || !giveAmount.trim()}
+                  onClick={() => void handleGivePoints()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2.5 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Coins className="w-3.5 h-3.5" /> {givingPoints ? 'Applying...' : 'Apply Points'}
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-[var(--pf-border)] flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div className="space-y-1">
+                <div className="text-xs font-semibold">Reset All Members&apos; Points</div>
+                <p className="text-[11px] text-[var(--pf-muted)]">
+                  Overwrites every tracked member&apos;s balance in {guildName} with the specified amount.
+                </p>
+              </div>
+              <div className="flex items-end gap-2 shrink-0">
+                <div>
+                  <label className="text-[11px] text-[var(--pf-muted)] block mb-1">Reset Balance</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="10"
+                    value={resetAmount}
+                    onChange={(e) => setResetAmount(e.target.value)}
+                    className="pf-input w-32 px-3 py-2 text-sm"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={resettingPoints}
+                  onClick={() => void handleResetPoints()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 text-xs font-semibold px-3.5 py-2.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> {resettingPoints ? 'Resetting...' : 'Reset All Points'}
+                </button>
               </div>
             </div>
           </div>
@@ -1552,7 +1735,13 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                           className="pf-input w-full px-3 py-2 text-sm disabled:opacity-50"
                         >
                           <option value="">
-                            {teamsLoadingSport === subSport ? 'Loading teams...' : 'Choose a team...'}
+                            {teamsLoadingSport === subSport
+                              ? 'Loading teams...'
+                              : teamQuery.trim() !== ''
+                              ? filteredTeams.length === 0
+                                ? 'No matching teams'
+                                : `Choose a team... (${filteredTeams.length} ${filteredTeams.length === 1 ? 'match' : 'matches'})`
+                              : 'Choose a team...'}
                           </option>
                           {filteredTeams.map((t) => {
                             const val = t.id || t.name;

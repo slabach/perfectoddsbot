@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 func TestPickESPNLine(t *testing.T) {
@@ -331,4 +333,32 @@ func TestCFBDWrapper_TimeoutAndRetry(t *testing.T) {
 			t.Fatalf("expected 2 attempts, got %d", attempts)
 		}
 	})
+}
+
+func TestPortalLaunchButtons(t *testing.T) {
+	rows := PortalLaunchButtons("https://bot.perfectfall.com/?guild=123456&tab=settings")
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 action row, got %d", len(rows))
+	}
+	row, ok := rows[0].(discordgo.ActionsRow)
+	if !ok || len(row.Components) != 2 {
+		t.Fatalf("expected ActionsRow with 2 buttons, got %#v", rows[0])
+	}
+	launchBtn, ok := row.Components[0].(discordgo.Button)
+	if !ok {
+		t.Fatalf("expected discordgo.Button, got %T", row.Components[0])
+	}
+	if launchBtn.Style != discordgo.PrimaryButton || launchBtn.Label != "Launch Discord App" || launchBtn.CustomID != LaunchActivityCustomID {
+		t.Errorf("unexpected launch button: style=%v label=%q customID=%q", launchBtn.Style, launchBtn.Label, launchBtn.CustomID)
+	}
+	webBtn, ok := row.Components[1].(discordgo.Button)
+	if !ok {
+		t.Fatalf("expected discordgo.Button, got %T", row.Components[1])
+	}
+	if webBtn.Style != discordgo.LinkButton || webBtn.Label != "Open Web Portal" {
+		t.Errorf("unexpected web button style/label: style=%v label=%q", webBtn.Style, webBtn.Label)
+	}
+	if webBtn.URL != "https://bot.perfectfall.com/?guild=123456&tab=settings" {
+		t.Errorf("unexpected portal URL: %q", webBtn.URL)
+	}
 }

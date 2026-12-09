@@ -630,6 +630,9 @@ func GetESPNTeams(sportKey string) ([]SportTeamOption, error) {
 				}
 				short := strings.TrimSpace(t.ShortDisplayName)
 				if short == "" {
+					short = strings.TrimSpace(t.Location)
+				}
+				if short == "" {
 					short = display
 				}
 				teams = append(teams, SportTeamOption{

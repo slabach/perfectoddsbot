@@ -14,6 +14,14 @@ import (
 func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
 	customID := i.MessageComponentData().CustomID
 
+	if customID == common.LaunchActivityCustomID {
+		err := HandleLaunchActivityButton(s, i)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
 	if strings.HasPrefix(customID, "bet_") {
 		err := PlaceBet(s, i, db, customID)
 		if err != nil {
@@ -354,6 +362,12 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		}
 		return
 	}
+}
+
+func HandleLaunchActivityButton(s *discordgo.Session, i *discordgo.InteractionCreate) error {
+	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: common.InteractionResponseLaunchActivity,
+	})
 }
 
 func HandleModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {

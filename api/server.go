@@ -126,6 +126,8 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/guilds/{id}/settings", a.RequireGuildAdmin(h.HandleUpdateSettings))
 	mux.HandleFunc("POST /api/guilds/{id}/sport-subscriptions", a.RequireGuildAdmin(h.HandleAddSportSubscription))
 	mux.HandleFunc("DELETE /api/guilds/{id}/sport-subscriptions/{subId}", a.RequireGuildAdmin(h.HandleRemoveSportSubscription))
+	mux.HandleFunc("POST /api/guilds/{id}/points/give", a.RequireGuildAdmin(h.HandleGivePoints))
+	mux.HandleFunc("POST /api/guilds/{id}/points/reset", a.RequireGuildAdmin(h.HandleResetPoints))
 	mux.HandleFunc("POST /api/guilds/{id}/premium/start-trial", a.RequireGuildAdmin(h.HandleStartPremiumTrial))
 	mux.HandleFunc("POST /api/guilds/{id}/integrity-alerts/{alertId}/dismiss", a.RequireGuildAdmin(h.HandleDismissIntegrityAlert))
 	mux.HandleFunc("POST /api/guilds/{id}/integrity-alerts/dismiss-all", a.RequireGuildAdmin(h.HandleDismissAllIntegrityAlerts))

@@ -1,10 +1,8 @@
 package interactionService
 
 import (
-	"encoding/json"
 	"fmt"
 	"perfectOddsBot/models"
-	"perfectOddsBot/models/external"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/guildService"
@@ -15,6 +13,8 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
+
+const subPickSportHintValue = "__pick_sport__"
 
 type teamSubPickerSession struct {
 	Sport string
@@ -46,36 +46,216 @@ func deleteTeamSubSession(sessionID string) {
 	teamSubSessionsMu.Unlock()
 }
 
-func loadCollegeTeamOptions() ([]extService.SportTeamOption, error) {
-	teamListResp, err := common.PFWrapper("https://api.perfectfall.com/school-list")
-	if err != nil {
-		return nil, err
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
 	}
-	defer teamListResp.Body.Close()
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	if max <= 3 {
+		return string(runes[:max])
+	}
+	return string(runes[:max-3]) + "..."
+}
 
-	var teamList external.TeamList
-	if err := json.NewDecoder(teamListResp.Body).Decode(&teamList); err != nil {
-		return nil, err
+func formatTeamChoiceLabel(sport string, t extService.SportTeamOption) string {
+	label := strings.TrimSpace(t.Name)
+	if strings.EqualFold(sport, "college") {
+		if mascot := strings.TrimSpace(t.Mascot); mascot != "" {
+			label += " " + mascot
+		}
+		if conf := strings.TrimSpace(t.Conference); conf != "" {
+			label += " (" + conf + ")"
+		}
+	} else if abbr := strings.TrimSpace(t.Abbreviation); abbr != "" {
+		label += " (" + abbr + ")"
+	}
+	return truncateRunes(label, 100)
+}
+
+func matchesTeamQuery(t extService.SportTeamOption, q string) bool {
+	if q == "" {
+		return true
+	}
+	fullName := strings.TrimSpace(t.Name + " " + t.Mascot)
+	for _, field := range []string{t.Name, t.ShortName, t.Mascot, fullName, t.Conference, t.Abbreviation} {
+		if strings.Contains(strings.ToLower(strings.TrimSpace(field)), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTeamPrefixMatch(t extService.SportTeamOption, q string) bool {
+	if q == "" {
+		return true
+	}
+	for _, field := range []string{t.Name, t.ShortName, t.Abbreviation} {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(field)), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterTeamAutocompleteChoices(teams []extService.SportTeamOption, sport, query string) []*discordgo.ApplicationCommandOptionChoice {
+	sportNorm := strings.ToLower(strings.TrimSpace(sport))
+	if sportNorm == "" {
+		return []*discordgo.ApplicationCommandOptionChoice{
+			{
+				Name:  "Select a sport first, then search teams",
+				Value: subPickSportHintValue,
+			},
+		}
+	}
+	if sportNorm == "mma" {
+		return []*discordgo.ApplicationCommandOptionChoice{
+			{
+				Name:  "UFC Main Event (toggle)",
+				Value: models.UFCModeMainEvent,
+			},
+		}
 	}
 
-	out := make([]extService.SportTeamOption, 0, len(teamList))
-	for _, team := range teamList {
-		name := strings.TrimSpace(team.Name)
-		if name == "" {
+	q := strings.ToLower(strings.TrimSpace(query))
+	prefixMatches := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+	subMatches := make([]*discordgo.ApplicationCommandOptionChoice, 0, 25)
+
+	for _, t := range teams {
+		if !matchesTeamQuery(t, q) {
 			continue
 		}
-		out = append(out, extService.SportTeamOption{
-			ID:           name,
-			Name:         name,
-			ShortName:    name,
-			Mascot:       strings.TrimSpace(team.Mascot),
-			Conference:   strings.TrimSpace(team.Conference),
-			Abbreviation: strings.TrimSpace(team.Abbreviation),
-			LogoURL:      strings.TrimSpace(team.LogoURL),
-			Sport:        "college",
-		})
+		val := strings.TrimSpace(t.ID)
+		if val == "" {
+			val = strings.TrimSpace(t.Name)
+		}
+		choice := &discordgo.ApplicationCommandOptionChoice{
+			Name:  formatTeamChoiceLabel(sportNorm, t),
+			Value: truncateRunes(val, 100),
+		}
+		if q != "" && isTeamPrefixMatch(t, q) {
+			prefixMatches = append(prefixMatches, choice)
+		} else {
+			subMatches = append(subMatches, choice)
+		}
+		if len(prefixMatches) >= 25 {
+			break
+		}
 	}
-	return out, nil
+
+	choices := prefixMatches
+	for _, c := range subMatches {
+		if len(choices) >= 25 {
+			break
+		}
+		choices = append(choices, c)
+	}
+	return choices
+}
+
+// HandleTeamSubscribeAutocomplete serves team suggestions for `/subscribe-to-team team:...`.
+func HandleTeamSubscribeAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	data := i.ApplicationCommandData()
+	if data.Name != "subscribe-to-team" {
+		return
+	}
+
+	var sport, typed, focusedName string
+	for _, opt := range data.Options {
+		switch opt.Name {
+		case "sport":
+			sport = strings.ToLower(strings.TrimSpace(opt.StringValue()))
+		case "team":
+			if opt.Focused {
+				focusedName = opt.Name
+				typed = strings.TrimSpace(opt.StringValue())
+			}
+		}
+	}
+	if focusedName != "team" {
+		return
+	}
+
+	var teams []extService.SportTeamOption
+	if sport != "" && sport != "mma" {
+		var err error
+		teams, err = extService.GetSubscriptionTeams(sport)
+		if err != nil {
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionApplicationCommandAutocompleteResult,
+				Data: &discordgo.InteractionResponseData{Choices: []*discordgo.ApplicationCommandOptionChoice{}},
+			})
+			return
+		}
+	}
+
+	choices := filterTeamAutocompleteChoices(teams, sport, typed)
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionApplicationCommandAutocompleteResult,
+		Data: &discordgo.InteractionResponseData{Choices: choices},
+	})
+}
+
+func resolveTeamOption(teams []extService.SportTeamOption, query string) (*extService.SportTeamOption, []extService.SportTeamOption) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+
+	// 1. Exact ID match (what autocomplete submits as Value).
+	for idx := range teams {
+		if id := strings.TrimSpace(teams[idx].ID); id != "" && strings.EqualFold(id, q) {
+			t := teams[idx]
+			return &t, nil
+		}
+	}
+
+	// 2. Exact match on Name, ShortName, Name+Mascot, or Abbreviation.
+	for idx := range teams {
+		t := teams[idx]
+		fullName := strings.TrimSpace(t.Name + " " + t.Mascot)
+		for _, candidate := range []string{t.Name, t.ShortName, fullName, t.Abbreviation} {
+			if c := strings.TrimSpace(candidate); c != "" && strings.EqualFold(c, q) {
+				matched := t
+				return &matched, nil
+			}
+		}
+	}
+
+	// 3. Canonical college alias match (e.g. "UConn" <-> "Connecticut").
+	if wantKey := extService.CanonicalCollegeTeamKey(q); wantKey != "" {
+		for idx := range teams {
+			t := teams[idx]
+			if !strings.EqualFold(t.Sport, "college") {
+				continue
+			}
+			if extService.CanonicalCollegeTeamKey(t.Name) == wantKey || extService.CanonicalCollegeTeamKey(t.ShortName) == wantKey {
+				matched := t
+				return &matched, nil
+			}
+		}
+	}
+
+	// 4. Substring search across all searchable fields.
+	qLower := strings.ToLower(q)
+	var matches []extService.SportTeamOption
+	for _, t := range teams {
+		if matchesTeamQuery(t, qLower) {
+			matches = append(matches, t)
+		}
+	}
+	if len(matches) == 1 {
+		matched := matches[0]
+		return &matched, nil
+	}
+	return nil, matches
+}
+
+func subscriptionSettingsPortalComponents(guildID string) []discordgo.MessageComponent {
+	portalURL := fmt.Sprintf("%s/?guild=%s&tab=settings", common.ResolveWebPortalURL(), guildID)
+	return common.PortalLaunchButtons(portalURL)
 }
 
 func formatGuildSubscriptionsSummary(db *gorm.DB, guildID string) (string, []models.GuildSportSubscription) {
@@ -114,50 +294,22 @@ func TeamSubscriptionMessage(s *discordgo.Session, i *discordgo.InteractionCreat
 	}
 
 	sport := ""
-	if opts := i.ApplicationCommandData().Options; len(opts) > 0 {
-		sport = strings.ToLower(strings.TrimSpace(opts[0].StringValue()))
+	teamQuery := ""
+	for _, opt := range i.ApplicationCommandData().Options {
+		switch opt.Name {
+		case "sport":
+			sport = strings.ToLower(strings.TrimSpace(opt.StringValue()))
+		case "team":
+			teamQuery = strings.TrimSpace(opt.StringValue())
+		}
 	}
 
-	// If no sport option was provided, show current subscriptions + a removal dropdown (or tip to pass sport).
 	if sport == "" {
-		summary, subs := formatGuildSubscriptionsSummary(db, i.GuildID)
-		embed := &discordgo.MessageEmbed{
-			Title:       "🏟️ Server Sports Auto-Bet Subscriptions",
-			Description: summary + "\nUse `/subscribe-to-team sport:<sport>` to add a team (up to 2 per team sport) or toggle UFC Main Events, or manage everything in `/config` → **Settings**.",
-			Color:       0x3498db,
-		}
-		var components []discordgo.MessageComponent
-		if len(subs) > 0 {
-			minVals := 1
-			removeOpts := make([]discordgo.SelectMenuOption, 0, len(subs))
-			for _, sub := range subs {
-				removeOpts = append(removeOpts, discordgo.SelectMenuOption{
-					Label:       fmt.Sprintf("Remove: %s (%s)", sub.TeamName, strings.ToUpper(sub.Sport)),
-					Value:       strconv.FormatUint(uint64(sub.ID), 10),
-					Description: extService.SubscriptionSportLabel(sub.Sport),
-				})
-				if len(removeOpts) == 25 {
-					break
-				}
-			}
-			components = append(components, discordgo.ActionsRow{
-				Components: []discordgo.MessageComponent{
-					discordgo.SelectMenu{
-						MenuType:    discordgo.StringSelectMenu,
-						CustomID:    "sub_remove_select",
-						Placeholder: "Remove an existing subscription...",
-						MinValues:   &minVals,
-						MaxValues:   1,
-						Options:     removeOpts,
-					},
-				},
-			})
-		}
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Embeds:     []*discordgo.MessageEmbed{embed},
-				Components: components,
+				Content:    "Please select a sport and team to subscribe to. Manage or remove existing subscriptions in the Discord App or web portal:",
+				Components: subscriptionSettingsPortalComponents(i.GuildID),
 				Flags:      discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -173,8 +325,9 @@ func TeamSubscriptionMessage(s *discordgo.Session, i *discordgo.InteractionCreat
 			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 				Type: discordgo.InteractionResponseChannelMessageWithSource,
 				Data: &discordgo.InteractionResponseData{
-					Content: "🥊 **UFC Main Event** auto-betting has been **disabled** for this server.",
-					Flags:   discordgo.MessageFlagsEphemeral,
+					Content:    "🥊 **UFC Main Event** auto-betting has been **disabled** for this server.",
+					Components: subscriptionSettingsPortalComponents(i.GuildID),
+					Flags:      discordgo.MessageFlagsEphemeral,
 				},
 			})
 			return
@@ -186,19 +339,15 @@ func TeamSubscriptionMessage(s *discordgo.Session, i *discordgo.InteractionCreat
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "🥊 **UFC Main Event** auto-betting is now **enabled**! Main Event Moneyline bets will auto-post to your Betting Payout Channel before each UFC card.",
-				Flags:   discordgo.MessageFlagsEphemeral,
+				Content:    "🥊 **UFC Main Event** auto-betting is now **enabled**! Main Event Moneyline bets will auto-post to your Betting Payout Channel before each UFC card.",
+				Components: subscriptionSettingsPortalComponents(i.GuildID),
+				Flags:      discordgo.MessageFlagsEphemeral,
 			},
 		})
 		return
 	}
 
-	var teams []extService.SportTeamOption
-	if sport == "college" {
-		teams, err = loadCollegeTeamOptions()
-	} else {
-		teams, err = extService.GetESPNTeams(sport)
-	}
+	teams, err := extService.GetSubscriptionTeams(sport)
 	if err != nil {
 		common.SendError(s, i, err, db)
 		return
@@ -208,27 +357,77 @@ func TeamSubscriptionMessage(s *discordgo.Session, i *discordgo.InteractionCreat
 		return
 	}
 
+	if teamQuery != "" {
+		exact, matches := resolveTeamOption(teams, teamQuery)
+		if exact != nil {
+			teamID := strings.TrimSpace(exact.ID)
+			if teamID == "" {
+				teamID = exact.Name
+			}
+			if _, addErr := guildService.AddGuildSportSubscription(db, i.GuildID, sport, teamID, exact.Name, exact.LogoURL); addErr != nil {
+				_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+					Type: discordgo.InteractionResponseChannelMessageWithSource,
+					Data: &discordgo.InteractionResponseData{
+						Content:    fmt.Sprintf("⚠️ %v", addErr),
+						Components: subscriptionSettingsPortalComponents(i.GuildID),
+						Flags:      discordgo.MessageFlagsEphemeral,
+					},
+				})
+				return
+			}
+			summary, _ := formatGuildSubscriptionsSummary(db, i.GuildID)
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Content: fmt.Sprintf("✅ Subscribed to **%s** (%s)!\n\n**Active Subscriptions:**\n%s",
+						exact.Name, extService.SubscriptionSportLabel(sport), summary),
+					Components: subscriptionSettingsPortalComponents(i.GuildID),
+					Flags:      discordgo.MessageFlagsEphemeral,
+				},
+			})
+			return
+		}
+		if len(matches) == 0 {
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Content: fmt.Sprintf("No **%s** team found matching %q. Please select a team from the autocomplete suggestions.",
+						extService.SubscriptionSportLabel(sport), teamQuery),
+					Flags: discordgo.MessageFlagsEphemeral,
+				},
+			})
+			return
+		}
+		teams = matches
+	}
+
 	teamMap := make(map[string]extService.SportTeamOption, len(teams))
 	selectOptions := make([]discordgo.SelectMenuOption, 0, len(teams))
 	for _, t := range teams {
-		val := t.ID
+		val := strings.TrimSpace(t.ID)
 		if val == "" {
-			val = t.Name
+			val = strings.TrimSpace(t.Name)
 		}
+		val = truncateRunes(val, 100)
 		teamMap[val] = t
 		desc := strings.TrimSpace(t.Mascot)
-		if desc == "" {
+		if sport == "college" {
+			conf := strings.TrimSpace(t.Conference)
+			switch {
+			case desc != "" && conf != "":
+				desc = fmt.Sprintf("%s %s • %s", t.Name, desc, conf)
+			case desc != "":
+				desc = fmt.Sprintf("%s %s", t.Name, desc)
+			case conf != "":
+				desc = conf
+			default:
+				desc = extService.SubscriptionSportLabel(sport)
+			}
+		} else if desc == "" {
 			desc = extService.SubscriptionSportLabel(sport)
-		} else if sport == "college" {
-			desc = fmt.Sprintf("%s %s", t.Name, t.Mascot)
 		}
-		if len(desc) > 100 {
-			desc = desc[:97] + "..."
-		}
-		label := t.Name
-		if len(label) > 100 {
-			label = label[:97] + "..."
-		}
+		desc = truncateRunes(desc, 100)
+		label := truncateRunes(t.Name, 100)
 		selectOptions = append(selectOptions, discordgo.SelectMenuOption{
 			Label:       label,
 			Value:       val,
@@ -254,12 +453,17 @@ func TeamSubscriptionMessage(s *discordgo.Session, i *discordgo.InteractionCreat
 
 	minValues := 1
 	currentPage := 0
+	promptText := fmt.Sprintf("Select a **%s** team to subscribe to (up to %d per sport) — Page %d/%d *(tip: use the `team` option to search)*:",
+		extService.SubscriptionSportLabel(sport), models.MaxTeamSubsPerSport, currentPage+1, len(pages))
+	if teamQuery != "" {
+		promptText = fmt.Sprintf("Multiple **%s** teams matched %q — pick one below (Page %d/%d):",
+			extService.SubscriptionSportLabel(sport), teamQuery, currentPage+1, len(pages))
+	}
 	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Content: fmt.Sprintf("Select a **%s** team to subscribe to (up to %d per sport) — Page %d/%d:",
-				extService.SubscriptionSportLabel(sport), models.MaxTeamSubsPerSport, currentPage+1, len(pages)),
-			Flags: discordgo.MessageFlagsEphemeral,
+			Content: promptText,
+			Flags:   discordgo.MessageFlagsEphemeral,
 			Components: []discordgo.MessageComponent{
 				discordgo.ActionsRow{
 					Components: []discordgo.MessageComponent{
@@ -414,7 +618,7 @@ func HandleTeamSubscribeSubmit(s *discordgo.Session, i *discordgo.InteractionCre
 			Type: discordgo.InteractionResponseUpdateMessage,
 			Data: &discordgo.InteractionResponseData{
 				Content:    fmt.Sprintf("⚠️ %v", err),
-				Components: []discordgo.MessageComponent{},
+				Components: subscriptionSettingsPortalComponents(i.GuildID),
 			},
 		})
 	}
@@ -424,7 +628,7 @@ func HandleTeamSubscribeSubmit(s *discordgo.Session, i *discordgo.InteractionCre
 		Type: discordgo.InteractionResponseUpdateMessage,
 		Data: &discordgo.InteractionResponseData{
 			Content:    fmt.Sprintf("✅ Subscribed to **%s** (%s)!\n\n**Active Subscriptions:**\n%s", teamName, extService.SubscriptionSportLabel(sport), summary),
-			Components: []discordgo.MessageComponent{},
+			Components: subscriptionSettingsPortalComponents(i.GuildID),
 		},
 	})
 }
@@ -450,7 +654,7 @@ func HandleTeamSubscribeRemove(s *discordgo.Session, i *discordgo.InteractionCre
 		Data: &discordgo.InteractionResponseData{
 			Content:    fmt.Sprintf("🗑️ Subscription removed.\n\n**Active Subscriptions:**\n%s", summary),
 			Embeds:     []*discordgo.MessageEmbed{},
-			Components: []discordgo.MessageComponent{},
+			Components: subscriptionSettingsPortalComponents(i.GuildID),
 		},
 	})
 }
@@ -498,7 +702,7 @@ func HandleStartPremiumTrialButton(s *discordgo.Session, i *discordgo.Interactio
 		Type: discordgo.InteractionResponseUpdateMessage,
 		Data: &discordgo.InteractionResponseData{
 			Embeds:     []*discordgo.MessageEmbed{embed},
-			Components: []discordgo.MessageComponent{},
+			Components: subscriptionSettingsPortalComponents(i.GuildID),
 		},
 	})
 }

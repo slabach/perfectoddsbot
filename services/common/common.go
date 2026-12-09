@@ -296,12 +296,40 @@ func FormatParlayOdds(multiplier float64) string {
 	return fmt.Sprintf("%.2fx", multiplier)
 }
 
+const (
+	LaunchActivityCustomID            = "launch_activity"
+	InteractionResponseLaunchActivity = discordgo.InteractionResponseType(12)
+)
+
 func ResolveWebPortalURL() string {
 	raw := strings.TrimRight(strings.Trim(strings.TrimSpace(os.Getenv("WEB_BASE_URL")), `"'`), "/")
 	if raw == "" {
 		return "https://bot.perfectfall.com"
 	}
 	return raw
+}
+
+// PortalLaunchButtons returns an ActionsRow containing a Launch Discord App
+// (LAUNCH_ACTIVITY) button alongside an Open Web Portal link button.
+func PortalLaunchButtons(portalURL string) []discordgo.MessageComponent {
+	return []discordgo.MessageComponent{
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.Button{
+					Label:    "Launch Discord App",
+					Style:    discordgo.PrimaryButton,
+					CustomID: LaunchActivityCustomID,
+					Emoji:    &discordgo.ComponentEmoji{Name: "🚀"},
+				},
+				discordgo.Button{
+					Label: "Open Web Portal",
+					Style: discordgo.LinkButton,
+					URL:   portalURL,
+					Emoji: &discordgo.ComponentEmoji{Name: "🌐"},
+				},
+			},
+		},
+	}
 }
 
 func GetOddsFromBet(bet models.Bet, option int) int {

@@ -1929,3 +1929,88 @@ func TestSecurityHeadersAndActivityCSRF(t *testing.T) {
 		t.Fatalf("expected 403 for untrusted origin, got %d body=%s", recEvil.Code, recEvil.Body.String())
 	}
 }
+
+func TestHandleGiveAndResetPoints(t *testing.T) {
+	gdb, mock, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
+	ctx := &auth.GuildRequestContext{
+		Session: &auth.SessionData{UserID: "admin-1", DisplayName: "Admin"},
+		Guild:   &models.Guild{GuildID: "g1", GuildName: "Test Server", StartingPoints: 1000},
+		Mutual:  auth.MutualGuild{ID: "g1", Name: "Test Server", IsAdmin: true},
+	}
+
+	t.Run("rejects invalid give-points inputs", func(t *testing.T) {
+		for _, body := range []string{`{"discordId":"","amount":100}`, `{"discordId":"u2","amount":0}`} {
+			req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/points/give", bytes.NewBufferString(body))
+			req = auth.WithGuildCtx(req, ctx)
+			rec := httptest.NewRecorder()
+			h.HandleGivePoints(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("body=%s expected 400, got %d (%s)", body, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("gives points and clamps negative deductions at 0", func(t *testing.T) {
+		mock.ExpectQuery("SELECT \\* FROM `users` WHERE").
+			WithArgs("u2", "g1", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "username", "points"}).
+				AddRow(5, "u2", "g1", "Alice", 250.0))
+		mock.ExpectExec("UPDATE `users` SET").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("INSERT INTO `watchlist_activities`").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+
+		req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/points/give", bytes.NewBufferString(`{"discordId":"u2","amount":-500}`))
+		req = auth.WithGuildCtx(req, ctx)
+		rec := httptest.NewRecorder()
+		h.HandleGivePoints(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		var out map[string]interface{}
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if out["newPoints"].(float64) != 0 {
+			t.Errorf("expected clamped newPoints=0, got %v", out["newPoints"])
+		}
+	})
+
+	t.Run("rejects negative reset amount and resets guild users", func(t *testing.T) {
+		reqBad := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/points/reset", bytes.NewBufferString(`{"amount":-10}`))
+		reqBad = auth.WithGuildCtx(reqBad, ctx)
+		recBad := httptest.NewRecorder()
+		h.HandleResetPoints(recBad, reqBad)
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for negative reset, got %d", recBad.Code)
+		}
+
+		mock.ExpectExec("UPDATE `users` SET `points`=\\?,`updated_at`=\\? WHERE guild_id = \\?").
+			WithArgs(1500.0, sqlmock.AnyArg(), "g1").
+			WillReturnResult(sqlmock.NewResult(0, 4))
+		mock.ExpectExec("INSERT INTO `watchlist_activities`").
+			WillReturnResult(sqlmock.NewResult(2, 1))
+
+		req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/points/reset", bytes.NewBufferString(`{"amount":1500}`))
+		req = auth.WithGuildCtx(req, ctx)
+		rec := httptest.NewRecorder()
+		h.HandleResetPoints(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		var out map[string]interface{}
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if out["amount"].(float64) != 1500 || out["usersUpdated"].(float64) != 4 {
+			t.Errorf("unexpected reset output: %+v", out)
+		}
+	})
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
