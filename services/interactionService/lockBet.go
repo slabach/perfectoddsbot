@@ -1,12 +1,13 @@
 package interactionService
 
 import (
-	"errors"
 	"fmt"
+	"log"
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/betService"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
-	"perfectOddsBot/services/messageService"
+	"perfectOddsBot/services/watchlistService"
 	"strconv"
 	"strings"
 
@@ -38,99 +39,117 @@ func canManageBetInteraction(s *discordgo.Session, i *discordgo.InteractionCreat
 	return guild.CanManageCustomBet(false, userID, roles, bet.CreatedByDiscordID), nil
 }
 
+func respondLockEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate, deferred bool, content string) {
+	if s == nil || i == nil || i.Interaction == nil {
+		return
+	}
+	if deferred {
+		if _, err := s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
+			Content: content,
+			Flags:   discordgo.MessageFlagsEphemeral,
+		}); err != nil {
+			log.Printf("LockBet: error sending ephemeral followup: %v", err)
+		}
+		return
+	}
+	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Content: content,
+			Flags:   discordgo.MessageFlagsEphemeral,
+		},
+	}); err != nil {
+		log.Printf("LockBet: error sending ephemeral response: %v", err)
+	}
+}
+
 func LockBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
 	betID, err := strconv.Atoi(strings.TrimPrefix(customID, "lock_bet_"))
 	if err != nil {
-		return errors.New(fmt.Sprintf("Error parsing bet ID: %v", err))
+		return fmt.Errorf("Error parsing bet ID: %w", err)
+	}
+
+	// Acknowledge immediately so Discord never times out (10062) while DB/role/message calls run.
+	deferred := false
+	if s != nil && i != nil && i.Interaction != nil {
+		if deferErr := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseDeferredMessageUpdate,
+		}); deferErr != nil {
+			log.Printf("LockBet: error deferring interaction for bet %d: %v", betID, deferErr)
+		} else {
+			deferred = true
+		}
 	}
 
 	var bet models.Bet
 	result := db.First(&bet, "id = ? AND guild_id = ?", betID, i.GuildID)
 	if result.Error != nil || bet.ID == 0 {
-		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "Bet not found.",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
-		if err != nil {
-			return errors.New(fmt.Sprintf("Error sending bet not found message: %v", err))
-		}
+		respondLockEphemeral(s, i, deferred, "Bet not found.")
 		return nil
 	}
 
 	allowed, permErr := canManageBetInteraction(s, i, db, bet)
 	if permErr != nil {
-		return permErr
+		log.Printf("LockBet: error checking permissions for bet %d: %v", betID, permErr)
+		respondLockEphemeral(s, i, deferred, "Failed to verify permissions for this bet. Please try again.")
+		return nil
 	}
 	if !allowed {
-		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "You are not authorized to lock this bet.",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
-		if err != nil {
-			return errors.New(fmt.Sprintf("Error sending unauthorized message: %v", err))
-		}
+		respondLockEphemeral(s, i, deferred, "You are not authorized to lock this bet.")
 		return nil
 	}
 
 	if bet.GameStartDate != nil && bet.CfbdID == nil && bet.EspnID == nil && (bet.WatchlistItemID == nil || bet.RatingOverUnder == nil) {
-		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "This bet has an automatic lock timer and cannot be locked early.",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
-		if err != nil {
-			return errors.New(fmt.Sprintf("Error sending auto-lock guard message: %v", err))
-		}
+		respondLockEphemeral(s, i, deferred, "This bet has an automatic lock timer and cannot be locked early.")
 		return nil
 	}
 
 	if !bet.Active || bet.Paid {
-		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: "This bet is already locked or resolved.",
-				Flags:   discordgo.MessageFlagsEphemeral,
-			},
-		})
-		if err != nil {
-			return errors.New(fmt.Sprintf("Error sending already-locked message: %v", err))
-		}
+		respondLockEphemeral(s, i, deferred, "This bet is already locked or resolved.")
 		return nil
 	}
 
-	bet.Active = false
-	db.Save(&bet)
-
-	_, err = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
-		ID:      i.Message.ID,
-		Channel: i.ChannelID,
-		Components: &[]discordgo.MessageComponent{
-			discordgo.ActionsRow{
-				Components: []discordgo.MessageComponent{messageService.GetResolveButton(bet.ID)},
-			},
-		},
-	})
-	if err != nil {
-		return errors.New(fmt.Sprintf("Error removing buttons from the message: %v", err))
+	creatorFooter := ""
+	if i.Message != nil {
+		if len(i.Message.Embeds) > 0 && i.Message.Embeds[0] != nil && i.Message.Embeds[0].Footer != nil {
+			creatorFooter = strings.TrimSpace(i.Message.Embeds[0].Footer.Text)
+		}
+		if bet.MessageID == nil && i.Message.ID != "" {
+			msgID := i.Message.ID
+			bet.MessageID = &msgID
+		}
+		if bet.ChannelID == "" {
+			bet.ChannelID = i.ChannelID
+		}
 	}
 
-	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: fmt.Sprintf("Bet '%s' has been locked and is no longer accepting new bets.", bet.Description),
-		},
-	})
-	if err != nil {
-		return errors.New(fmt.Sprintf("Error sending bet locked message: %v", err))
+	locked, lockErr := betService.LockCustomBet(s, db, &bet, creatorFooter)
+	if lockErr != nil {
+		log.Printf("LockBet: error locking bet %d: %v", bet.ID, lockErr)
+		respondLockEphemeral(s, i, deferred, "Failed to lock this bet. Please try again.")
+		return nil
 	}
+	if !locked {
+		respondLockEphemeral(s, i, deferred, "This bet is already locked or resolved.")
+		return nil
+	}
+
+	var actorID, actorName string
+	if i.Member != nil && i.Member.User != nil {
+		actorID = i.Member.User.ID
+		actorName = common.GetUsernameFromUser(i.Member.User)
+	}
+	watchlistService.LogActivity(
+		db,
+		bet.GuildID,
+		nil,
+		actorID,
+		actorName,
+		models.ActivityCategoryBet,
+		"lock_bet",
+		bet.Description,
+		"Locked from Discord",
+	)
 
 	return nil
 }

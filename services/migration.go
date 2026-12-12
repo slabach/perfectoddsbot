@@ -1071,3 +1071,19 @@ func RunManualPremiumOverrideBackfill(db *gorm.DB) error {
 
 	return db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error
 }
+
+// RunWelcomeSentAtBackfill marks all pre-existing guild rows with a non-null welcome_sent_at
+// so existing servers never receive the new-server welcome embed on restarts or reconnects.
+func RunWelcomeSentAtBackfill(db *gorm.DB) error {
+	const name = "welcome_sent_at_backfill_v1"
+	var existing models.Migration
+	if err := db.Where("name = ?", name).First(&existing).Error; err == nil && existing.ID != 0 {
+		return nil
+	}
+
+	if err := db.Exec("UPDATE guilds SET welcome_sent_at = COALESCE(created_at, NOW()) WHERE welcome_sent_at IS NULL").Error; err != nil {
+		return fmt.Errorf("backfill welcome_sent_at: %w", err)
+	}
+
+	return db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error
+}

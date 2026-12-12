@@ -182,3 +182,45 @@ func TestRunDuplicateGuildCleanupMigration_IdempotentOnDuplicateMigrationRecord(
 		t.Fatalf("unmet SQL expectations: %v", err)
 	}
 }
+
+func TestRunWelcomeSentAtBackfill_SkipsWhenAlreadyRecorded(t *testing.T) {
+	db, mock, cleanup := openMigrationMockDB(t)
+	defer cleanup()
+
+	now := time.Now()
+	mock.ExpectQuery("SELECT \\* FROM `migrations` WHERE name = \\? AND `migrations`\\.`deleted_at` IS NULL ORDER BY `migrations`\\.`id` LIMIT \\?").
+		WithArgs("welcome_sent_at_backfill_v1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at", "deleted_at", "name", "executed_at"}).
+			AddRow(uint(1), now, now, nil, "welcome_sent_at_backfill_v1", now))
+
+	if err := RunWelcomeSentAtBackfill(db); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
+
+func TestRunWelcomeSentAtBackfill_UpdatesNullRowsAndRecordsMigration(t *testing.T) {
+	db, mock, cleanup := openMigrationMockDB(t)
+	defer cleanup()
+
+	mock.ExpectQuery("SELECT \\* FROM `migrations` WHERE name = \\? AND `migrations`\\.`deleted_at` IS NULL ORDER BY `migrations`\\.`id` LIMIT \\?").
+		WithArgs("welcome_sent_at_backfill_v1", 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	mock.ExpectExec("UPDATE guilds SET welcome_sent_at = COALESCE\\(created_at, NOW\\(\\)\\) WHERE welcome_sent_at IS NULL").
+		WillReturnResult(sqlmock.NewResult(0, 7))
+
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO `migrations`").
+		WillReturnResult(sqlmock.NewResult(10, 1))
+	mock.ExpectCommit()
+
+	if err := RunWelcomeSentAtBackfill(db); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}

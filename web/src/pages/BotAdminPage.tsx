@@ -269,6 +269,15 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const [sendingTest, setSendingTest] = useState(false);
   const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Welcome message preview/test state
+  const [welcomeGuildId, setWelcomeGuildId] = useState('');
+  const [welcomeChannelId, setWelcomeChannelId] = useState('');
+  const [welcomeChannels, setWelcomeChannels] = useState<Array<{ id: string; name: string; position: number; writable: boolean }>>([]);
+  const [welcomeAutoChannelId, setWelcomeAutoChannelId] = useState('');
+  const [loadingWelcomeChannels, setLoadingWelcomeChannels] = useState(false);
+  const [sendingWelcomeTest, setSendingWelcomeTest] = useState(false);
+  const [welcomeTestFeedback, setWelcomeTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
   const [confirmInput, setConfirmInput] = useState('');
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
@@ -414,6 +423,12 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
         const ownServer = readyTargets.find((t) => t.ownerInServer);
         return ownServer?.guildId || readyTargets[0]?.guildId || '';
       });
+      const allTargets = res.targets || [];
+      setWelcomeGuildId((prev) => {
+        if (prev && allTargets.some((t) => t.guildId === prev)) return prev;
+        const ownServer = allTargets.find((t) => t.ownerInServer);
+        return ownServer?.guildId || allTargets[0]?.guildId || '';
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed loading broadcast targets');
     } finally {
@@ -461,6 +476,36 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       void loadInbox(inboxFilter);
     }
   }, [section, windowRange, serversData, loadingServers, portalUsage, loadingPortalUsage, targetsResp, loadingTargets, broadcastHistory.length, loadingHistory, inboxData, loadingInbox, inboxFilter, loadServers, loadPortalUsage, loadBroadcastTargets, loadBroadcastHistory, loadInbox]);
+
+  useEffect(() => {
+    if (section !== 'broadcast' || !welcomeGuildId) return;
+    let cancelled = false;
+    setLoadingWelcomeChannels(true);
+    setWelcomeChannelId('');
+    setWelcomeAutoChannelId('');
+    setWelcomeChannels([]);
+    apiFetch<{
+      guildId: string;
+      autoSelectedChannelId: string;
+      channels: Array<{ id: string; name: string; position: number; writable: boolean }>;
+    }>(`/api/bot-admin/servers/${encodeURIComponent(welcomeGuildId)}/channels`)
+      .then((res) => {
+        if (cancelled) return;
+        setWelcomeChannels(res.channels || []);
+        setWelcomeAutoChannelId(res.autoSelectedChannelId || '');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setWelcomeChannels([]);
+        setWelcomeAutoChannelId('');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingWelcomeChannels(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, welcomeGuildId]);
 
   // Track browser tab visibility so polling pauses automatically in background tabs
   useEffect(() => {
@@ -660,6 +705,37 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       });
     } finally {
       setSendingTest(false);
+    }
+  };
+
+  const handleSendWelcomeTest = async () => {
+    if (!welcomeGuildId) return;
+    setSendingWelcomeTest(true);
+    setWelcomeTestFeedback(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        guildName: string;
+        channelName: string;
+        mode: 'auto' | 'manual';
+      }>('/api/bot-admin/welcome/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          guildId: welcomeGuildId,
+          channelId: welcomeChannelId,
+        }),
+      });
+      setWelcomeTestFeedback({
+        ok: true,
+        text: `Welcome test sent to ${res.guildName} in #${res.channelName} (${res.mode}).`,
+      });
+    } catch (e) {
+      setWelcomeTestFeedback({
+        ok: false,
+        text: e instanceof Error ? e.message : 'Failed sending welcome test message',
+      });
+    } finally {
+      setSendingWelcomeTest(false);
     }
   };
 
@@ -2159,6 +2235,89 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                   <Megaphone className="w-4 h-4" />
                   Preview &amp; Confirm Broadcast ({selectedTargets.length})
                 </button>
+              </div>
+
+              {/* Test Server Welcome Message */}
+              <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-2.5 overflow-hidden">
+                <div>
+                  <div className="text-xs font-semibold">Test Server Welcome Message</div>
+                  <p className="text-[11px] text-[var(--pf-muted)]">
+                    Posts the new-server welcome embed (with Launch Discord App &amp; Web Portal buttons) without altering{' '}
+                    <code>welcome_sent_at</code>.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 min-w-0">
+                  <select
+                    value={welcomeGuildId}
+                    onChange={(e) => {
+                      setWelcomeGuildId(e.target.value);
+                      setWelcomeTestFeedback(null);
+                    }}
+                    className="pf-input flex-1 min-w-0 w-full max-w-full truncate px-2.5 py-1.5 text-xs"
+                    disabled={(targetsResp?.targets || []).length === 0}
+                  >
+                    {(targetsResp?.targets || []).length === 0 ? (
+                      <option value="">No connected servers available</option>
+                    ) : (
+                      (targetsResp?.targets || []).map((t) => {
+                        const shortGuild = t.guildName.length > 42 ? `${t.guildName.slice(0, 42)}…` : t.guildName;
+                        return (
+                          <option key={t.guildId} value={t.guildId}>
+                            {t.ownerInServer ? '★ ' : ''}
+                            {shortGuild}
+                          </option>
+                        );
+                      })
+                    )}
+                  </select>
+                  <select
+                    value={welcomeChannelId}
+                    onChange={(e) => setWelcomeChannelId(e.target.value)}
+                    className="pf-input flex-1 min-w-0 w-full max-w-full truncate px-2.5 py-1.5 text-xs"
+                    disabled={!welcomeGuildId || loadingWelcomeChannels}
+                  >
+                    {loadingWelcomeChannels ? (
+                      <option value="">Loading channels…</option>
+                    ) : (
+                      <>
+                        <option value="">
+                          {(() => {
+                            const autoCh = welcomeChannels.find((c) => c.id === welcomeAutoChannelId);
+                            return autoCh
+                              ? `Auto-select (uses real join logic — #${autoCh.name})`
+                              : 'Auto-select (no safe writable channel found)';
+                          })()}
+                        </option>
+                        {welcomeChannels.map((c) => (
+                          <option key={c.id} value={c.id} disabled={!c.writable}>
+                            #{c.name}
+                            {c.writable ? '' : ' (no send perms)'}
+                          </option>
+                        ))}
+                      </>
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleSendWelcomeTest()}
+                    disabled={!welcomeGuildId || loadingWelcomeChannels || sendingWelcomeTest}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-md border border-primary-500/60 text-primary-600 dark:text-primary-400 hover:bg-primary-500 hover:text-white px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                  >
+                    {sendingWelcomeTest ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    Send Welcome Test
+                  </button>
+                </div>
+                {welcomeTestFeedback && (
+                  <div
+                    className={`text-xs rounded px-2.5 py-1.5 ${
+                      welcomeTestFeedback.ok
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-red-500/15 text-red-600 dark:text-red-300'
+                    }`}
+                  >
+                    {welcomeTestFeedback.text}
+                  </div>
+                )}
               </div>
             </div>
 

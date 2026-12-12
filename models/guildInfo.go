@@ -60,6 +60,9 @@ type Guild struct {
 	// Custom bet permission policy: "admins" (default), "roles", or "everyone"
 	CustomBetsMode   string `gorm:"size:16;default:'admins'"`
 	CustomBetRoleIDs string `gorm:"type:json"`
+
+	// Onboarding welcome message tracking (set once posted on initial server join)
+	WelcomeSentAt *time.Time
 }
 
 const (

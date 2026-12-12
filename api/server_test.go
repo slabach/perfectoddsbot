@@ -2263,3 +2263,141 @@ func TestShareRouteDynamicOGAndNoIndex(t *testing.T) {
 		}
 	})
 }
+
+func TestBotAdminWelcomeTestAuthorizationAndValidation(t *testing.T) {
+	mgr := &auth.Manager{
+		SessionSecret: []byte("test-secret-key"),
+		ClientID:      "cid",
+		ClientSecret:  "csec",
+		BaseURL:       "https://bot.perfectfall.com",
+		BotAdminIDs:   auth.ParseBotAdminIDs("owner-1"),
+	}
+
+	otherTok, _ := mgr.SignSession(&auth.SessionData{
+		UserID:      "someone-else",
+		Username:    "someone",
+		DisplayName: "Someone",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	ownerTok, _ := mgr.SignSession(&auth.SessionData{
+		UserID:      "owner-1",
+		Username:    "owner",
+		DisplayName: "Owner",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+
+	t.Run("enforces RequireBotAdmin on channels and welcome test routes", func(t *testing.T) {
+		srv := &Server{
+			Auth:     mgr,
+			Handlers: handlers.New(nil, nil, mgr, mgr.BaseURL),
+		}
+		router := srv.Handler()
+
+		for _, tc := range []struct {
+			method string
+			path   string
+			body   string
+		}{
+			{http.MethodGet, "/api/bot-admin/servers/g1/channels", ""},
+			{http.MethodPost, "/api/bot-admin/welcome/test", `{"guildId":"g1"}`},
+		} {
+			recUnauth := httptest.NewRecorder()
+			router.ServeHTTP(recUnauth, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+			if recUnauth.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s unauth = %d, want 401", tc.method, tc.path, recUnauth.Code)
+			}
+
+			reqOther := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			reqOther.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: otherTok})
+			recOther := httptest.NewRecorder()
+			router.ServeHTTP(recOther, reqOther)
+			if recOther.Code != http.StatusForbidden {
+				t.Fatalf("%s %s non-owner = %d, want 403", tc.method, tc.path, recOther.Code)
+			}
+		}
+	})
+
+	t.Run("validates payload and session availability for owner", func(t *testing.T) {
+		srv := &Server{
+			Auth:     mgr,
+			Handlers: handlers.New(nil, nil, mgr, mgr.BaseURL),
+		}
+		router := srv.Handler()
+
+		reqMissingGuild := httptest.NewRequest(http.MethodPost, "/api/bot-admin/welcome/test", strings.NewReader(`{}`))
+		reqMissingGuild.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: ownerTok})
+		recMissing := httptest.NewRecorder()
+		router.ServeHTTP(recMissing, reqMissingGuild)
+		if recMissing.Code != http.StatusBadRequest {
+			t.Fatalf("missing guildId = %d, want 400 body=%s", recMissing.Code, recMissing.Body.String())
+		}
+
+		reqNoSession := httptest.NewRequest(http.MethodPost, "/api/bot-admin/welcome/test", strings.NewReader(`{"guildId":"g1"}`))
+		reqNoSession.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: ownerTok})
+		recNoSession := httptest.NewRecorder()
+		router.ServeHTTP(recNoSession, reqNoSession)
+		if recNoSession.Code != http.StatusServiceUnavailable {
+			t.Fatalf("nil session = %d, want 503 body=%s", recNoSession.Code, recNoSession.Body.String())
+		}
+	})
+
+	t.Run("returns sorted text channels and autoSelectedChannelId from state", func(t *testing.T) {
+		dg := &discordgo.Session{State: discordgo.NewState()}
+		dg.State.User = &discordgo.User{ID: "bot-1", Username: "PerfectOddsBot"}
+		g := &discordgo.Guild{
+			ID:              "g1",
+			Name:            "Test Server",
+			SystemChannelID: "ch-sys",
+			Roles: []*discordgo.Role{
+				{ID: "g1", Permissions: discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionEmbedLinks},
+			},
+			Members: []*discordgo.Member{
+				{GuildID: "g1", User: dg.State.User},
+			},
+			Channels: []*discordgo.Channel{
+				{ID: "ch-voice", GuildID: "g1", Name: "Voice", Type: discordgo.ChannelTypeGuildVoice, Position: 0},
+				{ID: "ch-gen", GuildID: "g1", Name: "general", Type: discordgo.ChannelTypeGuildText, Position: 2},
+				{ID: "ch-sys", GuildID: "g1", Name: "welcome", Type: discordgo.ChannelTypeGuildText, Position: 1},
+			},
+		}
+		if err := dg.State.GuildAdd(g); err != nil {
+			t.Fatalf("GuildAdd: %v", err)
+		}
+
+		srv := &Server{
+			Auth:     mgr,
+			Handlers: handlers.New(dg, nil, mgr, mgr.BaseURL),
+		}
+		router := srv.Handler()
+
+		req := httptest.NewRequest(http.MethodGet, "/api/bot-admin/servers/g1/channels", nil)
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: ownerTok})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET channels status = %d, want 200 body=%s", rec.Code, rec.Body.String())
+		}
+
+		var resp struct {
+			GuildID               string `json:"guildId"`
+			AutoSelectedChannelID string `json:"autoSelectedChannelId"`
+			Channels              []struct {
+				ID       string `json:"id"`
+				Name     string `json:"name"`
+				Writable bool   `json:"writable"`
+			} `json:"channels"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if resp.AutoSelectedChannelID != "ch-sys" {
+			t.Fatalf("autoSelectedChannelId = %q, want ch-sys", resp.AutoSelectedChannelID)
+		}
+		if len(resp.Channels) != 2 || resp.Channels[0].ID != "ch-sys" || resp.Channels[1].ID != "ch-gen" {
+			t.Fatalf("unexpected channels payload: %+v", resp.Channels)
+		}
+		if !resp.Channels[0].Writable || !resp.Channels[1].Writable {
+			t.Fatalf("expected channels to be writable: %+v", resp.Channels)
+		}
+	})
+}

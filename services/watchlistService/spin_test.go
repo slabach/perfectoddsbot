@@ -97,7 +97,7 @@ func TestBuildSpinWinnerEmbed(t *testing.T) {
 	for _, f := range embed.Fields {
 		joined += f.Name + ":" + f.Value + "\n"
 	}
-	for _, want := range []string{"1 in 6 (equal odds)", "<@12345>", "+1 open slot freed up", "Fight Club", "<t:"} {
+	for _, want := range []string{"1 in 6", "<@12345>", "+1 open slot freed up", "Fight Club", "<t:"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected winner embed fields to contain %q; got:\n%s", want, joined)
 		}

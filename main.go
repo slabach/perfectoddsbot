@@ -165,6 +165,11 @@ func runApp() {
 		log.Fatalf("Error running manual premium override backfill: %v", err)
 	}
 
+	err = services.RunWelcomeSentAtBackfill(db)
+	if err != nil {
+		log.Fatalf("Error running welcome_sent_at backfill: %v", err)
+	}
+
 	token := os.Getenv("DISCORD_BOT_TOKEN")
 	if token == "" {
 		log.Fatalf("DISCORD_BOT_TOKEN not set in environment variables")
@@ -187,7 +192,11 @@ func runApp() {
 	dg.AddHandler(func(s *discordgo.Session, e *discordgo.EntitlementDelete) {
 		guildService.HandleEntitlementDelete(s, db, e)
 	})
+	dg.AddHandler(func(s *discordgo.Session, g *discordgo.GuildCreate) {
+		go guildService.HandleGuildCreate(s, db, g)
+	})
 	dg.AddHandler(func(s *discordgo.Session, r *discordgo.Ready) {
+		guildService.RecordReadyGuilds(r)
 		err := s.UpdateGameStatus(0, "bot.perfectfall.com")
 		if err != nil {
 			return

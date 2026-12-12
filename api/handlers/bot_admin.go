@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/guildService"
 	"sort"
 	"strconv"
 	"strings"
@@ -1586,4 +1588,200 @@ func (h *Handler) HandleBotAdminBroadcastHistory(w http.ResponseWriter, r *http.
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"history": out})
+}
+
+type botAdminChannelDTO struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Position int    `json:"position"`
+	Writable bool   `json:"writable"`
+}
+
+func (h *Handler) resolveLiveGuildForAdmin(guildID string) (*botLiveGuild, []*discordgo.Channel, error) {
+	liveGuilds, _ := h.fetchLiveBotGuilds(false)
+	var matched *botLiveGuild
+	for idx := range liveGuilds {
+		if liveGuilds[idx].ID == guildID {
+			copyG := liveGuilds[idx]
+			matched = &copyG
+			break
+		}
+	}
+	if matched == nil {
+		return nil, nil, nil
+	}
+
+	channels := matched.Channels
+	if len(channels) == 0 && h.Session != nil {
+		fetched, err := h.Session.GuildChannels(guildID)
+		if err != nil {
+			return matched, nil, err
+		}
+		channels = fetched
+	}
+	return matched, channels, nil
+}
+
+func (h *Handler) HandleBotAdminServerChannels(w http.ResponseWriter, r *http.Request) {
+	guildID := strings.TrimSpace(r.PathValue("guildId"))
+	if guildID == "" {
+		writeError(w, http.StatusBadRequest, "Missing guildId")
+		return
+	}
+	if h.Session == nil {
+		writeError(w, http.StatusServiceUnavailable, "Discord bot session is not connected")
+		return
+	}
+
+	matched, channels, fetchErr := h.resolveLiveGuildForAdmin(guildID)
+	if matched == nil {
+		writeError(w, http.StatusNotFound, "Bot is not currently connected to that server")
+		return
+	}
+	if fetchErr != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed fetching channels for server: %v", fetchErr))
+		return
+	}
+
+	textChannels := make([]*discordgo.Channel, 0, len(channels))
+	for _, ch := range channels {
+		if ch != nil && ch.Type == discordgo.ChannelTypeGuildText && strings.TrimSpace(ch.ID) != "" {
+			textChannels = append(textChannels, ch)
+		}
+	}
+	sort.Slice(textChannels, func(i, j int) bool {
+		if textChannels[i].Position != textChannels[j].Position {
+			return textChannels[i].Position < textChannels[j].Position
+		}
+		return textChannels[i].ID < textChannels[j].ID
+	})
+
+	dgGuild := &discordgo.Guild{
+		ID:              matched.ID,
+		Name:            matched.Name,
+		SystemChannelID: matched.SystemChannelID,
+		Channels:        channels,
+	}
+	autoSelectedID := guildService.SelectWelcomeChannel(h.Session, dgGuild)
+
+	out := make([]botAdminChannelDTO, 0, len(textChannels))
+	for _, ch := range textChannels {
+		out = append(out, botAdminChannelDTO{
+			ID:       ch.ID,
+			Name:     ch.Name,
+			Position: ch.Position,
+			Writable: guildService.BotCanPostWelcome(h.Session, matched.ID, ch),
+		})
+	}
+
+	guildName := matched.Name
+	if strings.TrimSpace(guildName) == "" {
+		guildName = matched.ID
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"guildId":               matched.ID,
+		"guildName":             guildName,
+		"autoSelectedChannelId": autoSelectedID,
+		"channels":              out,
+	})
+}
+
+func (h *Handler) HandleBotAdminWelcomeTest(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		GuildID   string `json:"guildId"`
+		ChannelID string `json:"channelId"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+
+	guildID := strings.TrimSpace(body.GuildID)
+	if guildID == "" {
+		writeError(w, http.StatusBadRequest, "Select a server to send the welcome test to")
+		return
+	}
+	if h.Session == nil {
+		writeError(w, http.StatusServiceUnavailable, "Discord bot session is not connected")
+		return
+	}
+
+	matched, channels, fetchErr := h.resolveLiveGuildForAdmin(guildID)
+	if matched == nil {
+		writeError(w, http.StatusNotFound, "Bot is not currently connected to that server")
+		return
+	}
+	if fetchErr != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed fetching channels for server: %v", fetchErr))
+		return
+	}
+
+	guildName := matched.Name
+	if strings.TrimSpace(guildName) == "" {
+		guildName = matched.ID
+	}
+
+	requestedChannelID := strings.TrimSpace(body.ChannelID)
+	targetChannelID := requestedChannelID
+	targetChannelName := ""
+	mode := "manual"
+
+	if targetChannelID == "" {
+		mode = "auto"
+		dgGuild := &discordgo.Guild{
+			ID:              matched.ID,
+			Name:            matched.Name,
+			SystemChannelID: matched.SystemChannelID,
+			Channels:        channels,
+		}
+		targetChannelID = guildService.SelectWelcomeChannel(h.Session, dgGuild)
+		if targetChannelID == "" {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("No safe writable text channel found for %s", guildName))
+			return
+		}
+	}
+
+	var matchedCh *discordgo.Channel
+	for _, ch := range channels {
+		if ch != nil && ch.ID == targetChannelID {
+			matchedCh = ch
+			break
+		}
+	}
+	if matchedCh == nil {
+		fetchedCh, chErr := h.Session.Channel(targetChannelID)
+		if chErr != nil || fetchedCh == nil {
+			writeError(w, http.StatusBadRequest, "Selected channel was not found")
+			return
+		}
+		matchedCh = fetchedCh
+	}
+	if matchedCh.GuildID != matched.ID {
+		writeError(w, http.StatusBadRequest, "Selected channel does not belong to that server")
+		return
+	}
+	if matchedCh.Type != discordgo.ChannelTypeGuildText {
+		writeError(w, http.StatusBadRequest, "Selected channel must be a standard text channel")
+		return
+	}
+	targetChannelName = matchedCh.Name
+	if strings.TrimSpace(targetChannelName) == "" {
+		targetChannelName = targetChannelID
+	}
+
+	msg := guildService.BuildWelcomeMessage(common.ResolveWebPortalURL())
+	if _, sendErr := h.Session.ChannelMessageSendComplex(targetChannelID, msg); sendErr != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Discord rejected welcome test in #%s: %v", targetChannelName, sendErr))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":          true,
+		"guildId":     matched.ID,
+		"guildName":   guildName,
+		"channelId":   targetChannelID,
+		"channelName": targetChannelName,
+		"mode":        mode,
+	})
 }
