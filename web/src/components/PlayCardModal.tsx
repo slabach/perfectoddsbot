@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Eye, Loader2, Search, Sparkles, X } from 'lucide-react';
 import { apiFetch } from '../api';
 import { PlayCardOptionsResponse, PlayCardResponse } from '../types';
+import { useToast } from './Toast';
 
 interface Props {
   guildId: string;
@@ -11,10 +12,11 @@ interface Props {
 }
 
 export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPlayed }) => {
+  const toast = useToast();
   const [options, setOptions] = useState<PlayCardOptionsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [selectedValue, setSelectedValue] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -27,7 +29,7 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
 
   const loadOptions = async (cid: number, mode = '', entryId = 0) => {
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     setSelectedValue('');
     setSearchQuery('');
     try {
@@ -40,7 +42,7 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
       );
       setOptions(res);
     } catch (e: any) {
-      setError(e.message || 'Failed to load play options.');
+      setLoadError(e.message || 'Failed to load play options.');
     } finally {
       setLoading(false);
     }
@@ -85,7 +87,7 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
 
     if (options.stepKind === 'wiretap_mode') {
       if (!selectedValue) {
-        setError('Please choose a move.');
+        toast.error('Please choose a move.');
         return;
       }
       setWiretapMode(selectedValue);
@@ -96,7 +98,7 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
     // Brass Knuckles step 1 (pick entry) -> step 2 (pick opposing bettor)
     if (options.cardId === 10101 && options.stepKind === 'entry') {
       if (!selectedValue) {
-        setError('Please select a bet entry.');
+        toast.error('Please select a bet entry.');
         return;
       }
       const eid = parseInt(selectedValue, 10) || 0;
@@ -106,7 +108,7 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
     }
 
     if (options.stepKind !== 'immediate' && !selectedValue) {
-      setError('Please make a selection.');
+      toast.error('Please make a selection.');
       return;
     }
 
@@ -132,7 +134,6 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
     }
 
     setSubmitting(true);
-    setError(null);
     try {
       const res = await apiFetch<PlayCardResponse>(`/api/guilds/${guildId}/cards/play`, {
         method: 'POST',
@@ -143,7 +144,7 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
         onPlayed();
       }
     } catch (e: any) {
-      setError(e.message || 'Failed to play card.');
+      toast.error(e.message || 'Failed to play card.');
     } finally {
       setSubmitting(false);
     }
@@ -264,7 +265,6 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
                       type="button"
                       onClick={() => {
                         setSelectedValue(choice.value);
-                        setError(null);
                       }}
                       className={`w-full text-left rounded-lg border px-3 py-2.5 transition cursor-pointer ${
                         selected
@@ -279,12 +279,6 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
                     </button>
                   );
                 })}
-              </div>
-            )}
-
-            {error && (
-              <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3 py-2 text-xs text-red-800 dark:text-red-400">
-                {error}
               </div>
             )}
 
@@ -312,9 +306,9 @@ export const PlayCardModal: React.FC<Props> = ({ guildId, cardId, onClose, onPla
             </div>
           </div>
         ) : (
-          error && (
+          loadError && (
             <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3 py-2 text-xs text-red-800 dark:text-red-400">
-              {error}
+              {loadError}
             </div>
           )
         )}

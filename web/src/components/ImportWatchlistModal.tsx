@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { FileJson, Upload, X } from 'lucide-react';
 import { apiFetch } from '../api';
 import { WatchlistList } from '../types';
+import { useToast } from './Toast';
 
 export interface ImportResult {
   listId: number;
@@ -26,12 +27,12 @@ export const ImportWatchlistModal: React.FC<Props> = ({
   onClose,
   onImported,
 }) => {
+  const toast = useToast();
   const [lists, setLists] = useState<WatchlistList[]>(providedLists || []);
   const [targetListId, setTargetListId] = useState<number>(defaultListId || 0);
   const [rawJson, setRawJson] = useState('');
   const [fileName, setFileName] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (providedLists && providedLists.length > 0) {
@@ -51,30 +52,28 @@ export const ImportWatchlistModal: React.FC<Props> = ({
           setTargetListId(def.ID);
         }
       })
-      .catch((e: any) => setError(e.message));
+      .catch((e: any) => toast.error(e.message || 'Failed to load watchlists'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guildId]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setError(null);
     setFileName(file.name);
     try {
       const text = await file.text();
       setRawJson(text);
     } catch {
-      setError('Failed to read selected file.');
+      toast.error('Failed to read selected file.');
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
 
     const trimmed = rawJson.trim();
     if (!trimmed) {
-      setError('Upload a JSON file or paste your exported watchlist JSON first.');
+      toast.error('Upload a JSON file or paste your exported watchlist JSON first.');
       return;
     }
 
@@ -82,7 +81,7 @@ export const ImportWatchlistModal: React.FC<Props> = ({
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      setError('Invalid JSON syntax. Please make sure you pasted the full JSON export.');
+      toast.error('Invalid JSON syntax. Please make sure you pasted the full JSON export.');
       return;
     }
 
@@ -97,7 +96,7 @@ export const ImportWatchlistModal: React.FC<Props> = ({
       });
       onImported(res);
     } catch (err: any) {
-      setError(err.message || 'Import failed');
+      toast.error(err.message || 'Import failed');
     } finally {
       setImporting(false);
     }
@@ -124,12 +123,6 @@ export const ImportWatchlistModal: React.FC<Props> = ({
         <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
           Supports full JSON exports from your existing Watchlist bot (<code>watchlist_full_export</code>) as well as PerfectOddsBot backups. Duplicates already in the target list are automatically skipped, and any requester not found in this server will be labeled <strong>User not found</strong> so you can edit and assign them manually.
         </p>
-
-        {error && (
-          <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3.5 py-2 text-xs text-red-800 dark:text-red-400">
-            {error}
-          </div>
-        )}
 
         <div>
           <label className="text-xs font-medium block mb-1">Target Watchlist</label>

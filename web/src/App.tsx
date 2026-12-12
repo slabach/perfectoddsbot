@@ -40,6 +40,7 @@ import { useTheme } from './theme';
 import { AuthState, GuildOverview, MutualGuild } from './types';
 import { ContactModal, SUPPORT_EMAIL } from './components/ContactModal';
 import { LandingLiveStats } from './components/LandingLiveStats';
+import { useToast } from './components/Toast';
 
 const PublicShareView = lazy(() =>
   import('./pages/PublicShareView').then((m) => ({ default: m.PublicShareView }))
@@ -179,6 +180,7 @@ const ConsoleApp: React.FC = () => {
   const inActivity = useMemo(() => isDiscordActivity(), []);
   const inMobileActivity = useMemo(() => isMobileDiscordActivity(), []);
   const { mode, toggle } = useTheme();
+  const toast = useToast();
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [hadSessionHint] = useState<boolean>(() => readSessionHint());
   const [backendStatus, setBackendStatus] = useState<BackendStatus>('loading');
@@ -440,6 +442,7 @@ const ConsoleApp: React.FC = () => {
   };
 
   useEffect(() => {
+    toast.clear();
     setViewAsMember(false);
     if (!selectedGuildId) {
       setOverview(null);
@@ -448,7 +451,7 @@ const ConsoleApp: React.FC = () => {
     }
     setOverview(null);
     loadOverview(selectedGuildId);
-  }, [selectedGuildId]);
+  }, [selectedGuildId, toast]);
 
   const isRealAdmin = Boolean(overview?.guild.isAdmin);
   const effectiveIsAdmin = isRealAdmin && !viewAsMember;

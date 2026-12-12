@@ -35,6 +35,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../api';
+import { useToast } from '../components/Toast';
 import {
   AdminActivityWindow,
   BotAdminContactResponse,
@@ -226,6 +227,7 @@ const DiscordMessagePreview: React.FC<{
 };
 
 export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) => {
+  const toast = useToast();
   const [windowRange, setWindowRange] = useState<AdminActivityWindow>('7d');
   const [section, setSection] = useState<AdminSection>('feeds');
 
@@ -237,7 +239,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [refreshingFeeds, setRefreshingFeeds] = useState(false);
   const [feedsUpdatedAt, setFeedsUpdatedAt] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   // 15-second feed polling controls
   const [pollingPaused, setPollingPaused] = useState(false);
@@ -251,7 +252,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const [serverFilter, setServerFilter] = useState<ServerFilter>('all');
   const [showDisconnected, setShowDisconnected] = useState(false);
   const [savingKeys, setSavingKeys] = useState<Record<string, boolean>>({});
-  const [serverNotice, setServerNotice] = useState<string | null>(null);
 
   // Broadcast composer, targets, test-send, confirmation & history
   const [bcFormat, setBcFormat] = useState<'embed' | 'text'>('embed');
@@ -267,7 +267,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
 
   const [testGuildId, setTestGuildId] = useState('');
   const [sendingTest, setSendingTest] = useState(false);
-  const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Welcome message preview/test state
   const [welcomeGuildId, setWelcomeGuildId] = useState('');
@@ -276,7 +275,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const [welcomeAutoChannelId, setWelcomeAutoChannelId] = useState('');
   const [loadingWelcomeChannels, setLoadingWelcomeChannels] = useState(false);
   const [sendingWelcomeTest, setSendingWelcomeTest] = useState(false);
-  const [welcomeTestFeedback, setWelcomeTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
   const [confirmInput, setConfirmInput] = useState('');
@@ -303,7 +301,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const [replyOpenId, setReplyOpenId] = useState<number | null>(null);
   const [replyText, setReplyText] = useState('');
   const [replyMarkResolved, setReplyMarkResolved] = useState(true);
-  const [replyFeedback, setReplyFeedback] = useState<Record<number, { ok: boolean; text: string }>>({});
   const [notesOpenId, setNotesOpenId] = useState<number | null>(null);
   const [notesDraft, setNotesDraft] = useState('');
 
@@ -318,7 +315,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const loadOverview = useCallback(async (win: AdminActivityWindow, forceRefresh = false) => {
     const reqId = ++overviewReqId.current;
     setLoadingOverview(true);
-    setError(null);
     try {
       const qs = `window=${encodeURIComponent(win)}${forceRefresh ? '&refresh=1' : ''}`;
       const res = await apiFetch<BotAdminOverview>(`/api/bot-admin/overview?${qs}`);
@@ -337,13 +333,13 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       setSecondsUntilPoll(FEED_POLL_SECONDS);
     } catch (e) {
       if (overviewReqId.current !== reqId) return;
-      setError(e instanceof Error ? e.message : 'Failed to load bot admin overview');
+      toast.error(e instanceof Error ? e.message : 'Failed to load bot admin overview');
     } finally {
       if (overviewReqId.current === reqId) {
         setLoadingOverview(false);
       }
     }
-  }, []);
+  }, [syncUnreadCount, toast]);
 
   const loadFeeds = useCallback(async () => {
     setRefreshingFeeds(true);
@@ -376,11 +372,11 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       setPortalUsage(res);
       setPortalOnlineNow(res.onlineNow.total);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed loading portal usage metrics');
+      toast.error(e instanceof Error ? e.message : 'Failed loading portal usage metrics');
     } finally {
       setLoadingPortalUsage(false);
     }
-  }, []);
+  }, [toast]);
 
   const loadInbox = useCallback(async (filter: InboxFilter = inboxFilter) => {
     setLoadingInbox(true);
@@ -390,25 +386,24 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       setInboxData(res);
       syncUnreadCount(res.counts.unread);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed loading contact inbox');
+      toast.error(e instanceof Error ? e.message : 'Failed loading contact inbox');
     } finally {
       setLoadingInbox(false);
     }
-  }, [inboxFilter]);
+  }, [inboxFilter, syncUnreadCount, toast]);
 
   const loadServers = useCallback(async (win: AdminActivityWindow, forceRefresh = false) => {
     setLoadingServers(true);
-    setServerNotice(null);
     try {
       const qs = `window=${encodeURIComponent(win)}${forceRefresh ? '&refresh=1' : ''}`;
       const res = await apiFetch<BotAdminServersResponse>(`/api/bot-admin/servers?${qs}`);
       setServersData(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed loading server list');
+      toast.error(e instanceof Error ? e.message : 'Failed loading server list');
     } finally {
       setLoadingServers(false);
     }
-  }, []);
+  }, [toast]);
 
   const loadBroadcastTargets = useCallback(async (forceRefresh = false) => {
     setLoadingTargets(true);
@@ -430,11 +425,11 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
         return ownServer?.guildId || allTargets[0]?.guildId || '';
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed loading broadcast targets');
+      toast.error(e instanceof Error ? e.message : 'Failed loading broadcast targets');
     } finally {
       setLoadingTargets(false);
     }
-  }, []);
+  }, [toast]);
 
   const loadBroadcastHistory = useCallback(async () => {
     setLoadingHistory(true);
@@ -561,7 +556,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
     const prevServers = serversData.servers;
     const saveKey = `${guildId}:${keyTag}`;
     setSavingKeys((prev) => ({ ...prev, [saveKey]: true }));
-    setServerNotice(null);
 
     // Optimistic update
     setServersData((curr) => {
@@ -605,7 +599,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
     } catch (e) {
       // Rollback on failure
       setServersData((curr) => (curr ? { ...curr, servers: prevServers } : curr));
-      setServerNotice(e instanceof Error ? e.message : 'Failed updating server entitlements');
+      toast.error(e instanceof Error ? e.message : 'Failed updating server entitlements');
     } finally {
       setSavingKeys((prev) => {
         const next = { ...prev };
@@ -676,7 +670,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const handleSendTest = async () => {
     if (!testGuildId || !broadcastMessageValid) return;
     setSendingTest(true);
-    setTestFeedback(null);
     try {
       const res = await apiFetch<{
         ok: boolean;
@@ -694,15 +687,11 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
           footer: bcFooter,
         }),
       });
-      setTestFeedback({
-        ok: true,
-        text: `Test sent to ${res.guildName} in #${res.channelName} (${channelSourceLabel(res.channelSource).label}).`,
-      });
+      toast.success(
+        `Test sent to ${res.guildName} in #${res.channelName} (${channelSourceLabel(res.channelSource).label}).`
+      );
     } catch (e) {
-      setTestFeedback({
-        ok: false,
-        text: e instanceof Error ? e.message : 'Failed sending test message',
-      });
+      toast.error(e instanceof Error ? e.message : 'Failed sending test message');
     } finally {
       setSendingTest(false);
     }
@@ -711,7 +700,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const handleSendWelcomeTest = async () => {
     if (!welcomeGuildId) return;
     setSendingWelcomeTest(true);
-    setWelcomeTestFeedback(null);
     try {
       const res = await apiFetch<{
         ok: boolean;
@@ -725,15 +713,11 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
           channelId: welcomeChannelId,
         }),
       });
-      setWelcomeTestFeedback({
-        ok: true,
-        text: `Welcome test sent to ${res.guildName} in #${res.channelName} (${res.mode}).`,
-      });
+      toast.success(
+        `Welcome test sent to ${res.guildName} in #${res.channelName} (${res.mode}).`
+      );
     } catch (e) {
-      setWelcomeTestFeedback({
-        ok: false,
-        text: e instanceof Error ? e.message : 'Failed sending welcome test message',
-      });
+      toast.error(e instanceof Error ? e.message : 'Failed sending welcome test message');
     } finally {
       setSendingWelcomeTest(false);
     }
@@ -742,7 +726,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const handleConfirmBroadcast = async () => {
     if (confirmInput.trim() !== 'SEND' || selectedTargets.length === 0 || !broadcastMessageValid) return;
     setSendingBroadcast(true);
-    setError(null);
     try {
       const res = await apiFetch<{ jobId: string; total: number }>('/api/bot-admin/broadcast/send', {
         method: 'POST',
@@ -771,7 +754,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       setConfirmModalOpen(false);
       setConfirmInput('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed starting broadcast');
+      toast.error(e instanceof Error ? e.message : 'Failed starting broadcast');
     } finally {
       setSendingBroadcast(false);
     }
@@ -806,7 +789,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
         setNotesOpenId(null);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed updating message');
+      toast.error(e instanceof Error ? e.message : 'Failed updating message');
     } finally {
       setInboxBusyId(null);
     }
@@ -816,25 +799,17 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
     const trimmed = replyText.trim();
     if (!trimmed) return;
     setInboxBusyId(id);
-    setReplyFeedback((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
     try {
       await apiFetch<{ ok: boolean; message: ContactMessageItem }>(`/api/bot-admin/contact/${id}/reply-dm`, {
         method: 'POST',
         body: JSON.stringify({ reply: trimmed, markResolved: replyMarkResolved }),
       });
-      setReplyFeedback((prev) => ({ ...prev, [id]: { ok: true, text: 'Discord DM reply sent!' } }));
+      toast.success('Discord DM reply sent!');
       setReplyText('');
       setReplyOpenId(null);
       await loadInbox(inboxFilter);
     } catch (e) {
-      setReplyFeedback((prev) => ({
-        ...prev,
-        [id]: { ok: false, text: e instanceof Error ? e.message : 'Failed sending Discord DM reply' },
-      }));
+      toast.error(e instanceof Error ? e.message : 'Failed sending Discord DM reply');
     } finally {
       setInboxBusyId(null);
     }
@@ -847,7 +822,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
       await apiFetch(`/api/bot-admin/contact/${id}`, { method: 'DELETE' });
       await loadInbox(inboxFilter);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed deleting message');
+      toast.error(e instanceof Error ? e.message : 'Failed deleting message');
     } finally {
       setInboxBusyId(null);
     }
@@ -924,19 +899,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
           </button>
         </div>
       </div>
-
-      {error && (
-        <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-xs sm:text-sm text-red-800 dark:text-red-300 flex items-center justify-between gap-3">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            className="text-xs font-semibold underline cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
 
       {/* Persistent KPI Summary Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -1701,12 +1663,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
             </div>
           </div>
 
-          {serverNotice && (
-            <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 px-3 py-2 text-xs text-red-800 dark:text-red-300">
-              {serverNotice}
-            </div>
-          )}
-
           {loadingServers && !serversData ? (
             <div className="py-10 text-center text-xs text-[var(--pf-muted)] flex items-center justify-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-primary-500" /> Loading servers...
@@ -2204,17 +2160,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                     Send Test
                   </button>
                 </div>
-                {testFeedback && (
-                  <div
-                    className={`text-xs rounded px-2.5 py-1.5 ${
-                      testFeedback.ok
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-red-500/15 text-red-600 dark:text-red-300'
-                    }`}
-                  >
-                    {testFeedback.text}
-                  </div>
-                )}
               </div>
 
               {/* Primary CTA to Open Confirm Modal */}
@@ -2251,7 +2196,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                     value={welcomeGuildId}
                     onChange={(e) => {
                       setWelcomeGuildId(e.target.value);
-                      setWelcomeTestFeedback(null);
                     }}
                     className="pf-input flex-1 min-w-0 w-full max-w-full truncate px-2.5 py-1.5 text-xs"
                     disabled={(targetsResp?.targets || []).length === 0}
@@ -2307,17 +2251,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                     Send Welcome Test
                   </button>
                 </div>
-                {welcomeTestFeedback && (
-                  <div
-                    className={`text-xs rounded px-2.5 py-1.5 ${
-                      welcomeTestFeedback.ok
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-red-500/15 text-red-600 dark:text-red-300'
-                    }`}
-                  >
-                    {welcomeTestFeedback.text}
-                  </div>
-                )}
               </div>
             </div>
 
@@ -2620,7 +2553,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
             <div className="space-y-3">
               {filteredInboxMessages.map((msg) => {
                 const busy = inboxBusyId === msg.id;
-                const fb = replyFeedback[msg.id];
                 const mailtoHref = msg.contactEmail
                   ? `mailto:${encodeURIComponent(msg.contactEmail)}?subject=${encodeURIComponent(`Re: ${msg.subject} (Ticket #${msg.id})`)}`
                   : '';
@@ -2717,18 +2649,6 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                     {msg.adminNotes && notesOpenId !== msg.id && (
                       <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-3 py-2 text-xs text-[var(--pf-muted)]">
                         <strong className="text-[var(--pf-text)]">Note:</strong> {msg.adminNotes}
-                      </div>
-                    )}
-
-                    {fb && (
-                      <div
-                        className={`rounded px-3 py-1.5 text-xs ${
-                          fb.ok
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-red-500/15 text-red-600 dark:text-red-300'
-                        }`}
-                      >
-                        {fb.text}
                       </div>
                     )}
 

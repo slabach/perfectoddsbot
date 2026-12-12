@@ -33,6 +33,7 @@ import { MAX_PARLAY_LEGS, calculateSinglePayout, formatAmericanOdds } from '../.
 import { BetSlip, SlipReceipt } from '../BetSlip';
 import { MyBetsPanel, TicketStatusFilter, TicketTypeFilter } from '../MyBetsPanel';
 import { useConfirm } from '../ConfirmDialog';
+import { useToast } from '../Toast';
 
 const CLOSE_DURATION_OPTIONS = [
   { value: '1', label: '1 hour' },
@@ -149,14 +150,13 @@ export const BettingTab: React.FC<Props> = ({
 }) => {
   const canCreateCustom = isAdmin || canCreateCustomBets;
   const confirmDialog = useConfirm();
+  const toast = useToast();
   const [bets, setBets] = useState<BetDTO[]>([]);
   const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>([]);
   const [userPoints, setUserPoints] = useState<number>(0);
   const [myOpenTicketsCount, setMyOpenTicketsCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [banner, setBanner] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [startingTrial, setStartingTrial] = useState(false);
 
   // Sportsbook Board vs My Bets view + filters
@@ -195,7 +195,6 @@ export const BettingTab: React.FC<Props> = ({
   const [loadedSports, setLoadedSports] = useState<Partial<Record<SportKey, boolean>>>({});
   const [offseasonNotes, setOffseasonNotes] = useState<Partial<Record<SportKey, string>>>({});
   const [sportsLoading, setSportsLoading] = useState<SportKey | null>(null);
-  const [sportsError, setSportsError] = useState<string | null>(null);
   const [sportsSearch, setSportsSearch] = useState('');
   const [cfbPowerOnly, setCfbPowerOnly] = useState(true);
   const [cbbTop25Only, setCbbTop25Only] = useState(true);
@@ -229,7 +228,6 @@ export const BettingTab: React.FC<Props> = ({
     setOffseasonNotes({});
     setSelectedSportsGameId('');
     setSportsSearch('');
-    setSportsError(null);
     setSlipLegs([]);
     setSlipReceipt(null);
     setBoardSearch('');
@@ -246,7 +244,6 @@ export const BettingTab: React.FC<Props> = ({
   const loadSportsGames = async (sport: SportKey, forceRefresh = false) => {
     if (!premiumEnabled) return;
     setSportsLoading(sport);
-    setSportsError(null);
     try {
       const qs = forceRefresh ? '?refresh=1' : '';
       const res = await apiFetch<{ games: SportsGameOption[]; offseason?: boolean; message?: string }>(
@@ -259,7 +256,7 @@ export const BettingTab: React.FC<Props> = ({
         [sport]: res.offseason ? res.message || `${sportDisplayLabel(sport)} is currently in the offseason.` : '',
       }));
     } catch (e: any) {
-      setSportsError(e.message || `Failed to load ${sportDisplayLabel(sport)} matchups.`);
+      toast.error(e.message || `Failed to load ${sportDisplayLabel(sport)} matchups.`);
     } finally {
       setSportsLoading(null);
     }
@@ -324,18 +321,16 @@ export const BettingTab: React.FC<Props> = ({
 
   const handleStartTrial = async () => {
     setStartingTrial(true);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{ premiumTrialEndsAt: string }>(
         `/api/guilds/${guildId}/premium/start-trial`,
         { method: 'POST' }
       );
       const endLabel = new Date(res.premiumTrialEndsAt).toLocaleDateString();
-      setBanner(`14-Day All-Sports Premium trial activated! Full access enabled until ${endLabel}.`);
+      toast.success(`14-Day All-Sports Premium trial activated! Full access enabled until ${endLabel}.`);
       onPremiumUpdated?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to activate trial');
+      toast.error(err.message || 'Failed to activate trial');
     } finally {
       setStartingTrial(false);
     }
@@ -344,8 +339,6 @@ export const BettingTab: React.FC<Props> = ({
   const handleCreateSportsBet = async (sport: SportKey, betType: 'ats' | 'moneyline') => {
     if (!selectedSportsGame) return;
     setPostingSportsBet(betType);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{ bet: { ID: number; Description: string } }>(
         `/api/guilds/${guildId}/sports/${sport}/bets`,
@@ -362,12 +355,12 @@ export const BettingTab: React.FC<Props> = ({
       const matchup = selectedSportsGame.isCombat
         ? `${selectedSportsGame.homeTeam} vs ${selectedSportsGame.awayTeam}`
         : `${selectedSportsGame.awayTeam} @ ${selectedSportsGame.homeTeam}`;
-      setBanner(
+      toast.success(
         `Posted ${sportDisplayLabel(sport)} ${label} bet (#${res.bet.ID}) for ${matchup} to Discord!`
       );
       await Promise.all([load(), loadSportsGames(sport, false)]);
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to post sports bet');
     } finally {
       setPostingSportsBet(null);
     }
@@ -389,7 +382,7 @@ export const BettingTab: React.FC<Props> = ({
       const openParlays = parlays.filter((p) => p.status === 'pending' || p.status === 'partial').length;
       setMyOpenTicketsCount(openStraight + openParlays);
     } catch (e: any) {
-      setError(e.message || 'Failed to load your bets');
+      toast.error(e.message || 'Failed to load your bets');
     } finally {
       if (!silent) setMyBetsLoading(false);
     }
@@ -428,7 +421,7 @@ export const BettingTab: React.FC<Props> = ({
         setRatingLine(defaultPick.ExternalRating > 0 ? defaultPick.ExternalRating.toFixed(1) : '');
       }
     } catch (e: any) {
-      setError(e.message);
+      toast.error(e.message || 'Failed to load bets');
     } finally {
       if (silent) {
         setRefreshing(false);
@@ -492,8 +485,6 @@ export const BettingTab: React.FC<Props> = ({
 
   const handleCreateCustom = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setBanner(null);
 
     const payload: Record<string, any> = {
       description: desc,
@@ -506,16 +497,16 @@ export const BettingTab: React.FC<Props> = ({
     if (customAutoLockPreset === 'datetime') {
       const parsed = new Date(customAutoLockDateTime);
       if (!customAutoLockDateTime || Number.isNaN(parsed.getTime())) {
-        setError('Choose a valid auto-lock date and time.');
+        toast.error('Choose a valid auto-lock date and time.');
         return;
       }
       const diffMs = parsed.getTime() - Date.now();
       if (diffMs < 5 * 60 * 1000) {
-        setError('Auto-lock time must be at least 5 minutes in the future.');
+        toast.error('Auto-lock time must be at least 5 minutes in the future.');
         return;
       }
       if (diffMs > 90 * 24 * 60 * 60 * 1000) {
-        setError('Auto-lock time cannot be more than 90 days in the future.');
+        toast.error('Auto-lock time cannot be more than 90 days in the future.');
         return;
       }
       payload.closesAt = parsed.toISOString();
@@ -525,7 +516,7 @@ export const BettingTab: React.FC<Props> = ({
           ? parseFloat(customAutoLockHours)
           : parseFloat(customAutoLockPreset);
       if (!Number.isFinite(hrs) || hrs < 5 / 60 || hrs > 2160) {
-        setError('Auto-lock duration must be between 5 minutes (0.09 hrs) and 90 days (2160 hrs).');
+        toast.error('Auto-lock duration must be between 5 minutes (0.09 hrs) and 90 days (2160 hrs).');
         return;
       }
       payload.autoLockHours = hrs;
@@ -541,14 +532,14 @@ export const BettingTab: React.FC<Props> = ({
       setOpt2('');
       setCustomAutoLockPreset('none');
       setCustomAutoLockDateTime('');
-      setBanner(
+      toast.success(
         customAutoLockPreset !== 'none'
           ? 'Bet created with auto-lock timer and posted to Discord!'
           : 'Bet created and posted to Discord!'
       );
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to create bet');
     }
   };
 
@@ -562,15 +553,13 @@ export const BettingTab: React.FC<Props> = ({
     });
     if (!ok) return;
     setLockingBetId(bet.id);
-    setError(null);
-    setBanner(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/bets/${bet.id}/lock`, { method: 'POST' });
       setSlipLegs((prev) => prev.filter((l) => l.betId !== bet.id));
-      setBanner(`Bet #${bet.id} locked — no longer accepting new wagers. Resolve it from the Locked tab when ready.`);
+      toast.success(`Bet #${bet.id} locked — no longer accepting new wagers. Resolve it from the Locked tab when ready.`);
       load(true);
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to lock bet');
     } finally {
       setLockingBetId(null);
     }
@@ -579,17 +568,15 @@ export const BettingTab: React.FC<Props> = ({
   const handleCreateRatingOU = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedItem) {
-      setError('Select a watchlist movie first.');
+      toast.error('Select a watchlist movie first.');
       return;
     }
     const closeInHours =
       closePreset === 'custom' ? parseFloat(customCloseHours) : parseFloat(closePreset);
     if (!Number.isFinite(closeInHours) || closeInHours < 0.5 || closeInHours > 720) {
-      setError('Choose how long until betting auto-closes (between 0.5 and 720 hours).');
+      toast.error('Choose how long until betting auto-closes (between 0.5 and 720 hours).');
       return;
     }
-    setError(null);
-    setBanner(null);
     try {
       const parsedLine = parseFloat(ratingLine);
       const res = await apiFetch<{ line: number; closesAt?: string }>(`/api/guilds/${guildId}/bets/rating-ou`, {
@@ -602,12 +589,12 @@ export const BettingTab: React.FC<Props> = ({
           closeInHours,
         }),
       });
-      setBanner(
+      toast.success(
         `Opened Rating Over/Under ${res.line.toFixed(1)} bet for "${selectedItem.Title}" and posted to Discord!`
       );
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to open rating bet');
     }
   };
 
@@ -637,8 +624,12 @@ export const BettingTab: React.FC<Props> = ({
 
   const handleToggleSlipPick = (bet: BetDTO, option: 1 | 2) => {
     if (!isBetOpen(bet)) return;
-    setError(null);
     setSlipReceipt(null);
+    const alreadyInSlip = slipLegs.some((l) => l.betId === bet.id);
+    if (!alreadyInSlip && slipLegs.length >= MAX_PARLAY_LEGS) {
+      toast.warning(`You can combine at most ${MAX_PARLAY_LEGS} legs on a single slip.`);
+      return;
+    }
     setSlipLegs((prev) => {
       const existing = prev.find((l) => l.betId === bet.id);
       if (existing) {
@@ -659,7 +650,6 @@ export const BettingTab: React.FC<Props> = ({
         );
       }
       if (prev.length >= MAX_PARLAY_LEGS) {
-        setError(`You can combine at most ${MAX_PARLAY_LEGS} legs on a single slip.`);
         return prev;
       }
       return [
@@ -678,8 +668,6 @@ export const BettingTab: React.FC<Props> = ({
 
   const handlePlaceParlay = async (amount: number): Promise<boolean> => {
     setSlipSubmitting(true);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{ parlay: ParlayTicketDTO; userPoints: number }>(
         `/api/guilds/${guildId}/parlays`,
@@ -709,7 +697,7 @@ export const BettingTab: React.FC<Props> = ({
       await Promise.all([load(true), loadMyBets(true)]);
       return true;
     } catch (err: any) {
-      setError(err.message || 'Failed to place parlay');
+      toast.error(err.message || 'Failed to place parlay');
       return false;
     } finally {
       setSlipSubmitting(false);
@@ -720,8 +708,6 @@ export const BettingTab: React.FC<Props> = ({
     wagers: Array<{ betId: number; option: 1 | 2; amount: number }>
   ): Promise<boolean> => {
     setSlipSubmitting(true);
-    setError(null);
-    setBanner(null);
     try {
       let latestPoints = userPoints;
       let totalWagered = 0;
@@ -765,7 +751,7 @@ export const BettingTab: React.FC<Props> = ({
       await Promise.all([load(true), loadMyBets(true)]);
       return true;
     } catch (err: any) {
-      setError(err.message || 'Failed to place wager');
+      toast.error(err.message || 'Failed to place wager');
       await load(true);
       return false;
     } finally {
@@ -783,18 +769,16 @@ export const BettingTab: React.FC<Props> = ({
       tone: 'primary',
     });
     if (!ok) return;
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{ totalPayout: number }>(`/api/guilds/${guildId}/bets/${bet.id}/resolve`, {
         method: 'POST',
         body: JSON.stringify({ winningOption }),
       });
-      setBanner(`Resolved "${bet.description}" — Winner: ${label} (Total payout: ${res.totalPayout} pts).`);
+      toast.success(`Resolved "${bet.description}" — Winner: ${label} (Total payout: ${res.totalPayout} pts).`);
       setMyBetsLoaded(false);
       load(true);
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to resolve bet');
     }
   };
 
@@ -807,8 +791,6 @@ export const BettingTab: React.FC<Props> = ({
       tone: 'primary',
     });
     if (!ok) return;
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{
         pushed: boolean;
@@ -818,18 +800,18 @@ export const BettingTab: React.FC<Props> = ({
         totalPayout: number;
       }>(`/api/guilds/${guildId}/bets/${bet.id}/auto-resolve`, { method: 'POST' });
       if (res.pushed) {
-        setBanner(
+        toast.success(
           `Bet pushed! Server average was ${res.averageRating.toFixed(1)}/10 (${res.ratingCount} ratings) — all wagers refunded.`
         );
       } else {
-        setBanner(
+        toast.success(
           `Auto-resolved! Server avg ${res.averageRating.toFixed(1)}/10 (${res.ratingCount} ratings) → Winner: ${res.winner} (Payout: ${res.totalPayout} pts).`
         );
       }
       setMyBetsLoaded(false);
       load(true);
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to auto-resolve bet');
     }
   };
 
@@ -946,9 +928,6 @@ export const BettingTab: React.FC<Props> = ({
           </span>
         </div>
       </div>
-
-      {banner && <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">{banner}</div>}
-      {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
 
       {(isAdmin || premiumEnabled || canCreateCustom) && (
         <div className="pf-card p-5 space-y-4">
@@ -1158,12 +1137,6 @@ export const BettingTab: React.FC<Props> = ({
                   )}
                 </div>
 
-                {sportsError && (
-                  <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3.5 py-2 text-xs text-red-800 dark:text-red-400">
-                    {sportsError}
-                  </div>
-                )}
-
                 {sportsLoading === selectedSport && activeSportsGames.length === 0 ? (
                   <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-4 py-6 text-center text-xs text-[var(--pf-muted)]">
                     Loading upcoming {activeSportMeta.label} matchups &amp; odds...
@@ -1172,7 +1145,11 @@ export const BettingTab: React.FC<Props> = ({
                   <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-4 py-6 text-center text-xs text-[var(--pf-muted)]">
                     {offseasonNotes[selectedSport]} Try another in-season sport above!
                   </div>
-                ) : sportsError && activeSportsGames.length === 0 ? null : activeSportsGames.length === 0 ? (
+                ) : !loadedSports[selectedSport] && activeSportsGames.length === 0 ? (
+                  <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-4 py-6 text-center text-xs text-[var(--pf-muted)]">
+                    No upcoming matchups loaded — click Refresh Lines to retry.
+                  </div>
+                ) : activeSportsGames.length === 0 ? (
                   <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-4 py-6 text-center text-xs text-[var(--pf-muted)]">
                     No upcoming {activeSportMeta.label} matchups with posted betting lines are available right now.
                   </div>

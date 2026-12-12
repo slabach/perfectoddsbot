@@ -4,6 +4,7 @@ import { apiFetch } from '../../api';
 import { resolveImageUrl } from '../../discordActivity';
 import { ActivityEvent, WatchlistItem, WatchlistList, WatchlistPoll } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
+import { useToast } from '../Toast';
 
 interface Props {
   guildId: string;
@@ -27,12 +28,11 @@ function formatSchedule(list: WatchlistList): string {
 
 export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
   const confirmDialog = useConfirm();
+  const toast = useToast();
   const [polls, setPolls] = useState<WatchlistPoll[]>([]);
   const [lists, setLists] = useState<WatchlistList[]>([]);
   const [spinHistory, setSpinHistory] = useState<ActivityEvent[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
 
   // Spin state
   const [spinningListId, setSpinningListId] = useState<number | null>(null);
@@ -60,7 +60,7 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
       setSpinHistory((sRes.events || []).slice(0, 8));
       if (listId === 0 && lRes.lists?.length) setListId(lRes.lists[0].ID);
     } catch (e: any) {
-      setError(e.message);
+      toast.error(e.message || 'Failed to load polls');
     } finally {
       setLoading(false);
     }
@@ -81,8 +81,6 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
     });
     if (!ok) return;
     setSpinningListId(targetList.ID);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{
         winner: WatchlistItem;
@@ -96,13 +94,13 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
       const threadNote = res.threadId
         ? ` Thread "${res.threadName}" created.`
         : '';
-      setBanner(`Wheel spin winner on "${targetList.Name}": ${res.winner.Title}! Announced in Discord.${threadNote}`);
+      toast.success(`Wheel spin winner on "${targetList.Name}": ${res.winner.Title}! Announced in Discord.${threadNote}`);
       if (res.threadWarning) {
-        setError(res.threadWarning);
+        toast.warning(res.threadWarning);
       }
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to spin wheel');
     } finally {
       setSpinningListId(null);
     }
@@ -110,8 +108,6 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
 
   const handleOpenRatingBet = async (item: WatchlistItem) => {
     setCreatingBet(true);
-    setError(null);
-    setBanner(null);
     try {
       const closeInHours = parseFloat(quickBetCloseHours) || 48;
       const res = await apiFetch<{ line: number }>(`/api/guilds/${guildId}/bets/rating-ou`, {
@@ -119,11 +115,11 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
         body: JSON.stringify({ itemId: item.ID, closeInHours }),
       });
       const src = item.ExternalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB';
-      setBanner(
+      toast.success(
         `Opened Rating Over/Under ${res.line.toFixed(1)} (${src}) bet for "${item.Title}" (closes in ${closeInHours}h) and posted to Discord!`
       );
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to open rating bet');
     } finally {
       setCreatingBet(false);
     }
@@ -131,8 +127,6 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setBanner(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/polls`, {
         method: 'POST',
@@ -146,45 +140,40 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
       });
       setTitle('');
       setDurationMins('');
-      setBanner('Poll created and posted to Discord!');
+      toast.success('Poll created and posted to Discord!');
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to create poll');
     }
   };
 
   const handleVote = async (pollId: number, optionId: number) => {
-    setError(null);
     try {
       const res = await apiFetch<{ pointsAwarded: number }>(`/api/guilds/${guildId}/polls/${pollId}/vote`, {
         method: 'POST',
         body: JSON.stringify({ optionId }),
       });
       if (res.pointsAwarded > 0) {
-        setBanner(`Vote recorded! Earned +${res.pointsAwarded} participation points.`);
+        toast.success(`Vote recorded! Earned +${res.pointsAwarded} participation points.`);
       }
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to record vote');
     }
   };
 
   const handleClose = async (pollId: number) => {
-    setError(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/polls/${pollId}/close`, { method: 'POST' });
-      setBanner('Poll closed and Discord embed updated.');
+      toast.success('Poll closed and Discord embed updated.');
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to close poll');
     }
   };
 
   return (
     <div className="space-y-6">
-      {banner && <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">{banner}</div>}
-      {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
-
       {/* Wheel Spins Section */}
       <section className="pf-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">

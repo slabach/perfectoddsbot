@@ -3,6 +3,7 @@ import { Check, CheckCircle2, Copy, Loader2, Mail, Send, X } from 'lucide-react'
 import { apiFetch } from '../api';
 import { resolveImageUrl } from '../discordActivity';
 import { ContactCategory, MutualGuild, UserProfile } from '../types';
+import { useToast } from './Toast';
 
 export const SUPPORT_EMAIL = 'admin@perfectfall.com';
 
@@ -32,6 +33,7 @@ export const ContactModal: React.FC<Props> = ({
   defaultGuildId,
   defaultGuildName,
 }) => {
+  const toast = useToast();
   const [category, setCategory] = useState<ContactCategory>('support');
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
@@ -40,14 +42,12 @@ export const ContactModal: React.FC<Props> = ({
   const [selectedGuildId, setSelectedGuildId] = useState('');
   const [website, setWebsite] = useState(''); // hidden honeypot
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [submittedId, setSubmittedId] = useState<number | null>(null);
   const [copiedEmail, setCopiedEmail] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setSelectedGuildId(defaultGuildId || '');
-    setError(null);
     setSubmittedId(null);
   }, [open, defaultGuildId]);
 
@@ -81,28 +81,26 @@ export const ContactModal: React.FC<Props> = ({
     setContactName('');
     setContactEmail('');
     setWebsite('');
-    setError(null);
     setSubmittedId(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
 
     const trimmedSubject = subject.trim();
     const trimmedMessage = message.trim();
     const trimmedEmail = contactEmail.trim();
 
     if (trimmedSubject.length < 2) {
-      setError('Please enter a short subject (at least 2 characters).');
+      toast.error('Please enter a short subject (at least 2 characters).');
       return;
     }
     if (trimmedMessage.length < 10) {
-      setError('Please enter a message with at least 10 characters.');
+      toast.error('Please enter a message with at least 10 characters.');
       return;
     }
     if (!isSignedIn && !trimmedEmail) {
-      setError('Please provide your email address so we can reply.');
+      toast.error('Please provide your email address so we can reply.');
       return;
     }
 
@@ -129,7 +127,7 @@ export const ContactModal: React.FC<Props> = ({
       });
       setSubmittedId(res.id ?? 0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed sending message. You can also email ' + SUPPORT_EMAIL);
+      toast.error(err instanceof Error ? err.message : 'Failed sending message. You can also email ' + SUPPORT_EMAIL);
     } finally {
       setSubmitting(false);
     }
@@ -239,12 +237,6 @@ export const ContactModal: React.FC<Props> = ({
               aria-hidden="true"
               className="hidden"
             />
-
-            {error && (
-              <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3 py-2 text-xs text-red-800 dark:text-red-300">
-                {error}
-              </div>
-            )}
 
             {/* Category Pills */}
             <div className="space-y-1.5">

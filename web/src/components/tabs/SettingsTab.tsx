@@ -4,6 +4,7 @@ import { apiFetch } from '../../api';
 import { handleExternalLinkClick, resolveImageUrl } from '../../discordActivity';
 import { CustomBetsMode, GuildMemberOption, GuildSettingsPayload, SportSubscriptionDTO, SubscriptionSportKey, TeamOption, WatchlistList } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
+import { useToast } from '../Toast';
 
 const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
 const BOT_STORE_URL = `${BOT_DISCOVERY_URL}/store`;
@@ -104,11 +105,11 @@ function listToForm(l: WatchlistList): ListFormState {
 
 export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSaved }) => {
   const confirmDialog = useConfirm();
+  const toast = useToast();
   const [data, setData] = useState<GuildSettingsPayload | null>(null);
   const [lists, setLists] = useState<WatchlistList[]>([]);
   const [teamsBySport, setTeamsBySport] = useState<Partial<Record<SubscriptionSportKey, TeamOption[]>>>({});
   const [teamsLoadingSport, setTeamsLoadingSport] = useState<SubscriptionSportKey | null>(null);
-  const [teamsError, setTeamsError] = useState<string | null>(null);
   const [subSport, setSubSport] = useState<SubscriptionSportKey>('nfl');
   const [teamQuery, setTeamQuery] = useState('');
   const [selectedAddTeamId, setSelectedAddTeamId] = useState('');
@@ -127,8 +128,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const [givingPoints, setGivingPoints] = useState(false);
   const [resetAmount, setResetAmount] = useState('1000');
   const [resettingPoints, setResettingPoints] = useState(false);
-  const [banner, setBanner] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<SettingsSubTab>('general');
 
   // Create new list form (collapsed behind button so it's never confused with editing an existing list)
@@ -152,7 +152,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   };
 
   const load = async () => {
-    setError(null);
+    setLoadError(null);
     try {
       const sRes = await apiFetch<GuildSettingsPayload>(`/api/guilds/${guildId}/settings`);
       setData(sRes);
@@ -170,7 +170,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         setLists([]);
       }
     } catch (e: any) {
-      setError(e.message);
+      setLoadError(e.message);
     }
   };
 
@@ -183,15 +183,13 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     if (subSport === 'mma') return;
     if (teamsBySport[subSport]) return;
     setTeamsLoadingSport(subSport);
-    setTeamsError(null);
     apiFetch<{ teams: TeamOption[] }>(`/api/teams?sport=${subSport}`)
       .then((res) => {
         setTeamsBySport((prev) => ({ ...prev, [subSport]: res.teams || [] }));
-        setTeamsError(null);
       })
-      .catch((e: any) => setTeamsError(e.message || `Unable to load ${subSport.toUpperCase()} teams`))
+      .catch((e: any) => toast.error(e.message || `Unable to load ${subSport.toUpperCase()} teams`))
       .finally(() => setTeamsLoadingSport(null));
-  }, [subSport, teamsBySport]);
+  }, [subSport, teamsBySport, toast]);
 
   const activeTeams = teamsBySport[subSport] || [];
 
@@ -215,8 +213,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
 
   const handleAddSubscription = async (sport: SubscriptionSportKey, team?: TeamOption) => {
     setMutatingSub(true);
-    setError(null);
-    setBanner(null);
     try {
       const payload =
         sport === 'mma'
@@ -236,14 +232,14 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       );
       setData((prev) => (prev ? { ...prev, sportSubscriptions: res.sportSubscriptions || [] } : prev));
       setSelectedAddTeamId('');
-      setBanner(
+      toast.success(
         sport === 'mma'
           ? 'UFC Main Event auto-betting enabled!'
           : `Subscribed to ${payload.teamName} (${sport.toUpperCase()})!`
       );
       onSettingsSaved?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to add subscription');
+      toast.error(err.message || 'Failed to add subscription');
     } finally {
       setMutatingSub(false);
     }
@@ -251,18 +247,16 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
 
   const handleRemoveSubscription = async (subId: number) => {
     setMutatingSub(true);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{ sportSubscriptions: SportSubscriptionDTO[] }>(
         `/api/guilds/${guildId}/sport-subscriptions/${subId}`,
         { method: 'DELETE' }
       );
       setData((prev) => (prev ? { ...prev, sportSubscriptions: res.sportSubscriptions || [] } : prev));
-      setBanner('Sports subscription removed.');
+      toast.success('Sports subscription removed.');
       onSettingsSaved?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to remove subscription');
+      toast.error(err.message || 'Failed to remove subscription');
     } finally {
       setMutatingSub(false);
     }
@@ -270,18 +264,16 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
 
   const handleStartTrial = async () => {
     setStartingTrial(true);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{ premiumTrialEndsAt: string }>(
         `/api/guilds/${guildId}/premium/start-trial`,
         { method: 'POST' }
       );
-      setBanner(`14-Day All-Sports Premium trial activated! Full access enabled until ${new Date(res.premiumTrialEndsAt).toLocaleDateString()}.`);
+      toast.success(`14-Day All-Sports Premium trial activated! Full access enabled until ${new Date(res.premiumTrialEndsAt).toLocaleDateString()}.`);
       await load();
       onSettingsSaved?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to activate trial');
+      toast.error(err.message || 'Failed to activate trial');
     } finally {
       setStartingTrial(false);
     }
@@ -311,8 +303,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     e.preventDefault();
     if (!data) return;
     setSaving(true);
-    setError(null);
-    setBanner(null);
     try {
       const {
         watchlistExpansion,
@@ -354,7 +344,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       });
       setData(updated);
       setDirty(false);
-      setBanner('Server settings saved.');
+      toast.success('Server settings saved.');
       onSettingsSaved?.();
       if (updated.settings.watchlistExpansion) {
         apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`)
@@ -364,7 +354,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         setLists([]);
       }
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to save settings');
     } finally {
       setSaving(false);
     }
@@ -374,8 +364,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     e.preventDefault();
     if (creatingList) return;
     setCreatingList(true);
-    setError(null);
-    setBanner(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/lists`, {
         method: 'POST',
@@ -396,10 +384,10 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       });
       setCreateForm(defaultListForm());
       setShowCreateList(false);
-      setBanner('Named list created.');
+      toast.success('Named list created.');
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to create list');
     } finally {
       setCreatingList(false);
     }
@@ -408,15 +396,11 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const startEditingList = (l: WatchlistList) => {
     setEditingListId(l.ID);
     setEditForm(listToForm(l));
-    setError(null);
-    setBanner(null);
   };
 
   const handleSaveListEdit = async (e: React.FormEvent, listId: number) => {
     e.preventDefault();
     setSavingList(true);
-    setError(null);
-    setBanner(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/lists/${listId}`, {
         method: 'PATCH',
@@ -436,10 +420,10 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         }),
       });
       setEditingListId(null);
-      setBanner('Watchlist settings & spin schedule updated.');
+      toast.success('Watchlist settings & spin schedule updated.');
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to update list');
     } finally {
       setSavingList(false);
     }
@@ -453,7 +437,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       });
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to set default list');
     }
   };
 
@@ -471,23 +455,21 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       if (editingListId === list.ID) setEditingListId(null);
       load();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to delete list');
     }
   };
 
   const handleGivePoints = async () => {
     const amt = Number(giveAmount);
     if (!giveMemberId) {
-      setError('Select a member to give or adjust points.');
+      toast.error('Select a member to give or adjust points.');
       return;
     }
     if (!Number.isFinite(amt) || amt === 0) {
-      setError('Enter a non-zero point amount (positive to award, negative to deduct).');
+      toast.error('Enter a non-zero point amount (positive to award, negative to deduct).');
       return;
     }
     setGivingPoints(true);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{ username: string; newPoints: number }>(
         `/api/guilds/${guildId}/points/give`,
@@ -497,11 +479,11 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         }
       );
       setGiveAmount('');
-      setBanner(`Adjusted ${res.username}'s balance (${amt > 0 ? `+${amt}` : amt}) — new balance: ${res.newPoints.toLocaleString()} pts.`);
+      toast.success(`Adjusted ${res.username}'s balance (${amt > 0 ? `+${amt}` : amt}) — new balance: ${res.newPoints.toLocaleString()} pts.`);
       await loadMembers();
       onSettingsSaved?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to adjust member points');
+      toast.error(err.message || 'Failed to adjust member points');
     } finally {
       setGivingPoints(false);
     }
@@ -510,7 +492,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const handleResetPoints = async () => {
     const amt = Number(resetAmount);
     if (!Number.isFinite(amt) || amt < 0) {
-      setError('Reset amount must be 0 or greater.');
+      toast.error('Reset amount must be 0 or greater.');
       return;
     }
     const ok = await confirmDialog({
@@ -523,8 +505,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     if (!ok) return;
 
     setResettingPoints(true);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{ amount: number; usersUpdated: number }>(
         `/api/guilds/${guildId}/points/reset`,
@@ -533,11 +513,11 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           body: JSON.stringify({ amount: amt }),
         }
       );
-      setBanner(`Reset all members' points to ${res.amount.toLocaleString()} pts (${res.usersUpdated} updated).`);
+      toast.success(`Reset all members' points to ${res.amount.toLocaleString()} pts (${res.usersUpdated} updated).`);
       await loadMembers();
       onSettingsSaved?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to reset points');
+      toast.error(err.message || 'Failed to reset points');
     } finally {
       setResettingPoints(false);
     }
@@ -558,15 +538,13 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     if (!ok) return;
 
     setWipingServer(true);
-    setError(null);
-    setBanner(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/danger/server`, {
         method: 'DELETE',
         body: JSON.stringify({ confirmName: wipeConfirmName }),
       });
       setWipeConfirmName('');
-      setBanner(
+      toast.success(
         data.settings.premiumEnabled
           ? `All server data for "${guildName}" has been deleted. Reminder: this does not cancel your Premium subscription — cancel in the Discord App Store if needed.`
           : `All server data for "${guildName}" has been permanently deleted.`
@@ -574,7 +552,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       await load();
       onSettingsSaved?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to delete server data');
+      toast.error(err.message || 'Failed to delete server data');
     } finally {
       setWipingServer(false);
     }
@@ -831,7 +809,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
 
   const handleDismissAlert = async (alertId: number) => {
     setDismissingAlertId(alertId);
-    setError(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/integrity-alerts/${alertId}/dismiss`, {
         method: 'POST',
@@ -848,7 +825,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       );
       onSettingsSaved?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to dismiss alert');
+      toast.error(err.message || 'Failed to dismiss alert');
     } finally {
       setDismissingAlertId(null);
     }
@@ -856,7 +833,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
 
   const handleDismissAllAlerts = async () => {
     setDismissingAllAlerts(true);
-    setError(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/integrity-alerts/dismiss-all`, {
         method: 'POST',
@@ -874,15 +850,15 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       );
       onSettingsSaved?.();
     } catch (err: any) {
-      setError(err.message || 'Failed to dismiss alerts');
+      toast.error(err.message || 'Failed to dismiss alerts');
     } finally {
       setDismissingAllAlerts(false);
     }
   };
 
   if (!data) {
-    return error ? (
-      <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400">{error}</div>
+    return loadError ? (
+      <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400">{loadError}</div>
     ) : (
       <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading settings...</div>
     );
@@ -934,9 +910,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
 
   return (
     <div className="space-y-4">
-      {banner && <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">{banner}</div>}
-      {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
-
       {/* Settings Sub-Tabs */}
       <div className="flex flex-wrap gap-1.5">
         {subTabs.map((t) => {
@@ -1766,10 +1739,6 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                           <Plus className="w-3.5 h-3.5" /> Add Team Subscription
                         </button>
                       </div>
-
-                      {teamsError && (
-                        <p className="md:col-span-3 text-[11px] text-red-400">{teamsError}</p>
-                      )}
                     </div>
                   );
                 })()

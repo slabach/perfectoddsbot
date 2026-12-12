@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   Clock,
   Coins,
   Eye,
@@ -28,6 +27,7 @@ import {
   StoreCatalog,
 } from '../../types';
 import { useConfirm } from '../ConfirmDialog';
+import { useToast } from '../Toast';
 import { CardDrawModal } from '../CardDrawModal';
 import { PlayCardModal } from '../PlayCardModal';
 
@@ -77,6 +77,7 @@ const RARITY_ORDER = ['Mythic', 'Epic', 'Rare', 'Uncommon', 'Common'];
 
 export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalanceUpdated }) => {
   const confirmDialog = useConfirm();
+  const toast = useToast();
 
   const [inventory, setInventory] = useState<CardInventoryItem[]>([]);
   const [drawStatus, setDrawStatus] = useState<CardDrawStatus | null>(null);
@@ -87,7 +88,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
 
   const [subTab, setSubTab] = useState<CardsSubTab>('hand');
   const [drawsFilter, setDrawsFilter] = useState<DrawsFilter>('all');
@@ -155,7 +155,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
     }
 
     setDrawing(true);
-    setActionError(null);
     try {
       const res = await apiFetch<CardDrawResponse>(`/api/guilds/${guildId}/cards/draw`, {
         method: 'POST',
@@ -173,7 +172,7 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
         onBalanceUpdated?.();
       }
     } catch (e: any) {
-      setActionError(e.message || 'Failed to draw card.');
+      toast.error(e.message || 'Failed to draw card.');
     } finally {
       setDrawing(false);
     }
@@ -219,7 +218,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
     });
     if (!ok) return;
 
-    setActionError(null);
     try {
       await apiFetch(`/api/guilds/${guildId}/cards/draw/resolve`, {
         method: 'POST',
@@ -228,7 +226,7 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
       await loadCards(false);
       onBalanceUpdated?.();
     } catch (e: any) {
-      setActionError(e.message || 'Failed to forfeit pending card.');
+      toast.error(e.message || 'Failed to forfeit pending card.');
     }
   };
 
@@ -247,7 +245,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
     if (!ok) return;
 
     setBuyingCardId(item.cardId);
-    setActionError(null);
     try {
       const res = await apiFetch<CardDrawResponse>(`/api/guilds/${guildId}/cards/store/buy`, {
         method: 'POST',
@@ -266,7 +263,7 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
         onBalanceUpdated?.();
       }
     } catch (e: any) {
-      setActionError(e.message || 'Failed to purchase card.');
+      toast.error(e.message || 'Failed to purchase card.');
     } finally {
       setBuyingCardId(null);
     }
@@ -462,13 +459,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
             >
               <X className="w-4 h-4" />
             </button>
-          </div>
-        )}
-
-        {actionError && (
-          <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3 py-2 text-xs text-red-800 dark:text-red-400 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{actionError}</span>
           </div>
         )}
       </div>

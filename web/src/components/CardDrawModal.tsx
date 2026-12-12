@@ -22,6 +22,7 @@ import {
   SpyKidsInfo,
 } from '../types';
 import { useConfirm } from './ConfirmDialog';
+import { useToast } from './Toast';
 
 interface Props {
   guildId: string;
@@ -79,6 +80,7 @@ export const CardDrawModal: React.FC<Props> = ({
   onDrawAgain,
 }) => {
   const confirmDialog = useConfirm();
+  const toast = useToast();
   const [stage, setStage] = useState<AnimStage>('summon');
   const [burstPhase, setBurstPhase] = useState<BurstPhase>('idle');
   const [summonEntered, setSummonEntered] = useState(true);
@@ -88,7 +90,6 @@ export const CardDrawModal: React.FC<Props> = ({
   const [selectedValue, setSelectedValue] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const rarity = (activePending?.rarity || drawData?.card.rarity || 'Common').trim();
   const rarityColor = activePending?.rarityColor || drawData?.card.rarityColor || '#95A5A6';
@@ -113,7 +114,6 @@ export const CardDrawModal: React.FC<Props> = ({
     setResolvedOutcome(null);
     setSelectedValue('');
     setSearchQuery('');
-    setError(null);
     setSubmitting(false);
 
     if (immediateReveal) {
@@ -239,12 +239,11 @@ export const CardDrawModal: React.FC<Props> = ({
   const handleResolveSubmit = async (cancelMagician = false) => {
     if (!activePending || submitting) return;
     if (!cancelMagician && !selectedValue) {
-      setError('Please select an option first.');
+      toast.error('Please select an option first.');
       return;
     }
 
     setSubmitting(true);
-    setError(null);
     try {
       const res = await apiFetch<CardResolveResponse>(`/api/guilds/${guildId}/cards/draw/resolve`, {
         method: 'POST',
@@ -265,7 +264,7 @@ export const CardDrawModal: React.FC<Props> = ({
         onResolved({ nextDrawStatus: res.nextDrawStatus });
       }
     } catch (e: any) {
-      setError(e.message || 'Failed to resolve card selection.');
+      toast.error(e.message || 'Failed to resolve card selection.');
     } finally {
       setSubmitting(false);
     }
@@ -284,7 +283,6 @@ export const CardDrawModal: React.FC<Props> = ({
     if (!ok) return;
 
     setSubmitting(true);
-    setError(null);
     try {
       const res = await apiFetch<CardResolveResponse>(`/api/guilds/${guildId}/cards/draw/resolve`, {
         method: 'POST',
@@ -297,7 +295,7 @@ export const CardDrawModal: React.FC<Props> = ({
       setResolvedOutcome(res);
       onResolved({ nextDrawStatus: res.nextDrawStatus });
     } catch (e: any) {
-      setError(e.message || 'Failed to forfeit card.');
+      toast.error(e.message || 'Failed to forfeit card.');
     } finally {
       setSubmitting(false);
     }
@@ -644,7 +642,6 @@ export const CardDrawModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => {
                             setSelectedValue(choice.value);
-                            setError(null);
                           }}
                           className={`w-full text-left rounded-lg border px-3 py-2.5 transition cursor-pointer flex items-center justify-between gap-2 ${
                             selected
@@ -676,12 +673,6 @@ export const CardDrawModal: React.FC<Props> = ({
                     })
                   )}
                 </div>
-
-                {error && (
-                  <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3 py-2 text-xs text-red-800 dark:text-red-400">
-                    {error}
-                  </div>
-                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <button

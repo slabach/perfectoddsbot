@@ -20,6 +20,7 @@ import { apiFetch, downloadAuthenticatedFile } from '../../api';
 import { isDiscordActivity, resolveImageUrl } from '../../discordActivity';
 import { GuildOverview } from '../../types';
 import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
+import { useToast } from '../Toast';
 
 type NavTabKey =
   | 'overview'
@@ -91,12 +92,11 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
   const activeEffects = overview.activeEffects ?? [];
   const cardsOn = guild.cardDrawingEnabled !== false;
 
+  const toast = useToast();
   const [shareUrl, setShareUrl] = useState(guild.shareUrl || '');
   const [copied, setCopied] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setShareUrl(guild.shareUrl || '');
@@ -104,14 +104,13 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
 
   const handleGenerateShare = async () => {
     setBusy(true);
-    setError(null);
     try {
       const res = await apiFetch<{ shareUrl: string }>(`/api/guilds/${guild.id}/share-link`, { method: 'POST' });
       setShareUrl(res.shareUrl);
-      setMessage('Public read-only share link generated.');
+      toast.success('Public read-only share link generated.');
       onRefresh();
     } catch (e: any) {
-      setError(e.message);
+      toast.error(e.message || 'Failed to generate share link');
     } finally {
       setBusy(false);
     }
@@ -119,14 +118,13 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
 
   const handleRevokeShare = async () => {
     setBusy(true);
-    setError(null);
     try {
       await apiFetch(`/api/guilds/${guild.id}/share-link`, { method: 'DELETE' });
       setShareUrl('');
-      setMessage('Public share link revoked.');
+      toast.success('Public share link revoked.');
       onRefresh();
     } catch (e: any) {
-      setError(e.message);
+      toast.error(e.message || 'Failed to revoke share link');
     } finally {
       setBusy(false);
     }
@@ -139,7 +137,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      setError('Could not copy to clipboard — copy the link manually.');
+      toast.error('Could not copy to clipboard — copy the link manually.');
     }
   };
 
@@ -514,17 +512,6 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      {message && (
-        <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">
-          {message}
-        </div>
-      )}
-      {error && (
-        <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">
-          {error}
-        </div>
-      )}
-
       {/* 1. Your Standing Hero Strip */}
       <div className="pf-card p-4 sm:p-5 border-l-4 border-l-primary-500 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-2 min-w-0">
@@ -708,7 +695,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
             const extras: string[] = [];
             if (res.skipped > 0) extras.push(`${res.skipped} duplicate(s) skipped`);
             if (res.unresolvedUsers > 0) extras.push(`${res.unresolvedUsers} unresolved user(s)`);
-            setMessage(
+            toast.success(
               `Imported ${res.imported} title(s) into "${res.listName}"${extras.length ? ` (${extras.join(', ')})` : ''}.`
             );
             onRefresh();

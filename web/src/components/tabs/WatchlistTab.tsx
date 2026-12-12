@@ -6,6 +6,7 @@ import { GuildMemberOption, MediaSearchHit, WatchlistItem, WatchlistList } from 
 import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
 import { WatchlistDetailModal } from '../WatchlistDetailModal';
 import { useConfirm } from '../ConfirmDialog';
+import { useToast } from '../Toast';
 
 interface Props {
   guildId: string;
@@ -25,6 +26,7 @@ export const WatchlistTab: React.FC<Props> = ({
   initialItems,
 }) => {
   const confirmDialog = useConfirm();
+  const toast = useToast();
   const [lists, setLists] = useState<WatchlistList[]>(initialLists || []);
   const [selectedListId, setSelectedListId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('unwatched');
@@ -32,15 +34,12 @@ export const WatchlistTab: React.FC<Props> = ({
   const [searchText, setSearchText] = useState('');
   const [items, setItems] = useState<WatchlistItem[]>(initialItems || []);
   const [loading, setLoading] = useState(!readOnly);
-  const [banner, setBanner] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   // Add modal state
   const [showAdd, setShowAdd] = useState(false);
   const [addListId, setAddListId] = useState<number>(0);
   const [addQuery, setAddQuery] = useState('');
   const [addTags, setAddTags] = useState('');
-  const [addError, setAddError] = useState<string | null>(null);
   const [searchHits, setSearchHits] = useState<MediaSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
 
@@ -80,7 +79,6 @@ export const WatchlistTab: React.FC<Props> = ({
   const loadData = async () => {
     if (readOnly) return;
     setLoading(true);
-    setError(null);
     try {
       const [listsRes, itemsRes] = await Promise.all([
         apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`),
@@ -94,7 +92,7 @@ export const WatchlistTab: React.FC<Props> = ({
         setAddListId(listsRes.lists[0].ID);
       }
     } catch (e: any) {
-      setError(e.message);
+      toast.error(e.message || 'Failed to load watchlist');
     } finally {
       setLoading(false);
     }
@@ -139,9 +137,6 @@ export const WatchlistTab: React.FC<Props> = ({
     : items;
 
   const handleAddHit = async (hit?: MediaSearchHit) => {
-    setAddError(null);
-    setError(null);
-    setBanner(null);
     try {
       const payload: any = { listId: addListId, tags: addTags };
       if (hit) {
@@ -157,14 +152,13 @@ export const WatchlistTab: React.FC<Props> = ({
       setShowAdd(false);
       setAddQuery('');
       setAddTags('');
-      setAddError(null);
       setSearchHits([]);
-      setBanner(
+      toast.success(
         `Added "${res.item.Title}"${res.pointsAwarded > 0 ? ` (+${res.pointsAwarded} pts)` : ''} and synced to Discord.`
       );
       loadData();
     } catch (e: any) {
-      setAddError((e.message || 'Failed to add title').replace(/\*\*/g, ''));
+      toast.error((e.message || 'Failed to add title').replace(/\*\*/g, ''));
     }
   };
 
@@ -176,7 +170,7 @@ export const WatchlistTab: React.FC<Props> = ({
       });
       loadData();
     } catch (e: any) {
-      setError(e.message);
+      toast.error(e.message || 'Failed to update status');
     }
   };
 
@@ -193,14 +187,13 @@ export const WatchlistTab: React.FC<Props> = ({
       await apiFetch(`/api/guilds/${guildId}/items/${item.ID}`, { method: 'DELETE' });
       loadData();
     } catch (e: any) {
-      setError(e.message);
+      toast.error(e.message || 'Failed to remove title');
     }
   };
 
   const handleSubmitRating = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ratingItem) return;
-    setError(null);
     try {
       const res = await apiFetch<{ averageScore: number; pointsAwarded: number }>(
         `/api/guilds/${guildId}/items/${ratingItem.ID}/rate`,
@@ -209,7 +202,7 @@ export const WatchlistTab: React.FC<Props> = ({
           body: JSON.stringify({ score: parseFloat(rateScore), review: rateReview }),
         }
       );
-      setBanner(
+      toast.success(
         `Rated "${ratingItem.Title}" (${rateScore}/10 — Server Avg: ${res.averageScore}/10)${
           res.pointsAwarded > 0 ? ` • +${res.pointsAwarded} pts` : ''
         }`
@@ -217,7 +210,7 @@ export const WatchlistTab: React.FC<Props> = ({
       setRatingItem(null);
       loadData();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to submit rating');
     }
   };
 
@@ -248,8 +241,6 @@ export const WatchlistTab: React.FC<Props> = ({
     e.preventDefault();
     if (!editingItem) return;
     setSavingEdit(true);
-    setError(null);
-    setBanner(null);
     try {
       const body: Record<string, unknown> = {
         status: editStatus,
@@ -271,11 +262,11 @@ export const WatchlistTab: React.FC<Props> = ({
         method: 'PATCH',
         body: JSON.stringify(body),
       });
-      setBanner(`Updated "${editingItem.Title}".`);
+      toast.success(`Updated "${editingItem.Title}".`);
       setEditingItem(null);
       loadData();
     } catch (err: any) {
-      setError(err.message);
+      toast.error(err.message || 'Failed to update title');
     } finally {
       setSavingEdit(false);
     }
@@ -288,7 +279,7 @@ export const WatchlistTab: React.FC<Props> = ({
     if (res.unresolvedUsers > 0) {
       details.push(`${res.unresolvedUsers} with unresolved user — click Edit on those cards to assign a member`);
     }
-    setBanner(
+    toast.success(
       `Imported ${res.imported} title(s) into "${res.listName}"${details.length > 0 ? ` (${details.join('; ')})` : ''}.`
     );
     loadData();
@@ -309,8 +300,6 @@ export const WatchlistTab: React.FC<Props> = ({
     });
     if (!ok) return;
     setSpinning(true);
-    setError(null);
-    setBanner(null);
     try {
       const res = await apiFetch<{
         winner: WatchlistItem;
@@ -321,13 +310,13 @@ export const WatchlistTab: React.FC<Props> = ({
         method: 'POST',
       });
       const threadNote = res.threadId ? ` Thread "${res.threadName}" created.` : '';
-      setBanner(`🎡 Wheel Spin Winner for ${targetList.Name}: "${res.winner.Title}"! Announced in Discord.${threadNote}`);
+      toast.success(`🎡 Wheel Spin Winner for ${targetList.Name}: "${res.winner.Title}"! Announced in Discord.${threadNote}`);
       if (res.threadWarning) {
-        setError(res.threadWarning);
+        toast.warning(res.threadWarning);
       }
       loadData();
     } catch (e: any) {
-      setError(e.message);
+      toast.error(e.message || 'Failed to spin wheel');
     } finally {
       setSpinning(false);
     }
@@ -335,17 +324,6 @@ export const WatchlistTab: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
-      {banner && (
-        <div className="rounded-md bg-green-100 dark:bg-pf-win/15 border border-green-500/40 dark:border-pf-win/40 px-4 py-2.5 text-sm text-green-900 dark:text-green-400">
-          {banner}
-        </div>
-      )}
-      {error && (
-        <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">
-          {error}
-        </div>
-      )}
-
       {/* Unified Toolbar Card (List switcher + Actions + Filters) */}
       <div className="pf-card p-3 sm:p-3.5 space-y-3">
         {!readOnly && (
@@ -695,7 +673,6 @@ export const WatchlistTab: React.FC<Props> = ({
               <button
                 onClick={() => {
                   setShowAdd(false);
-                  setAddError(null);
                 }}
                 aria-label="Close modal"
                 className="p-1.5 -mr-1.5 rounded-md cursor-pointer text-[var(--pf-muted)] hover:text-[var(--pf-text)] shrink-0"
@@ -703,12 +680,6 @@ export const WatchlistTab: React.FC<Props> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
-
-            {addError && (
-              <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3.5 py-2 text-xs text-red-800 dark:text-red-400">
-                {addError}
-              </div>
-            )}
 
             <div className="space-y-3">
               <div>

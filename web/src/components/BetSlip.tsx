@@ -20,6 +20,7 @@ import {
   formatParlayOdds,
   multiplierToAmerican,
 } from '../utils/parlayMath';
+import { useToast } from './Toast';
 
 export interface SlipReceipt {
   kind: 'parlay' | 'straight';
@@ -63,10 +64,10 @@ export const BetSlip: React.FC<BetSlipProps> = ({
   onPlaceParlay,
   onPlaceStraightBets,
 }) => {
+  const toast = useToast();
   const [mode, setMode] = useState<'parlay' | 'straight'>('straight');
   const [parlayWager, setParlayWager] = useState<string>('');
   const [straightWagers, setStraightWagers] = useState<Record<number, string>>({});
-  const [localError, setLocalError] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   // Auto-switch between Straight (1 leg) and Parlay (2+ legs) like DraftKings/FanDuel
@@ -81,7 +82,6 @@ export const BetSlip: React.FC<BetSlipProps> = ({
     }
     if (legs.length === 0 && !receipt) {
       setMobileOpen(false);
-      setLocalError(null);
     }
   }, [legs.length, receipt]);
 
@@ -121,29 +121,26 @@ export const BetSlip: React.FC<BetSlipProps> = ({
   }, [legs, straightWagers]);
 
   const applyQuickParlayStake = (val: number) => {
-    setLocalError(null);
     const clamped = Math.max(1, Math.min(maxWholePoints, val));
     setParlayWager(String(clamped));
   };
 
   const applyQuickStraightStake = (betId: number, val: number) => {
-    setLocalError(null);
     const clamped = Math.max(1, Math.min(maxWholePoints, val));
     setStraightWagers((prev) => ({ ...prev, [betId]: String(clamped) }));
   };
 
   const handleSubmitParlay = async () => {
-    setLocalError(null);
     if (legs.length < MIN_PARLAY_LEGS || legs.length > MAX_PARLAY_LEGS) {
-      setLocalError(`Select between ${MIN_PARLAY_LEGS} and ${MAX_PARLAY_LEGS} legs.`);
+      toast.error(`Select between ${MIN_PARLAY_LEGS} and ${MAX_PARLAY_LEGS} legs.`);
       return;
     }
     if (parsedParlayWager < 1) {
-      setLocalError('Enter a whole point wager amount.');
+      toast.error('Enter a whole point wager amount.');
       return;
     }
     if (parsedParlayWager > userPoints) {
-      setLocalError(`Insufficient balance (available: ${userPoints.toFixed(1)} pts).`);
+      toast.error(`Insufficient balance (available: ${userPoints.toFixed(1)} pts).`);
       return;
     }
     const ok = await onPlaceParlay(parsedParlayWager);
@@ -155,7 +152,6 @@ export const BetSlip: React.FC<BetSlipProps> = ({
   };
 
   const handleSubmitStraight = async () => {
-    setLocalError(null);
     const funded = legs
       .map((l) => ({
         betId: l.betId,
@@ -165,12 +161,12 @@ export const BetSlip: React.FC<BetSlipProps> = ({
       .filter((w) => w.amount > 0);
 
     if (funded.length === 0) {
-      setLocalError('Enter a wager amount on at least one pick.');
+      toast.error('Enter a wager amount on at least one pick.');
       return;
     }
     const total = funded.reduce((s, w) => s + w.amount, 0);
     if (total > userPoints) {
-      setLocalError(`Total wager (${total} pts) exceeds your balance (${userPoints.toFixed(1)} pts).`);
+      toast.error(`Total wager (${total} pts) exceeds your balance (${userPoints.toFixed(1)} pts).`);
       return;
     }
     const ok = await onPlaceStraightBets(funded);
@@ -230,7 +226,6 @@ export const BetSlip: React.FC<BetSlipProps> = ({
             <button
               type="button"
               onClick={() => {
-                setLocalError(null);
                 setParlayWager('');
                 setStraightWagers({});
                 onClearAll();
@@ -376,7 +371,6 @@ export const BetSlip: React.FC<BetSlipProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setLocalError(null);
                   setMode('parlay');
                 }}
                 className={`py-1.5 px-2.5 rounded-md font-bold transition cursor-pointer ${
@@ -390,7 +384,6 @@ export const BetSlip: React.FC<BetSlipProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setLocalError(null);
                   setMode('straight');
                 }}
                 className={`py-1.5 px-2.5 rounded-md font-bold transition cursor-pointer ${
@@ -459,7 +452,6 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                             step={1}
                             value={straightWagers[leg.betId] || ''}
                             onChange={(e) => {
-                              setLocalError(null);
                               setStraightWagers((prev) => ({ ...prev, [leg.betId]: e.target.value }));
                             }}
                             placeholder="Wager (pts)"
@@ -537,7 +529,6 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                   step={1}
                   value={parlayWager}
                   onChange={(e) => {
-                    setLocalError(null);
                     setParlayWager(e.target.value);
                   }}
                   placeholder="Enter points to wager..."
@@ -612,12 +603,6 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                     : '—'}
                 </span>
               </div>
-            </div>
-          )}
-
-          {localError && (
-            <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-3 py-2 text-xs text-red-800 dark:text-red-400">
-              {localError}
             </div>
           )}
 
