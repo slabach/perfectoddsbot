@@ -12,6 +12,14 @@ interface Props {
   onSaved: () => void;
 }
 
+function toDateInputValue(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export const LegacyWinnerModal: React.FC<Props> = ({
   guildId,
   open,
@@ -22,7 +30,7 @@ export const LegacyWinnerModal: React.FC<Props> = ({
   const toast = useToast();
   const [members, setMembers] = useState<GuildMemberOption[]>([]);
   const [name, setName] = useState('');
-  const [periodLabel, setPeriodLabel] = useState('');
+  const [endDate, setEndDate] = useState('');
   const [winnerMode, setWinnerMode] = useState<'member' | 'custom'>('member');
   const [winnerDiscordId, setWinnerDiscordId] = useState('');
   const [winnerNameFallback, setWinnerNameFallback] = useState('');
@@ -38,7 +46,7 @@ export const LegacyWinnerModal: React.FC<Props> = ({
 
     if (editing) {
       setName(editing.name || '');
-      setPeriodLabel(editing.periodLabel || '');
+      setEndDate(toDateInputValue(editing.completedAt || editing.endsAt));
       const hasDiscordId = Boolean(editing.winnerDiscordId || editing.winnerDiscordIds?.[0]);
       setWinnerMode(hasDiscordId ? 'member' : 'custom');
       setWinnerDiscordId(editing.winnerDiscordId || editing.winnerDiscordIds?.[0] || '');
@@ -47,7 +55,7 @@ export const LegacyWinnerModal: React.FC<Props> = ({
       setNotes(editing.notes || '');
     } else {
       setName('');
-      setPeriodLabel('');
+      setEndDate('');
       setWinnerMode('member');
       setWinnerDiscordId('');
       setWinnerNameFallback('');
@@ -83,7 +91,8 @@ export const LegacyWinnerModal: React.FC<Props> = ({
     try {
       const payload = {
         name: name.trim(),
-        periodLabel: periodLabel.trim(),
+        periodLabel: '',
+        completedAt: endDate.trim(),
         winnerDiscordId: winnerMode === 'member' ? winnerDiscordId : '',
         winnerNameFallback: winnerMode === 'custom' ? winnerNameFallback.trim() : '',
         winnerPoints: ptsNum,
@@ -146,15 +155,16 @@ export const LegacyWinnerModal: React.FC<Props> = ({
           </div>
 
           <div>
-            <label className="text-xs font-medium block mb-1">Date / Period Label (optional)</label>
+            <label className="text-xs font-medium block mb-1">End Date (optional)</label>
             <input
-              type="text"
-              maxLength={80}
-              value={periodLabel}
-              onChange={(e) => setPeriodLabel(e.target.value)}
-              placeholder="e.g., Fall 2024"
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
               className="pf-input w-full px-3 py-2 text-sm"
             />
+            <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+              Used to sort Past Competitions newest to oldest (defaults to today if left blank).
+            </p>
           </div>
 
           <div>

@@ -50,6 +50,7 @@ type LegacyWinnerParams struct {
 	ActorName          string
 	Name               string
 	PeriodLabel        string
+	CompletedAt        *time.Time
 	WinnerDiscordID    string
 	WinnerNameFallback string
 	WinnerPoints       float64
@@ -479,6 +480,24 @@ func CheckExpiredCompetitions(s *discordgo.Session, db *gorm.DB) error {
 	return nil
 }
 
+// ParseLegacyEndDate parses a YYYY-MM-DD date (normalized to noon UTC to avoid
+// local-timezone calendar shifts) or RFC3339 timestamp for legacy competitions.
+func ParseLegacyEndDate(raw string) (*time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if d, err := time.Parse(time.DateOnly, trimmed); err == nil {
+		noonUTC := time.Date(d.Year(), d.Month(), d.Day(), 12, 0, 0, 0, time.UTC)
+		return &noonUTC, nil
+	}
+	if ts, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		utc := ts.UTC()
+		return &utc, nil
+	}
+	return nil, errors.New("invalid end date; expected YYYY-MM-DD")
+}
+
 func AddLegacyWinner(db *gorm.DB, s *discordgo.Session, params LegacyWinnerParams) (*models.PointsCompetition, error) {
 	if db == nil {
 		return nil, errors.New("database is required")
@@ -497,12 +516,16 @@ func AddLegacyWinner(db *gorm.DB, s *discordgo.Session, params LegacyWinnerParam
 	}
 
 	now := time.Now().UTC()
+	endTime := now
+	if params.CompletedAt != nil {
+		endTime = params.CompletedAt.UTC()
+	}
 	comp := models.PointsCompetition{
 		GuildID:            strings.TrimSpace(params.GuildID),
 		Name:               truncateAwardText(name, 120),
 		StartedByDiscordID: strings.TrimSpace(params.ActorDiscordID),
-		StartsAt:           now,
-		EndsAt:             now,
+		StartsAt:           endTime,
+		EndsAt:             endTime,
 		TiebreakMode:       models.CompetitionTiebreakCoWinners,
 		Status:             models.CompetitionStatusCompleted,
 		IsLegacy:           true,
@@ -510,7 +533,7 @@ func AddLegacyWinner(db *gorm.DB, s *discordgo.Session, params LegacyWinnerParam
 		WinnerNameFallback: truncateAwardText(fallback, 120),
 		WinnerPoints:       params.WinnerPoints,
 		Notes:              truncateAwardText(strings.TrimSpace(params.Notes), 500),
-		CompletedAt:        &now,
+		CompletedAt:        &endTime,
 	}
 	if winnerID != "" {
 		comp.SetWinnerDiscordIDs([]string{winnerID})
@@ -559,6 +582,12 @@ func UpdateLegacyWinner(db *gorm.DB, s *discordgo.Session, guildID string, compI
 	comp.WinnerNameFallback = truncateAwardText(fallback, 120)
 	comp.WinnerPoints = params.WinnerPoints
 	comp.Notes = truncateAwardText(strings.TrimSpace(params.Notes), 500)
+	if params.CompletedAt != nil {
+		endTime := params.CompletedAt.UTC()
+		comp.StartsAt = endTime
+		comp.EndsAt = endTime
+		comp.CompletedAt = &endTime
+	}
 	if winnerID != "" {
 		comp.SetWinnerDiscordIDs([]string{winnerID})
 	} else {

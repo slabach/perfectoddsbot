@@ -379,3 +379,31 @@ func TestLegacyPermissionsAndHallOfFame(t *testing.T) {
 		t.Errorf("unexpected top HOF entry: %+v", hof[0])
 	}
 }
+
+func TestParseLegacyEndDate(t *testing.T) {
+	if got, err := ParseLegacyEndDate("   "); err != nil || got != nil {
+		t.Fatalf("empty input: got (%v, %v), want (nil, nil)", got, err)
+	}
+
+	gotDate, err := ParseLegacyEndDate("2024-04-09")
+	if err != nil || gotDate == nil {
+		t.Fatalf("YYYY-MM-DD parse failed: (%v, %v)", gotDate, err)
+	}
+	wantDate := time.Date(2024, 4, 9, 12, 0, 0, 0, time.UTC)
+	if !gotDate.Equal(wantDate) {
+		t.Fatalf("YYYY-MM-DD got %v, want %v", gotDate, wantDate)
+	}
+
+	gotRFC, err := ParseLegacyEndDate("2025-04-08T19:30:00-04:00")
+	if err != nil || gotRFC == nil {
+		t.Fatalf("RFC3339 parse failed: (%v, %v)", gotRFC, err)
+	}
+	wantRFC := time.Date(2025, 4, 8, 23, 30, 0, 0, time.UTC)
+	if !gotRFC.Equal(wantRFC) {
+		t.Fatalf("RFC3339 got %v, want %v", gotRFC, wantRFC)
+	}
+
+	if _, err := ParseLegacyEndDate("not-a-date"); err == nil {
+		t.Fatal("expected error for invalid end date, got nil")
+	}
+}

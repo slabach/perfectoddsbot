@@ -249,6 +249,7 @@ func (h *Handler) HandleAddLegacyCompetition(w http.ResponseWriter, r *http.Requ
 	var body struct {
 		Name               string  `json:"name"`
 		PeriodLabel        string  `json:"periodLabel"`
+		CompletedAt        string  `json:"completedAt"`
 		WinnerDiscordID    string  `json:"winnerDiscordId"`
 		WinnerNameFallback string  `json:"winnerNameFallback"`
 		WinnerPoints       float64 `json:"winnerPoints"`
@@ -256,6 +257,12 @@ func (h *Handler) HandleAddLegacyCompetition(w http.ResponseWriter, r *http.Requ
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+
+	completedAt, err := competitionService.ParseLegacyEndDate(body.CompletedAt)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -270,6 +277,7 @@ func (h *Handler) HandleAddLegacyCompetition(w http.ResponseWriter, r *http.Requ
 		ActorName:          actorName,
 		Name:               body.Name,
 		PeriodLabel:        body.PeriodLabel,
+		CompletedAt:        completedAt,
 		WinnerDiscordID:    body.WinnerDiscordID,
 		WinnerNameFallback: body.WinnerNameFallback,
 		WinnerPoints:       body.WinnerPoints,
@@ -298,6 +306,7 @@ func (h *Handler) HandleUpdateLegacyCompetition(w http.ResponseWriter, r *http.R
 	var body struct {
 		Name               string  `json:"name"`
 		PeriodLabel        string  `json:"periodLabel"`
+		CompletedAt        string  `json:"completedAt"`
 		WinnerDiscordID    string  `json:"winnerDiscordId"`
 		WinnerNameFallback string  `json:"winnerNameFallback"`
 		WinnerPoints       float64 `json:"winnerPoints"`
@@ -305,6 +314,12 @@ func (h *Handler) HandleUpdateLegacyCompetition(w http.ResponseWriter, r *http.R
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+
+	completedAt, err := competitionService.ParseLegacyEndDate(body.CompletedAt)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -319,6 +334,7 @@ func (h *Handler) HandleUpdateLegacyCompetition(w http.ResponseWriter, r *http.R
 		ActorName:          actorName,
 		Name:               body.Name,
 		PeriodLabel:        body.PeriodLabel,
+		CompletedAt:        completedAt,
 		WinnerDiscordID:    body.WinnerDiscordID,
 		WinnerNameFallback: body.WinnerNameFallback,
 		WinnerPoints:       body.WinnerPoints,
