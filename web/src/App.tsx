@@ -2,7 +2,6 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   Activity,
   AlertTriangle,
-  BarChart3,
   BookOpen,
   Check,
   ChevronDown,
@@ -12,7 +11,10 @@ import {
   Eye,
   EyeOff,
   Film,
+  GitBranch,
+  Globe,
   LayoutDashboard,
+  Library,
   Loader2,
   LogIn,
   LogOut,
@@ -23,10 +25,10 @@ import {
   Server,
   Settings,
   Shield,
+  ShoppingBag,
   Sparkles,
   Sun,
   Trophy,
-  Vote,
 } from 'lucide-react';
 import { apiFetch, setAuthToken, trackPortalEvent } from './api';
 import {
@@ -37,9 +39,11 @@ import {
   resolveImageUrl,
 } from './discordActivity';
 import { useTheme } from './theme';
+import { I18nProvider, useTranslation } from './i18n';
 import { AuthState, GuildOverview, MutualGuild } from './types';
 import { ContactModal, SUPPORT_EMAIL } from './components/ContactModal';
 import { LandingLiveStats } from './components/LandingLiveStats';
+import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { useToast } from './components/Toast';
 
 const PublicShareView = lazy(() =>
@@ -54,12 +58,6 @@ const OverviewTab = lazy(() =>
 const WatchlistTab = lazy(() =>
   import('./components/tabs/WatchlistTab').then((m) => ({ default: m.WatchlistTab }))
 );
-const InsightsTab = lazy(() =>
-  import('./components/tabs/InsightsTab').then((m) => ({ default: m.InsightsTab }))
-);
-const PollsTab = lazy(() =>
-  import('./components/tabs/PollsTab').then((m) => ({ default: m.PollsTab }))
-);
 const ActivityTab = lazy(() =>
   import('./components/tabs/ActivityTab').then((m) => ({ default: m.ActivityTab }))
 );
@@ -71,6 +69,12 @@ const LeaderboardTab = lazy(() =>
 );
 const CardsTab = lazy(() =>
   import('./components/tabs/CardsTab').then((m) => ({ default: m.CardsTab }))
+);
+const StoreTab = lazy(() =>
+  import('./components/tabs/StoreTab').then((m) => ({ default: m.StoreTab }))
+);
+const BracketsTab = lazy(() =>
+  import('./components/tabs/BracketsTab').then((m) => ({ default: m.BracketsTab }))
 );
 const SettingsTab = lazy(() =>
   import('./components/tabs/SettingsTab').then((m) => ({ default: m.SettingsTab }))
@@ -88,6 +92,8 @@ type TabKey =
   | 'betting'
   | 'leaderboard'
   | 'cards'
+  | 'store'
+  | 'brackets'
   | 'settings'
   | 'bot-info';
 
@@ -95,7 +101,8 @@ type BackendStatus = 'loading' | 'ready' | 'unreachable';
 
 const BOT_INVITE_URL = 'https://discord.com/oauth2/authorize?client_id=1277792972418711632';
 const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
-const DEFAULT_DOCUMENT_TITLE = 'PerfectOddsBot — Discord Betting, Card Games & Movie Club Bot';
+const BOT_STORE_URL = 'https://discord.com/discovery/applications/1277792972418711632/store';
+const DEFAULT_DOCUMENT_TITLE = 'PerfectOddsBot — Discord Betting, Economy & Community Clubs Bot';
 const SESSION_HINT_KEY = 'pob_had_session';
 
 function readSessionHint(): boolean {
@@ -129,57 +136,42 @@ const LANDING_FEATURES = [
   {
     icon: Coins,
     title: 'Betting & Parlays',
-    description: 'Create custom server wagers, track sports odds for all major leagues, and resolve payouts automatically.',
-  },
-  {
-    icon: Film,
-    title: 'Watchlists & Wheel Spins',
-    description: 'Curate shared movie & show lists, rate picks, and run randomized Movie Club spins.',
-  },
-  {
-    icon: Sparkles,
-    title: 'Collectible Cards',
-    description: 'Draw, collect, and play strategic modifier cards that shake up every matchup.',
+    description: 'Create custom 2–10 option server wagers, combine parlays, and automate live lines across 8 major sports.',
   },
   {
     icon: Trophy,
-    title: 'Leaderboards & Polls',
-    description: 'Follow server standings, vote in live polls, inspect insights, and tune admin settings.',
+    title: 'Competitions & Brackets',
+    description: 'Run timed points seasons with superlatives & winner roles, Showdowns, Tourneys, and auto-synced playoff brackets.',
+  },
+  {
+    icon: ShoppingBag,
+    title: 'Server Store, Quests & Drops',
+    description: 'Stock custom Role Rewards, vouchers & Wheel Boosts, build /daily streaks, /duel friends, and clear Weekly Quests.',
+  },
+  {
+    icon: Sparkles,
+    title: 'Collectible Cards & Marketplace',
+    description: 'Draw Core, Tarot, Collegiate & Syndicate modifier cards, trade on the P2P Marketplace, or craft Custom Server Cards.',
+  },
+  {
+    icon: Film,
+    title: 'Movie, TV & Book Clubs',
+    description: 'Curate shared & personal watchlists, track TV episodes & reading milestones, spin weighted wheels, poll, and rate 1–10.',
+  },
+  {
+    icon: Globe,
+    title: 'Discord Activity & 8 Languages',
+    description: 'Launch directly inside Discord as a native Activity or on web/mobile—with instant server & personal language switching.',
   },
 ];
 
-const LANDING_FAQS = [
-  {
-    question: 'Does PerfectOddsBot use real money?',
-    answer:
-      'No. Every wager, parlay, and card draw uses free Server Points (like Twitch Channel Points) earned through Discord chat activity and bets purely for server competition and leaderboard bragging rights.',
-  },
-  {
-    question: 'Which sports leagues and bet types are supported?',
-    answer:
-      'Automated live spreads, moneylines, auto-locking, and auto-payouts cover NFL, NBA, MLB, NHL, EPL, UFC, CFB, and CBB—alongside unlimited custom server bets, Rating Over/Under markets, and multi-leg parlays.',
-  },
-  {
-    question: 'How does the Movie Club & Watchlist expansion work?',
-    answer:
-      'Build shared server watchlists and a cross-server personal list with automatic TMDB/IMDb posters, trailers, runtime, and streaming availability, then pick what to watch using weighted wheel spins, voting polls, and 1–10 ratings.',
-  },
-  {
-    question: 'What is the Collectible Card Game?',
-    answer:
-      'Members spend Server Points to draw random modifier cards or buy directly from the store—plus optional Tarot, Collegiate, and Syndicate expansion decks—to steal points, boost payouts, or shake up active bets.',
-  },
-  {
-    question: 'Does it work inside Discord as an Activity and on mobile?',
-    answer:
-      'Yes. PerfectOddsBot runs natively inside Discord as an Activity, through Discord slash commands and buttons, and on this responsive web console across desktop and mobile—all synced in real time.',
-  },
-];
+const LANDING_FAQ_COUNT = 6;
 
 const ConsoleApp: React.FC = () => {
   const inActivity = useMemo(() => isDiscordActivity(), []);
   const inMobileActivity = useMemo(() => isMobileDiscordActivity(), []);
   const { mode, toggle } = useTheme();
+  const { t, setGuildLanguage, setActivityLocale } = useTranslation();
   const toast = useToast();
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [hadSessionHint] = useState<boolean>(() => readSessionHint());
@@ -191,6 +183,7 @@ const ConsoleApp: React.FC = () => {
   const [selectedGuildId, setSelectedGuildId] = useState<string | null>(null);
   const [overview, setOverview] = useState<GuildOverview | null>(null);
   const [tab, setTab] = useState<TabKey>('overview');
+  const [watchlistSubTab, setWatchlistSubTab] = useState<'lists' | 'polls' | 'insights'>('lists');
   const [error, setError] = useState<string | null>(null);
   const [viewAsMember, setViewAsMember] = useState(false);
   const [showBotAdmin, setShowBotAdmin] = useState(() => !isDiscordActivity() && window.location.pathname === '/admin');
@@ -203,6 +196,10 @@ const ConsoleApp: React.FC = () => {
   const lockedToActivityGuild = Boolean(
     inActivity && activityGuildId && guilds.some((g) => g.id === activityGuildId)
   );
+
+  useEffect(() => {
+    setGuildLanguage(overview?.guild.language);
+  }, [overview?.guild.language, setGuildLanguage]);
 
   useEffect(() => {
     if (isBotAdmin && typeof auth?.unreadContactCount === 'number') {
@@ -338,6 +335,7 @@ const ConsoleApp: React.FC = () => {
         // Commit auth, guilds, and selected guild together so the server picker never flashes
         // while /api/guilds is still in flight.
         setActivityGuildId(res.guildId);
+        setActivityLocale(res.locale);
         setGuilds(mutualGuilds);
         if (res.guildId && mutualGuilds.some((g) => g.id === res.guildId)) {
           setSelectedGuildId(res.guildId);
@@ -384,13 +382,20 @@ const ConsoleApp: React.FC = () => {
               'betting',
               'leaderboard',
               'cards',
+              'store',
+              'brackets',
               'settings',
               'bot-info',
             ];
             if (targetGuild && mutualGuilds.some((g) => g.id === targetGuild)) {
               setSelectedGuildId(targetGuild);
               if (targetTab && validTabs.includes(targetTab)) {
-                setTab(targetTab);
+                if (targetTab === 'polls' || targetTab === 'insights') {
+                  setWatchlistSubTab(targetTab);
+                  setTab('watchlist');
+                } else {
+                  setTab(targetTab);
+                }
               }
               params.delete('guild');
               params.delete('tab');
@@ -458,12 +463,22 @@ const ConsoleApp: React.FC = () => {
   const unreviewedIntegrityAlertsCount = effectiveIsAdmin
     ? overview?.guild.unreviewedIntegrityAlertsCount || 0
     : 0;
+  const pendingStoreFulfillmentsCount = effectiveIsAdmin
+    ? overview?.guild.pendingStoreFulfillmentsCount || 0
+    : 0;
+  const getNavBadgeCount = (key: TabKey) =>
+    key === 'settings'
+      ? unreviewedIntegrityAlertsCount
+      : key === 'store'
+      ? pendingStoreFulfillmentsCount
+      : 0;
   const effectiveCanCreateCustomBets = useMemo(() => {
     if (!overview) return false;
     if (effectiveIsAdmin) return true;
     const mode = overview.guild.customBetsMode || 'admins';
     if (mode === 'everyone') return true;
-    if (mode === 'roles') return Boolean(overview.guild.hasDesignatedCustomBetRole);
+    if (mode === 'roles' && overview.guild.hasDesignatedCustomBetRole) return true;
+    if (overview.guild.hasCustomBetPass) return true;
     return false;
   }, [overview, effectiveIsAdmin]);
   const effectiveCanManageAllCustomBets = useMemo(() => {
@@ -536,6 +551,8 @@ const ConsoleApp: React.FC = () => {
     }
   }, [isBotAdmin, showBotAdmin, auth?.authenticated, overview?.guild.name, selectedGuildId]);
 
+  const clubNavLabel = (effectiveOverview?.guild.watchlistClubName || '').trim() || t('nav.watchlist');
+
   const navItems: Array<{
     key: TabKey;
     label: string;
@@ -545,16 +562,16 @@ const ConsoleApp: React.FC = () => {
     requiresWatchlist?: boolean;
     requiresCards?: boolean;
   }> = [
-    { key: 'overview', label: 'Overview', group: 'general', icon: <LayoutDashboard className="w-4 h-4" /> },
-    { key: 'activity', label: 'Activity', group: 'general', icon: <Activity className="w-4 h-4" /> },
-    { key: 'betting', label: 'Betting', group: 'games', icon: <Coins className="w-4 h-4" /> },
-    { key: 'leaderboard', label: 'Leaderboards', group: 'games', icon: <Trophy className="w-4 h-4" /> },
-    { key: 'cards', label: 'Cards', group: 'games', icon: <Sparkles className="w-4 h-4" />, requiresCards: true },
-    { key: 'watchlist', label: 'Watchlist', group: 'watchlist', icon: <Film className="w-4 h-4" />, requiresWatchlist: true },
-    { key: 'insights', label: 'Insights', group: 'watchlist', icon: <BarChart3 className="w-4 h-4" />, requiresWatchlist: true },
-    { key: 'polls', label: 'Polls & Spins', group: 'watchlist', icon: <Vote className="w-4 h-4" />, requiresWatchlist: true },
-    { key: 'settings', label: 'Settings', group: 'admin', icon: <Settings className="w-4 h-4" />, adminOnly: true },
-    { key: 'bot-info', label: 'Bot Info', group: 'resources', icon: <BookOpen className="w-4 h-4" /> },
+    { key: 'overview', label: t('nav.overview'), group: 'general', icon: <LayoutDashboard className="w-4 h-4" /> },
+    { key: 'activity', label: t('nav.activity'), group: 'general', icon: <Activity className="w-4 h-4" /> },
+    { key: 'betting', label: t('nav.betting'), group: 'games', icon: <Coins className="w-4 h-4" /> },
+    { key: 'leaderboard', label: t('nav.leaderboard'), group: 'games', icon: <Trophy className="w-4 h-4" /> },
+    { key: 'cards', label: t('nav.cards'), group: 'games', icon: <Sparkles className="w-4 h-4" />, requiresCards: true },
+    { key: 'store', label: t('nav.store'), group: 'games', icon: <ShoppingBag className="w-4 h-4" /> },
+    { key: 'brackets', label: t('nav.brackets'), group: 'games', icon: <GitBranch className="w-4 h-4" /> },
+    { key: 'watchlist', label: clubNavLabel, group: 'watchlist', icon: <Library className="w-4 h-4" />, requiresWatchlist: true },
+    { key: 'settings', label: t('nav.settings'), group: 'admin', icon: <Settings className="w-4 h-4" />, adminOnly: true },
+    { key: 'bot-info', label: t('nav.botInfo'), group: 'resources', icon: <BookOpen className="w-4 h-4" /> },
   ];
 
   const watchlistOn = overview ? overview.guild.watchlistExpansion : true;
@@ -636,7 +653,7 @@ const ConsoleApp: React.FC = () => {
                     onClick={() => setSelectedGuildId(null)}
                     className="text-[var(--pf-muted)] hover:text-primary-400 inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
-                    <ChevronLeft className="w-4 h-4" /> Servers
+                    <ChevronLeft className="w-4 h-4" /> {t('header.servers')}
                   </button>
                   <span className="text-[var(--pf-muted)] shrink-0">/</span>
                 </>
@@ -663,7 +680,7 @@ const ConsoleApp: React.FC = () => {
               }
             >
               <Shield className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Bot Admin</span>
+              <span className="hidden sm:inline">{t('header.botAdmin')}</span>
               {unreadContactCount > 0 && (
                 <span
                   className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold leading-none ${
@@ -677,11 +694,12 @@ const ConsoleApp: React.FC = () => {
               )}
             </button>
           )}
+          <LanguageSwitcher />
           <button
             onClick={toggle}
             className="min-w-[36px] min-h-[36px] p-2 rounded-md border border-[var(--pf-border)] hover:border-primary-500 transition cursor-pointer flex items-center justify-center"
-            title="Toggle Light / Dark theme"
-            aria-label="Toggle Light / Dark theme"
+            title={t('header.toggleTheme')}
+            aria-label={t('header.toggleTheme')}
           >
             {mode === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
@@ -744,9 +762,9 @@ const ConsoleApp: React.FC = () => {
 
                   {!lockedToActivityGuild && (
                     <div className="py-1.5">
-                      <div className="px-3.5 py-1 pf-micro text-[var(--pf-muted)]">Switch Server</div>
+                      <div className="px-3.5 py-1 pf-micro text-[var(--pf-muted)]">{t('header.switchServer')}</div>
                       {guilds.length === 0 ? (
-                        <div className="px-3.5 py-2 text-xs text-[var(--pf-muted)]">No mutual servers found</div>
+                        <div className="px-3.5 py-2 text-xs text-[var(--pf-muted)]">{t('header.noMutualServers')}</div>
                       ) : (
                         <div className="max-h-60 overflow-y-auto">
                           {guilds.map((g) => {
@@ -782,7 +800,7 @@ const ConsoleApp: React.FC = () => {
                                 <div className="min-w-0 flex-1">
                                   <div className="truncate">{g.name}</div>
                                   <div className="text-[10px] text-[var(--pf-muted)] font-normal">
-                                    {g.isOwner ? 'Owner' : g.isAdmin ? 'Admin' : 'Member'}
+                                    {g.isOwner ? t('role.owner') : g.isAdmin ? t('role.admin') : t('role.member')}
                                   </div>
                                 </div>
                                 {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
@@ -812,7 +830,7 @@ const ConsoleApp: React.FC = () => {
                       >
                         <span className="inline-flex items-center gap-2">
                           {viewAsMember ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                          View as Member
+                          {t('header.viewAsMember')}
                         </span>
                         <span
                           aria-hidden="true"
@@ -843,7 +861,7 @@ const ConsoleApp: React.FC = () => {
                         }`}
                       >
                         <span className="inline-flex items-center gap-2">
-                          <Shield className="w-3.5 h-3.5" /> Bot Admin Dashboard
+                          <Shield className="w-3.5 h-3.5" /> {t('header.botAdminDashboard')}
                         </span>
                         {unreadContactCount > 0 && (
                           <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-secondary-500 text-white text-[10px] font-bold leading-none">
@@ -863,7 +881,7 @@ const ConsoleApp: React.FC = () => {
                         }}
                         className="w-full px-3.5 py-2 text-left text-xs text-[var(--pf-muted)] hover:text-[var(--pf-text)] hover:bg-[var(--pf-card-alt)] flex items-center gap-2 transition cursor-pointer"
                       >
-                        <Server className="w-3.5 h-3.5" /> All Servers
+                        <Server className="w-3.5 h-3.5" /> {t('header.allServers')}
                       </button>
                     )}
                     <button
@@ -875,7 +893,7 @@ const ConsoleApp: React.FC = () => {
                       }}
                       className="w-full px-3.5 py-2 text-left text-xs text-[var(--pf-muted)] hover:text-[var(--pf-text)] hover:bg-[var(--pf-card-alt)] flex items-center gap-2 transition cursor-pointer"
                     >
-                      <Mail className="w-3.5 h-3.5" /> Contact Us
+                      <Mail className="w-3.5 h-3.5" /> {t('header.contactUs')}
                     </button>
                     {!inActivity && (
                       <button
@@ -884,7 +902,7 @@ const ConsoleApp: React.FC = () => {
                         onClick={handleLogout}
                         className="w-full px-3.5 py-2 text-left text-xs text-red-400 hover:bg-pf-loss/10 flex items-center gap-2 transition cursor-pointer"
                       >
-                        <LogOut className="w-3.5 h-3.5" /> Log out
+                        <LogOut className="w-3.5 h-3.5" /> {t('header.logout')}
                       </button>
                     )}
                   </div>
@@ -896,7 +914,7 @@ const ConsoleApp: React.FC = () => {
               href="/auth/discord/login"
               className="hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
             >
-              <LogIn className="w-4 h-4" /> Login with Discord
+              <LogIn className="w-4 h-4" /> {t('header.loginDiscord')}
             </a>
           ) : (
             <button
@@ -905,11 +923,11 @@ const ConsoleApp: React.FC = () => {
             >
               {backendStatus === 'loading' || backendStatus === 'unreachable' ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Connecting...
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t('header.connecting')}
                 </>
               ) : (
                 <>
-                  <LogIn className="w-4 h-4" /> Login Unavailable
+                  <LogIn className="w-4 h-4" /> {t('header.loginUnavailable')}
                 </>
               )}
             </button>
@@ -922,7 +940,7 @@ const ConsoleApp: React.FC = () => {
         {backendStatus === 'loading' && !auth && (inActivity || hadSessionHint) ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-[var(--pf-muted)]">
             <Loader2 className="w-6 h-6 animate-spin text-primary-500" />
-            <span>{inActivity ? 'Connecting to Discord...' : 'Loading console...'}</span>
+            <span>{inActivity ? t('activity.connecting') : t('common.loadingConsole')}</span>
           </div>
         ) : !auth?.authenticated && inActivity ? (
           <main className="flex-1 flex flex-col items-center justify-center px-4 py-8">
@@ -933,12 +951,12 @@ const ConsoleApp: React.FC = () => {
                 className="w-16 h-16 rounded-full object-cover mx-auto ring-2 ring-primary-500/50"
               />
               <div className="space-y-1">
-                <div className="pf-micro text-primary-400">Discord Activity</div>
+                <div className="pf-micro text-primary-400">{t('activity.eyebrow')}</div>
                 <h1 className="pf-display text-lg font-bold">
                   PerfectOdds<span className="text-primary-500">Bot</span>
                 </h1>
                 <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
-                  Authorize PerfectOddsBot in Discord to load your server&apos;s bets, watchlists, leaderboards, and cards.
+                  {t('activity.prompt')}
                 </p>
               </div>
               {activityAuthError && (
@@ -953,7 +971,7 @@ const ConsoleApp: React.FC = () => {
                 className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-sm font-semibold py-2.5 px-5 transition cursor-pointer disabled:opacity-50"
               >
                 {retrying ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
-                {retrying ? 'Authorizing...' : 'Retry Discord Sign-In'}
+                {retrying ? t('activity.authorizing') : t('activity.retrySignIn')}
               </button>
             </div>
           </main>
@@ -978,13 +996,12 @@ const ConsoleApp: React.FC = () => {
                   />
 
                   <div className="space-y-2.5">
-                    <div className="pf-micro text-primary-400">Discord Server Console</div>
+                    <div className="pf-micro text-primary-400">{t('landing.eyebrow')}</div>
                     <h1 className="pf-display text-[1.4rem] sm:text-4xl font-extrabold tracking-[0.09em] sm:tracking-[0.14em]">
                       PerfectOdds<span className="text-primary-500">Bot</span>
                     </h1>
                     <p className="text-sm sm:text-base text-[var(--pf-muted)] leading-relaxed">
-                      Sign in with Discord to manage your server&apos;s bets, parlays, collectible cards,
-                      Movie Club watchlists, wheel spins, and leaderboards from one dashboard.
+                      {t('landing.subtitle')}
                     </p>
                   </div>
 
@@ -993,9 +1010,9 @@ const ConsoleApp: React.FC = () => {
                       <div className="flex items-start gap-2.5 min-w-0">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
                         <div>
-                          <div className="font-semibold">API server isn&apos;t reachable on :8080 yet</div>
+                          <div className="font-semibold">{t('landing.apiOfflineTitle')}</div>
                           <div className="text-xs text-amber-800/90 dark:text-amber-200/80 mt-0.5">
-                            Waiting for the Go bot backend to start (check the Launch Bot terminal if it stays offline). Retrying automatically...
+                            {t('landing.apiOfflineDesc')}
                           </div>
                         </div>
                       </div>
@@ -1005,20 +1022,20 @@ const ConsoleApp: React.FC = () => {
                         className="inline-flex items-center gap-1.5 rounded-md border border-amber-700/40 dark:border-amber-400/40 hover:border-amber-800 dark:hover:border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200 transition cursor-pointer disabled:opacity-50"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} />
-                        Retry
+                        {t('landing.retry')}
                       </button>
                     </div>
                   )}
 
                   {backendStatus === 'ready' && auth && !auth.oauthConfigured && (
                     <div className="w-full text-xs rounded-lg bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 p-3.5 text-amber-900 dark:text-amber-300">
-                      Set <code>DISCORD_CLIENT_ID</code> and <code>DISCORD_CLIENT_SECRET</code> in your <code>.env</code> to enable Discord login.
+                      {t('landing.oauthMissing')}
                     </div>
                   )}
 
                   {authErrorParam === 'cancelled' && (
                     <div className="w-full text-xs rounded-lg bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-3 text-red-800 dark:text-red-300">
-                      Discord sign-in was cancelled. Click below whenever you&apos;re ready to try again.
+                      {t('landing.authCancelled')}
                     </div>
                   )}
 
@@ -1028,7 +1045,7 @@ const ConsoleApp: React.FC = () => {
                         href="/auth/discord/login"
                         className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-primary-500 hover:bg-primary-600 text-white font-semibold py-3 px-7 shadow-lg shadow-primary-500/20 transition"
                       >
-                        <LogIn className="w-4 h-4" /> Login with Discord
+                        <LogIn className="w-4 h-4" /> {t('header.loginDiscord')}
                       </a>
                     ) : (
                       <button
@@ -1036,7 +1053,7 @@ const ConsoleApp: React.FC = () => {
                         className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-md bg-primary-500/40 text-white/75 font-semibold py-3 px-7 cursor-not-allowed"
                       >
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        {backendStatus === 'unreachable' ? 'Waiting for API server...' : 'Discord Login Unavailable'}
+                        {backendStatus === 'unreachable' ? t('landing.waitingApi') : t('header.loginUnavailable')}
                       </button>
                     )}
                     <a
@@ -1045,7 +1062,7 @@ const ConsoleApp: React.FC = () => {
                       rel="noopener noreferrer"
                       className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 text-sm font-semibold py-3 px-5 transition"
                     >
-                      <Plus className="w-4 h-4 text-primary-500" /> Add to Discord
+                      <Plus className="w-4 h-4 text-primary-500" /> {t('landing.addToDiscord')}
                     </a>
                   </div>
 
@@ -1054,60 +1071,48 @@ const ConsoleApp: React.FC = () => {
               </div>
 
               {/* Feature Highlights */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {LANDING_FEATURES.map(({ icon: Icon, title, description }) => (
-                  <div key={title} className="pf-card p-5 space-y-2.5">
-                    <div className="w-9 h-9 rounded-lg bg-primary-500/15 border border-primary-500/30 text-primary-400 flex items-center justify-center">
-                      <Icon className="w-4 h-4" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {LANDING_FEATURES.map(({ icon: Icon }, idx) => {
+                  const n = idx + 1;
+                  return (
+                    <div key={n} className="pf-card p-5 space-y-2.5">
+                      <div className="w-9 h-9 rounded-lg bg-primary-500/15 border border-primary-500/30 text-primary-400 flex items-center justify-center">
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      <h2 className="font-semibold text-sm">{t(`landing.feature${n}Title`)}</h2>
+                      <p className="text-xs text-[var(--pf-muted)] leading-relaxed">{t(`landing.feature${n}Desc`)}</p>
                     </div>
-                    <h2 className="font-semibold text-sm">{title}</h2>
-                    <p className="text-xs text-[var(--pf-muted)] leading-relaxed">{description}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* About PerfectOddsBot & How It Works */}
               <div className="pf-card p-5 sm:p-8 space-y-6">
                 <div className="space-y-2 max-w-2xl">
-                  <div className="pf-micro text-primary-500 dark:text-primary-400">About PerfectOddsBot</div>
+                  <div className="pf-micro text-primary-500 dark:text-primary-400">{t('landing.aboutEyebrow')}</div>
                   <h2 className="text-lg sm:text-xl font-bold leading-snug">
-                    Betting, card games, and Movie Club &mdash; all in one Discord bot.
+                    {t('landing.aboutHeadline')}
                   </h2>
                   <p className="text-xs sm:text-sm text-[var(--pf-muted)] leading-relaxed">
-                    PerfectOddsBot is a modular Discord bot paired with this web console designed to drive server engagement. Start with
-                    Twitch-style Server Points, betting, and leaderboards, then toggle on the chaotic Collectible Card
-                    Game, automated pro &amp; college sports lines (NFL, NBA, MLB, NHL, EPL, UFC, CFB &amp; CBB), or a full Movie Club with shared watchlists,
-                    trailers, voting polls, and wheel spins whenever your server wants them.
+                    {t('landing.aboutBody')}
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                  <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5">
-                    <div className="text-[11px] font-mono font-bold text-primary-500 dark:text-primary-400">01 &bull; INVITE</div>
-                    <div className="text-sm font-semibold">Add to Your Server</div>
-                    <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
-                      Install PerfectOddsBot in seconds and run <code>/config</code> or sign in here with Discord.
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5">
-                    <div className="text-[11px] font-mono font-bold text-primary-500 dark:text-primary-400">02 &bull; CUSTOMIZE</div>
-                    <div className="text-sm font-semibold">Pick Your Modules</div>
-                    <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
-                      Tune chat point rewards, enable Card Game decks, or turn on Movie Club watchlists &amp; schedules.
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5">
-                    <div className="text-[11px] font-mono font-bold text-primary-500 dark:text-primary-400">03 &bull; PLAY</div>
-                    <div className="text-sm font-semibold">Discord + Web in Sync</div>
-                    <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
-                      Place wagers, draw cards, rate movies, and track leaderboards seamlessly from Discord or the browser.
-                    </p>
-                  </div>
+                  {[1, 2, 3].map((step) => (
+                    <div key={step} className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5">
+                      <div className="text-[11px] font-mono font-bold text-primary-500 dark:text-primary-400">{t(`landing.step${step}Tag`)}</div>
+                      <div className="text-sm font-semibold">{t(`landing.step${step}Title`)}</div>
+                      <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
+                        {t(`landing.step${step}Desc`)}
+                      </p>
+                    </div>
+                  ))}
                 </div>
 
                 <div className="pt-4 border-t border-[var(--pf-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <p className="text-xs text-[var(--pf-muted)]">
-                    Server Points &bull; Free to add &bull; Optional Discord App Store expansions
+                    {t('landing.aboutFooterNote')}
                   </p>
                   <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                     <a
@@ -1116,7 +1121,7 @@ const ConsoleApp: React.FC = () => {
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 text-xs font-semibold px-3.5 py-2 transition"
                     >
-                      Discord App Directory <ExternalLink className="w-3.5 h-3.5" />
+                      {t('landing.appDirectory')} <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                     <a
                       href={BOT_INVITE_URL}
@@ -1124,32 +1129,105 @@ const ConsoleApp: React.FC = () => {
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition"
                     >
-                      <Plus className="w-3.5 h-3.5" /> Add to Discord Server
+                      <Plus className="w-3.5 h-3.5" /> {t('landing.addToServer')}
                     </a>
                   </div>
                 </div>
               </div>
 
+              {/* Free vs PerfectOdds Pro */}
+              <section aria-labelledby="tiers-heading" className="pf-card p-5 sm:p-8 space-y-5">
+                <div className="space-y-1.5 max-w-2xl">
+                  <div className="pf-micro text-primary-500 dark:text-primary-400">{t('landing.pricingEyebrow')}</div>
+                  <h2 id="tiers-heading" className="text-lg sm:text-xl font-bold leading-snug">
+                    {t('landing.pricingTitle')}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[var(--pf-muted)] leading-relaxed">
+                    {t('landing.pricingSubtitle')}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Free Tier */}
+                  <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-base font-bold">{t('landing.freeTitle')}</h3>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                          {t('landing.freeBadge')}
+                        </span>
+                      </div>
+                      <ul className="space-y-2 text-xs text-[var(--pf-muted)] leading-relaxed">
+                        {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                          <li key={n} className="flex items-start gap-2">
+                            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                            <span>{t(`landing.freeItem${n}`)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                    <a
+                      href={BOT_INVITE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] hover:border-primary-500 text-xs font-semibold py-2.5 px-4 transition"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-primary-500" /> {t('landing.addToDiscord')}
+                    </a>
+                  </div>
+
+                  {/* PerfectOdds Pro Tier */}
+                  <div className="rounded-lg border border-primary-500/45 bg-gradient-to-br from-primary-500/10 via-[var(--pf-card-alt)] to-[var(--pf-card-alt)] p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <h3 className="text-base font-bold">{t('landing.proTitle')}</h3>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-primary-500/15 text-primary-600 dark:text-primary-300 border border-primary-500/30">
+                          {t('landing.proBadge')}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[var(--pf-muted)]">{t('landing.proNote')}</p>
+                      <ul className="space-y-2 text-xs text-[var(--pf-text)]/90 leading-relaxed">
+                        {[1, 2, 3, 4, 5, 6, 7].map((n) => (
+                          <li key={n} className="flex items-start gap-2">
+                            <Sparkles className="w-3.5 h-3.5 text-primary-500 shrink-0 mt-0.5" />
+                            <span>{t(`landing.proItem${n}`)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                    <a
+                      href={BOT_STORE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold py-2.5 px-4 transition"
+                    >
+                      {t('landing.viewStore')} <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                </div>
+              </section>
+
               {/* Frequently Asked Questions */}
               <section aria-labelledby="faq-heading" className="pf-card p-5 sm:p-8 space-y-5">
                 <div className="space-y-1.5">
-                  <div className="pf-micro text-primary-500 dark:text-primary-400">FAQ</div>
+                  <div className="pf-micro text-primary-500 dark:text-primary-400">{t('landing.faqEyebrow')}</div>
                   <h2 id="faq-heading" className="text-lg sm:text-xl font-bold leading-snug">
-                    Frequently Asked Questions
+                    {t('landing.faqTitle')}
                   </h2>
                 </div>
                 <dl className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {LANDING_FAQS.map((item, idx) => (
-                    <div
-                      key={item.question}
-                      className={`rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5 ${
-                        idx === LANDING_FAQS.length - 1 && LANDING_FAQS.length % 2 === 1 ? 'md:col-span-2' : ''
-                      }`}
-                    >
-                      <dt className="text-sm font-semibold text-[var(--pf-text)]">{item.question}</dt>
-                      <dd className="text-xs text-[var(--pf-muted)] leading-relaxed">{item.answer}</dd>
-                    </div>
-                  ))}
+                  {Array.from({ length: LANDING_FAQ_COUNT }, (_, idx) => {
+                    const n = idx + 1;
+                    return (
+                      <div
+                        key={n}
+                        className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-4 space-y-1.5"
+                      >
+                        <dt className="text-sm font-semibold text-[var(--pf-text)]">{t(`landing.faq${n}Q`)}</dt>
+                        <dd className="text-xs text-[var(--pf-muted)] leading-relaxed">{t(`landing.faq${n}A`)}</dd>
+                      </div>
+                    );
+                  })}
                 </dl>
               </section>
             </div>
@@ -1162,17 +1240,17 @@ const ConsoleApp: React.FC = () => {
           <main className="flex-1 p-5 sm:p-8 space-y-5">
             {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
             <div>
-              <div className="pf-micro text-primary-400">Your Servers</div>
-              <h1 className="pf-display text-2xl font-bold mt-1">Select a Discord Server</h1>
+              <div className="pf-micro text-primary-400">{t('servers.eyebrow')}</div>
+              <h1 className="pf-display text-2xl font-bold mt-1">{t('servers.title')}</h1>
               <p className="text-sm text-[var(--pf-muted)] mt-1">
                 {inActivity && activityGuildId
-                  ? 'PerfectOddsBot is not installed in the server you launched from yet. Pick one of your mutual servers below or add the bot to that server.'
-                  : 'Showing mutual servers where PerfectOddsBot is installed.'}
+                  ? t('servers.activityMissing')
+                  : t('servers.mutualDesc')}
               </p>
             </div>
             {guilds.length === 0 && (
               <div className="text-sm text-[var(--pf-muted)]">
-                No mutual servers found yet. Invite PerfectOddsBot to your server below, then refresh this page.
+                {t('servers.noneFound')}
               </div>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1203,7 +1281,7 @@ const ConsoleApp: React.FC = () => {
                           : 'bg-tertiary-700 text-tertiary-200'
                       }`}
                     >
-                      {g.isOwner ? 'Owner' : g.isAdmin ? 'Admin' : 'Member'}
+                      {g.isOwner ? t('role.owner') : g.isAdmin ? t('role.admin') : t('role.member')}
                     </span>
                   </div>
                 </button>
@@ -1221,11 +1299,11 @@ const ConsoleApp: React.FC = () => {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-semibold flex items-center gap-1.5">
-                    <span>Add Bot to Server</span>
+                    <span>{t('servers.addTitle')}</span>
                     <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
                   </div>
                   <div className="text-xs text-white/85 mt-0.5">
-                    Invite PerfectOddsBot to a Discord server
+                    {t('servers.addDesc')}
                   </div>
                 </div>
               </a>
@@ -1248,12 +1326,12 @@ const ConsoleApp: React.FC = () => {
                     <div className="font-semibold text-sm truncate">{overview.guild.name}</div>
                     <div className="text-[11px] text-[var(--pf-muted)]">
                       {viewAsMember
-                        ? 'Member (Preview)'
+                        ? t('role.memberPreview')
                         : overview.guild.isOwner
-                        ? 'Owner'
+                        ? t('role.owner')
                         : overview.guild.isAdmin
-                        ? 'Admin'
-                        : 'Member'}
+                        ? t('role.admin')
+                        : t('role.member')}
                     </div>
                   </div>
                 </div>
@@ -1264,14 +1342,14 @@ const ConsoleApp: React.FC = () => {
                 if (grpItems.length === 0) return null;
                 const grpLabel =
                   grp === 'general'
-                    ? 'General'
+                    ? t('nav.group.general')
                     : grp === 'games'
-                    ? 'Sports & Games'
+                    ? t('nav.group.games')
                     : grp === 'watchlist'
-                    ? 'Movie Club'
+                    ? t('nav.group.watchlist')
                     : grp === 'admin'
-                    ? 'Admin'
-                    : 'Resources';
+                    ? t('nav.group.admin')
+                    : t('nav.group.resources');
                 return (
                   <div key={grp} className="space-y-1">
                     <div className="pf-micro text-[var(--pf-muted)] px-2 mb-1.5">
@@ -1291,15 +1369,15 @@ const ConsoleApp: React.FC = () => {
                           {item.icon}
                           <span className="truncate">{item.label}</span>
                         </span>
-                        {item.key === 'settings' && unreviewedIntegrityAlertsCount > 0 && (
+                        {getNavBadgeCount(item.key) > 0 && (
                           <span
                             className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono shrink-0 ${
                               tab === item.key
-                                ? 'bg-white/25 text-white'
+                                ? 'bg-white text-primary-600'
                                 : 'bg-red-500 text-white'
                             }`}
                           >
-                            {unreviewedIntegrityAlertsCount}
+                            {getNavBadgeCount(item.key)}
                           </span>
                         )}
                       </button>
@@ -1315,8 +1393,8 @@ const ConsoleApp: React.FC = () => {
                   <span className="inline-flex items-center gap-2 min-w-0">
                     <Eye className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">
-                      <strong>Previewing as Member</strong>
-                      <span className="hidden sm:inline"> — admin controls are hidden</span>
+                      <strong>{t('preview.bannerTitle')}</strong>
+                      <span className="hidden sm:inline"> — {t('preview.bannerDesc')}</span>
                     </span>
                   </span>
                   <button
@@ -1324,7 +1402,7 @@ const ConsoleApp: React.FC = () => {
                     onClick={() => setViewAsMember(false)}
                     className="shrink-0 rounded border border-amber-700/40 dark:border-amber-500/40 hover:bg-amber-200/70 dark:hover:bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer"
                   >
-                    Exit Preview
+                    {t('preview.exit')}
                   </button>
                 </div>
               )}
@@ -1341,13 +1419,13 @@ const ConsoleApp: React.FC = () => {
                   >
                     {item.icon}
                     {item.label}
-                    {item.key === 'settings' && unreviewedIntegrityAlertsCount > 0 && (
+                    {getNavBadgeCount(item.key) > 0 && (
                       <span
                         className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono ${
-                          tab === item.key ? 'bg-white/25 text-white' : 'bg-red-500 text-white'
+                          tab === item.key ? 'bg-white text-primary-600' : 'bg-red-500 text-white'
                         }`}
                       >
-                        {unreviewedIntegrityAlertsCount}
+                        {getNavBadgeCount(item.key)}
                       </span>
                     )}
                   </button>
@@ -1362,20 +1440,27 @@ const ConsoleApp: React.FC = () => {
                       onClick={() => loadOverview(selectedGuildId)}
                       className="rounded border border-red-400/40 px-3 py-1 text-xs font-semibold hover:bg-red-500/10 cursor-pointer"
                     >
-                      Retry
+                      {t('common.retry')}
                     </button>
                   </div>
                 ) : (
-                  <div className="text-center py-12 text-sm text-[var(--pf-muted)]">Loading server dashboard...</div>
+                  <div className="text-center py-12 text-sm text-[var(--pf-muted)]">{t('common.loadingDashboard')}</div>
                 )
               ) : effectiveOverview ? (
-                <Suspense fallback={<LazyFallback label="Loading tab..." />}>
+                <Suspense fallback={<LazyFallback label={t('common.loadingTab')} />}>
                   <div key={selectedGuildId} className="space-y-5">
                     {tab === 'overview' && (
                       <OverviewTab
                         overview={effectiveOverview}
                         onRefresh={() => loadOverview(selectedGuildId)}
-                        onNavigate={(targetTab) => setTab(targetTab)}
+                        onNavigate={(targetTab) => {
+                          if (targetTab === 'polls' || targetTab === 'insights') {
+                            setWatchlistSubTab(targetTab);
+                            setTab('watchlist');
+                          } else {
+                            setTab(targetTab);
+                          }
+                        }}
                       />
                     )}
                     {tab === 'watchlist' && effectiveOverview.guild.watchlistExpansion && (
@@ -1383,11 +1468,15 @@ const ConsoleApp: React.FC = () => {
                         guildId={selectedGuildId}
                         isAdmin={effectiveIsAdmin}
                         currentUserId={auth.user?.id || ''}
+                        initialSubTab={watchlistSubTab}
+                        onSubTabChange={setWatchlistSubTab}
+                        onOpenStore={() => setTab('store')}
+                        currency={{
+                          currencyName: effectiveOverview.guild.currencyName,
+                          currencyEmoji: effectiveOverview.guild.currencyEmoji,
+                          premiumEnabled: effectiveOverview.guild.premiumEnabled,
+                        }}
                       />
-                    )}
-                    {tab === 'insights' && effectiveOverview.guild.watchlistExpansion && <InsightsTab guildId={selectedGuildId} />}
-                    {tab === 'polls' && effectiveOverview.guild.watchlistExpansion && (
-                      <PollsTab guildId={selectedGuildId} isAdmin={effectiveIsAdmin} />
                     )}
                     {tab === 'activity' && (
                       <ActivityTab
@@ -1409,14 +1498,57 @@ const ConsoleApp: React.FC = () => {
                         canCreateCustomBets={effectiveCanCreateCustomBets}
                         canManageAllCustomBets={effectiveCanManageAllCustomBets}
                         currentUserId={auth?.user?.id || ''}
+                        currency={{
+                          currencyName: effectiveOverview.guild.currencyName,
+                          currencyEmoji: effectiveOverview.guild.currencyEmoji,
+                          premiumEnabled: effectiveOverview.guild.premiumEnabled,
+                        }}
                       />
                     )}
-                    {tab === 'leaderboard' && <LeaderboardTab guildId={selectedGuildId} />}
+                    {tab === 'leaderboard' && (
+                      <LeaderboardTab
+                        guildId={selectedGuildId}
+                        isAdmin={effectiveIsAdmin}
+                        onPointsUpdated={() => loadOverview(selectedGuildId)}
+                        currency={{
+                          currencyName: effectiveOverview.guild.currencyName,
+                          currencyEmoji: effectiveOverview.guild.currencyEmoji,
+                          premiumEnabled: effectiveOverview.guild.premiumEnabled,
+                        }}
+                      />
+                    )}
                     {tab === 'cards' && effectiveOverview.guild.cardDrawingEnabled !== false && (
                       <CardsTab
                         guildId={selectedGuildId}
                         currentUserId={auth?.user?.id || ''}
                         onBalanceUpdated={() => loadOverview(selectedGuildId)}
+                        currency={{
+                          currencyName: effectiveOverview.guild.currencyName,
+                          currencyEmoji: effectiveOverview.guild.currencyEmoji,
+                          premiumEnabled: effectiveOverview.guild.premiumEnabled,
+                        }}
+                      />
+                    )}
+                    {tab === 'store' && (
+                      <StoreTab
+                        guildId={selectedGuildId}
+                        isAdmin={effectiveIsAdmin}
+                        overview={effectiveOverview}
+                        onBalanceUpdated={() => loadOverview(selectedGuildId)}
+                        onOpenCards={() => setTab('cards')}
+                        onOpenWatchlist={() => {
+                          setWatchlistSubTab('lists');
+                          setTab('watchlist');
+                        }}
+                      />
+                    )}
+                    {tab === 'brackets' && (
+                      <BracketsTab
+                        guildId={selectedGuildId}
+                        isAdmin={effectiveIsAdmin}
+                        overview={effectiveOverview}
+                        onBalanceUpdated={() => loadOverview(selectedGuildId)}
+                        onOpenBetting={() => setTab('betting')}
                       />
                     )}
                     {tab === 'settings' && effectiveIsAdmin && (
@@ -1450,7 +1582,7 @@ const ConsoleApp: React.FC = () => {
                 onClick={() => setContactModalOpen(true)}
                 className="inline-flex items-center gap-1.5 font-semibold text-white hover:text-primary-200 underline underline-offset-2 transition cursor-pointer"
               >
-                <Mail className="w-3.5 h-3.5" /> Contact Us
+                <Mail className="w-3.5 h-3.5" /> {t('header.contactUs')}
               </button>
               <a
                 href={`mailto:${SUPPORT_EMAIL}`}
@@ -1459,7 +1591,7 @@ const ConsoleApp: React.FC = () => {
                 {SUPPORT_EMAIL}
               </a>
               <span className="text-white/75">
-                &copy; {new Date().getFullYear()} PerfectFall. All rights reserved.
+                &copy; {new Date().getFullYear()} PerfectFall. {t('footer.rights')}
               </span>
             </div>
           </div>
@@ -1481,14 +1613,17 @@ const ConsoleApp: React.FC = () => {
 export const App: React.FC = () => {
   // Detect public share route: /share/<token>
   const shareMatch = window.location.pathname.match(/^\/share\/([^/]+)/);
-  if (shareMatch) {
-    return (
-      <Suspense fallback={<div className="min-h-screen flex items-center justify-center"><LazyFallback label="Loading shared watchlist..." /></div>}>
-        <PublicShareView token={shareMatch[1]} />
-      </Suspense>
-    );
-  }
-  return <ConsoleApp />;
+  return (
+    <I18nProvider>
+      {shareMatch ? (
+        <Suspense fallback={<div className="min-h-screen flex items-center justify-center"><LazyFallback label="Loading shared watchlist..." /></div>}>
+          <PublicShareView token={shareMatch[1]} />
+        </Suspense>
+      ) : (
+        <ConsoleApp />
+      )}
+    </I18nProvider>
+  );
 };
 
 export default App;

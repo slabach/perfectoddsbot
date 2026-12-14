@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { CheckCircle2, Clock, Layers, Shield, Ticket, XCircle } from 'lucide-react';
 import { ParlayTicketDTO, StraightTicketDTO } from '../types';
+import { CurrencyConfig, formatCurrency } from '../utils/currency';
 import { formatAmericanOdds } from '../utils/parlayMath';
 
 export type TicketStatusFilter = 'open' | 'settled' | 'all';
@@ -12,6 +13,7 @@ interface MyBetsPanelProps {
   loading: boolean;
   statusFilter: TicketStatusFilter;
   typeFilter: TicketTypeFilter;
+  currency?: CurrencyConfig;
   onJumpToBoard: () => void;
 }
 
@@ -25,6 +27,7 @@ export const MyBetsPanel: React.FC<MyBetsPanelProps> = ({
   loading,
   statusFilter,
   typeFilter,
+  currency,
   onJumpToBoard,
 }) => {
   const filteredTickets = useMemo<UnifiedTicket[]>(() => {
@@ -218,7 +221,7 @@ export const MyBetsPanel: React.FC<MyBetsPanelProps> = ({
           <div className="pt-2.5 border-t border-[var(--pf-border)] flex items-center justify-between gap-2 text-xs">
             <div>
               <span className="text-[var(--pf-muted)]">Wager: </span>
-              <span className="font-mono font-bold">{p.amount.toLocaleString()} pts</span>
+              <span className="font-mono font-bold">{formatCurrency(p.amount, currency)}</span>
             </div>
             <div className="text-right">
               <span className="text-[var(--pf-muted)]">
@@ -231,7 +234,7 @@ export const MyBetsPanel: React.FC<MyBetsPanelProps> = ({
                     : 'text-green-600 dark:text-green-400'
                 }`}
               >
-                {p.potentialPayout.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
+                {formatCurrency(p.potentialPayout, currency)}
               </span>
             </div>
           </div>
@@ -291,14 +294,14 @@ export const MyBetsPanel: React.FC<MyBetsPanelProps> = ({
         <div className="pt-2.5 border-t border-[var(--pf-border)] flex items-center justify-between gap-2 text-xs">
           <div>
             <span className="text-[var(--pf-muted)]">Wager: </span>
-            <span className="font-mono font-bold">{s.amount.toLocaleString()} pts</span>
+            <span className="font-mono font-bold">{formatCurrency(s.amount, currency)}</span>
           </div>
           <div className="text-right">
             <span className="text-[var(--pf-muted)]">
               {s.status === 'resolved' ? 'Est. Payout: ' : 'To Win: '}
             </span>
             <span className="font-mono font-bold text-green-600 dark:text-green-400">
-              {s.potentialPayout.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
+              {formatCurrency(s.potentialPayout, currency)}
             </span>
           </div>
         </div>

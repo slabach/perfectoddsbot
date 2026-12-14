@@ -10,8 +10,10 @@ import (
 	"perfectOddsBot/scheduler"
 	"perfectOddsBot/services"
 	"perfectOddsBot/services/betService"
+	"perfectOddsBot/services/bracketService"
 	cardService "perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/guildService"
 	"perfectOddsBot/services/interactionService"
 	"perfectOddsBot/services/messageService"
@@ -115,7 +117,7 @@ func runApp() {
 	err = db.AutoMigrate(
 		&models.Migration{}, &models.Guild{}, &models.GuildSportSubscription{}, &models.User{},
 		&models.CardRarity{}, &models.Card{}, &models.CardOption{},
-		&models.Bet{}, &models.BetEntry{}, &models.BetMessage{}, &models.BetIntegrityAlert{},
+		&models.Bet{}, &models.BetOption{}, &models.BetEntry{}, &models.BetMessage{}, &models.BetIntegrityAlert{},
 		&models.Parlay{}, &models.ParlayEntry{}, &models.UserInventory{},
 		&models.ErrorLog{}, &models.CardPlayHistory{}, &models.CardDrawHistory{}, &models.BroadcastLog{}, &models.ContactMessage{},
 		&models.PortalUserDaily{}, &models.PortalHourlyStat{}, &models.PortalFeatureDaily{},
@@ -124,7 +126,16 @@ func runApp() {
 		&models.WatchlistRating{},
 		&models.WatchlistPoll{}, &models.WatchlistPollOption{}, &models.WatchlistPollVote{},
 		&models.WatchlistSpinPool{}, &models.WatchlistSpinWager{},
+		&models.WatchlistSpinBoost{},
+		&models.WatchlistMilestone{}, &models.WatchlistMilestoneProgress{}, &models.WatchlistReadingProgress{},
 		&models.WatchlistActivity{},
+		&models.PointsCompetition{},
+		&models.GuildStoreItem{}, &models.StorePurchase{}, &models.UserStoreItem{},
+		&models.DuelChallenge{},
+		&models.Bracket{}, &models.BracketEntrant{}, &models.BracketMatch{}, &models.BracketVote{}, &models.BracketChallengeEntry{},
+		&models.SportsBracketTemplate{},
+		&models.UserWeeklyQuest{},
+		&models.CardMarketListing{}, &models.GuildCustomCard{},
 	)
 	if err != nil {
 		log.Fatalf("Error migrating database: %v", err)
@@ -168,6 +179,11 @@ func runApp() {
 	err = services.RunWelcomeSentAtBackfill(db)
 	if err != nil {
 		log.Fatalf("Error running welcome_sent_at backfill: %v", err)
+	}
+
+	err = services.RunWatchlistMovieOnlyDefaultBackfill(db)
+	if err != nil {
+		log.Fatalf("Error running watchlist movie-only default backfill: %v", err)
 	}
 
 	token := os.Getenv("DISCORD_BOT_TOKEN")
@@ -294,8 +310,15 @@ func messageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	username := common.GetUsernameFromUser(m.Author)
 	common.UpdateUserUsername(db, &user, username)
 
-	user.Points += guild.PointsPerMessage
+	msgReward := guild.PointsPerMessage
+	if user.DoublePointsUntil != nil && user.DoublePointsUntil.After(now) {
+		msgReward *= 2
+	}
+	user.Points += msgReward
 	db.Save(&user)
+
+	go economyService.ObserveChatMessage(s, db, guild, m.ChannelID, userID)
+	go economyService.RecordQuestEvent(db, guildID, userID, models.QuestEventChatMessage, 1)
 }
 
 func interactionCreate(s *discordgo.Session, i *discordgo.InteractionCreate) {
@@ -303,8 +326,8 @@ func interactionCreate(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		switch i.ApplicationCommandData().Name {
 		case "create-bet":
 			betService.HandleCreateBetAutocomplete(s, i)
-		case "subscribe-to-team":
-			interactionService.HandleTeamSubscribeAutocomplete(s, i)
+		case "bracket":
+			bracketService.HandleBracketAutocomplete(s, i, db)
 		default:
 			watchlistService.HandleAutocomplete(s, i, db)
 		}

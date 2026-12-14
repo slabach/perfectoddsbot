@@ -520,7 +520,7 @@ func HandlePagination(s *discordgo.Session, i *discordgo.InteractionCreate, db *
 
 	parts := strings.SplitN(rest, "_", 2)
 	if len(parts) != 2 {
-		return fmt.Errorf("session expired — please run `/subscribe-to-team` again")
+		return fmt.Errorf("session expired — manage team subscriptions from the web dashboard Settings tab")
 	}
 	currentPage, _ := strconv.Atoi(parts[0])
 	sessionID := parts[1]
@@ -528,7 +528,7 @@ func HandlePagination(s *discordgo.Session, i *discordgo.InteractionCreate, db *
 
 	sess, ok := getTeamSubSession(sessionID)
 	if !ok || len(sess.Pages) == 0 {
-		return fmt.Errorf("session expired — please run `/subscribe-to-team` again")
+		return fmt.Errorf("session expired — manage team subscriptions from the web dashboard Settings tab")
 	}
 
 	if currentPage < 0 {
@@ -691,8 +691,8 @@ func HandleStartPremiumTrialButton(s *discordgo.Session, i *discordgo.Interactio
 		Title: "🎉 14-Day All-Sports Premium Trial Activated!",
 		Description: fmt.Sprintf(
 			"Your server now has full access to automated **NFL, NBA, MLB, NHL, EPL, UFC, CFB & CBB** betting until **%s**.\n\n"+
-				"• Run `/sports-bet` to post live spreads & moneylines\n"+
-				"• Run `/subscribe-to-team` (or open `/config` → **Settings**) to set up automatic team & UFC Main Event bets!",
+				"• Run `/sports-bet` to post live spreads & moneylines\n" +
+				"• Open `/config` → **Settings → Betting** to set up automatic team & UFC Main Event bets!",
 			endsAt.Format("Jan 2, 2006"),
 		),
 		Color: 0x57F287,

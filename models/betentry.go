@@ -14,4 +14,6 @@ type BetEntry struct {
 	Spread       *float64
 	Odds         *int
 	AutoCloseWin bool
+	Won          *bool
+	FinalPayout  *float64
 }

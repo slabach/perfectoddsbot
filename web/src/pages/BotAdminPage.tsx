@@ -29,12 +29,14 @@ import {
   StickyNote,
   Trash2,
   TrendingUp,
+  Trophy,
   User,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../api';
+import { useConfirm } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
 import {
   AdminActivityWindow,
@@ -54,6 +56,8 @@ import {
   BroadcastTargetsResponse,
   ContactMessageItem,
   ContactStatus,
+  SportsBracketSpecDTO,
+  SportsBracketTemplateDTO,
 } from '../types';
 
 interface Props {
@@ -61,7 +65,7 @@ interface Props {
   onUnreadCountChange?: (count: number) => void;
 }
 
-type AdminSection = 'feeds' | 'portal' | 'servers' | 'broadcast' | 'inbox' | 'errors';
+type AdminSection = 'feeds' | 'portal' | 'servers' | 'broadcast' | 'inbox' | 'brackets' | 'errors';
 type ServerFilter = 'all' | 'mine' | 'active' | 'premium' | 'non-premium';
 type InboxFilter = 'all' | 'unread' | 'open' | 'resolved';
 type PortalChartMetric = 'activeUsers' | 'pageViews' | 'actions';
@@ -228,6 +232,8 @@ const DiscordMessagePreview: React.FC<{
 
 export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) => {
   const toast = useToast();
+  const confirmDialog = useConfirm();
+  const loadedSectionsRef = useRef<Set<string>>(new Set());
   const [windowRange, setWindowRange] = useState<AdminActivityWindow>('7d');
   const [section, setSection] = useState<AdminSection>('feeds');
 
@@ -244,6 +250,14 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   const [pollingPaused, setPollingPaused] = useState(false);
   const [secondsUntilPoll, setSecondsUntilPoll] = useState(FEED_POLL_SECONDS);
   const [tabHidden, setTabHidden] = useState(typeof document !== 'undefined' ? document.hidden : false);
+
+  // Recent Errors / Sports Brackets
+  const [sportsSpecs, setSportsSpecs] = useState<SportsBracketSpecDTO[]>([]);
+  const [sportsTemplates, setSportsTemplates] = useState<SportsBracketTemplateDTO[]>([]);
+  const [loadingSportsBrackets, setLoadingSportsBrackets] = useState(false);
+  const [busyBracketAction, setBusyBracketAction] = useState<string | null>(null);
+  const [expandedTemplateId, setExpandedTemplateId] = useState<number | null>(null);
+  const [seriesDrafts, setSeriesDrafts] = useState<Record<string, { w1: string; w2: string }>>({});
 
   // Searchable servers directory
   const [serversData, setServersData] = useState<BotAdminServersResponse | null>(null);
@@ -454,23 +468,132 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
     }
   }, [windowRange, loadOverview]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Lazy-load section-specific data when switching tabs
+  const loadSportsBrackets = useCallback(async () => {
+    setLoadingSportsBrackets(true);
+    try {
+      const res = await apiFetch<{ specs: SportsBracketSpecDTO[]; templates: SportsBracketTemplateDTO[] }>(
+        '/api/bot-admin/sports-brackets'
+      );
+      setSportsSpecs(res.specs || []);
+      setSportsTemplates(res.templates || []);
+      setSeriesDrafts({});
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to load sports brackets');
+    } finally {
+      setLoadingSportsBrackets(false);
+    }
+  }, [toast]);
+
+  const handleSyncSportsBracket = async (sportKey: string, demo: boolean) => {
+    setBusyBracketAction(`${demo ? 'demo' : 'sync'}-${sportKey}`);
+    try {
+      const url = demo ? '/api/bot-admin/sports-brackets/demo' : '/api/bot-admin/sports-brackets/sync';
+      const tmpl = await apiFetch<SportsBracketTemplateDTO>(url, {
+        method: 'POST',
+        body: JSON.stringify({ sportKey }),
+      });
+      toast.success(
+        `${demo ? 'Seeded demo' : 'Synced ESPN'} template: ${tmpl.title} (${tmpl.linkedGuildCount} linked servers updated)`
+      );
+      setExpandedTemplateId(tmpl.id);
+      await loadSportsBrackets();
+    } catch (err: any) {
+      toast.error(err?.message || 'Sports bracket action failed');
+    } finally {
+      setBusyBracketAction(null);
+    }
+  };
+
+  const handleOverrideTemplateMatch = async (
+    templateId: number,
+    round: number,
+    matchNumber: number,
+    winnerSide: number,
+    seriesWins1 = 0,
+    seriesWins2 = 0
+  ) => {
+    setBusyBracketAction(`match-${templateId}-${round}-${matchNumber}`);
+    try {
+      await apiFetch<SportsBracketTemplateDTO>(
+        `/api/bot-admin/sports-brackets/${templateId}/match`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            round,
+            matchNumber,
+            winnerSide,
+            seriesWins1,
+            seriesWins2,
+          }),
+        }
+      );
+      toast.success(`Updated R${round}M${matchNumber} and synced linked servers`);
+      await loadSportsBrackets();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update match');
+    } finally {
+      setBusyBracketAction(null);
+    }
+  };
+
+  const handleDeleteSportsTemplate = async (templateId: number, title: string) => {
+    const ok = await confirmDialog({
+      eyebrow: 'Delete Sports Template',
+      title: `Delete "${title}"?`,
+      message: 'Removes this global official bracket template from Bot Admin.',
+      confirmLabel: 'Delete Template',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setBusyBracketAction(`del-${templateId}`);
+    try {
+      await apiFetch(`/api/bot-admin/sports-brackets/${templateId}`, { method: 'DELETE' });
+      toast.success(`Deleted template "${title}"`);
+      await loadSportsBrackets();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to delete template');
+    } finally {
+      setBusyBracketAction(null);
+    }
+  };
+
+  // Lazy-load section-specific data once per section/filter when switching tabs
   useEffect(() => {
-    if (section === 'servers' && !serversData && !loadingServers) {
-      void loadServers(windowRange);
-    } else if (section === 'portal' && !portalUsage && !loadingPortalUsage) {
-      void loadPortalUsage(windowRange);
+    const loaded = loadedSectionsRef.current;
+    if (section === 'servers') {
+      const k = `servers:${windowRange}`;
+      if (!loaded.has(k) && !serversData && !loadingServers) {
+        loaded.add(k);
+        void loadServers(windowRange);
+      }
+    } else if (section === 'portal') {
+      const k = `portal:${windowRange}`;
+      if (!loaded.has(k) && !portalUsage && !loadingPortalUsage) {
+        loaded.add(k);
+        void loadPortalUsage(windowRange);
+      }
     } else if (section === 'broadcast') {
-      if (!targetsResp && !loadingTargets) {
+      if (!loaded.has('broadcast:targets') && !targetsResp && !loadingTargets) {
+        loaded.add('broadcast:targets');
         void loadBroadcastTargets();
       }
-      if (broadcastHistory.length === 0 && !loadingHistory) {
+      if (!loaded.has('broadcast:history') && broadcastHistory.length === 0 && !loadingHistory) {
+        loaded.add('broadcast:history');
         void loadBroadcastHistory();
       }
-    } else if (section === 'inbox' && !inboxData && !loadingInbox) {
-      void loadInbox(inboxFilter);
+    } else if (section === 'inbox') {
+      const k = `inbox:${inboxFilter}`;
+      if (!loaded.has(k) && !inboxData && !loadingInbox) {
+        loaded.add(k);
+        void loadInbox(inboxFilter);
+      }
+    } else if (section === 'brackets') {
+      if (!loaded.has('brackets') && sportsSpecs.length === 0 && !loadingSportsBrackets) {
+        loaded.add('brackets');
+        void loadSportsBrackets();
+      }
     }
-  }, [section, windowRange, serversData, loadingServers, portalUsage, loadingPortalUsage, targetsResp, loadingTargets, broadcastHistory.length, loadingHistory, inboxData, loadingInbox, inboxFilter, loadServers, loadPortalUsage, loadBroadcastTargets, loadBroadcastHistory, loadInbox]);
+  }, [section, windowRange, serversData, loadingServers, portalUsage, loadingPortalUsage, targetsResp, loadingTargets, broadcastHistory.length, loadingHistory, inboxData, loadingInbox, inboxFilter, sportsSpecs.length, loadingSportsBrackets, loadServers, loadPortalUsage, loadBroadcastTargets, loadBroadcastHistory, loadInbox, loadSportsBrackets]);
 
   useEffect(() => {
     if (section !== 'broadcast' || !welcomeGuildId) return;
@@ -816,7 +939,14 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
   };
 
   const handleDeleteContact = async (id: number) => {
-    if (!window.confirm(`Delete contact ticket #${id}?`)) return;
+    const ok = await confirmDialog({
+      eyebrow: 'Delete Contact Ticket',
+      title: `Delete contact ticket #${id}?`,
+      message: 'This permanently deletes the contact message from the admin inbox.',
+      confirmLabel: 'Delete Ticket',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setInboxBusyId(id);
     try {
       await apiFetch(`/api/bot-admin/contact/${id}`, { method: 'DELETE' });
@@ -1014,6 +1144,11 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
               label: 'Inbox',
               icon: <Mail className="w-3.5 h-3.5" />,
               badge: unreadContactCount,
+            },
+            {
+              key: 'brackets',
+              label: 'Sports Brackets',
+              icon: <Trophy className="w-3.5 h-3.5" />,
             },
             {
               key: 'errors',
@@ -1684,7 +1819,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                       <th className="py-2.5 px-2 font-semibold text-center">Tarot</th>
                       <th className="py-2.5 px-2 font-semibold text-center">Collegiate</th>
                       <th className="py-2.5 px-2 font-semibold text-center">Syndicate</th>
-                      <th className="py-2.5 px-2 font-semibold text-center">Movie Club</th>
+                      <th className="py-2.5 px-2 font-semibold text-center">Clubs</th>
                       <th className="py-2.5 px-3 font-semibold text-right">Quick Action</th>
                     </tr>
                   </thead>
@@ -1780,7 +1915,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                             <ToggleSwitch
                               checked={s.watchlistExpansion}
                               loading={Boolean(savingKeys[`${s.guildId}:watchlist`])}
-                              label={`Toggle Movie Club for ${s.name}`}
+                              label={`Toggle Clubs for ${s.name}`}
                               onChange={(v) => void handleToggleEntitlement(s.guildId, { watchlistExpansion: v }, 'watchlist')}
                             />
                           </td>
@@ -1902,7 +2037,7 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
                             { label: 'Tarot', key: 'tarot', field: 'tarotExpansion', val: s.tarotExpansion },
                             { label: 'Collegiate', key: 'collegiate', field: 'collegiateExpansion', val: s.collegiateExpansion },
                             { label: 'Syndicate', key: 'syndicate', field: 'syndicateExpansion', val: s.syndicateExpansion },
-                            { label: 'Movie Club', key: 'watchlist', field: 'watchlistExpansion', val: s.watchlistExpansion },
+                            { label: 'Clubs', key: 'watchlist', field: 'watchlistExpansion', val: s.watchlistExpansion },
                           ] as const
                         ).map((item) => (
                           <div
@@ -2829,7 +2964,249 @@ export const BotAdminPage: React.FC<Props> = ({ onBack, onUnreadCountChange }) =
         </div>
       )}
 
-      {/* ==================== TAB 5: RECENT ERRORS ==================== */}
+      {/* ==================== TAB 5: SPORTS BRACKETS ==================== */}
+      {section === 'brackets' && (
+        <div className="space-y-4">
+          <div className="pf-card p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-amber-500" />
+                <div>
+                  <h2 className="pf-display text-sm font-bold">Official Sports Playoff Brackets</h2>
+                  <p className="text-xs text-[var(--pf-muted)]">
+                    Sync live ESPN postseason brackets or seed demo tournaments, and override matches globally across all participating servers.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadSportsBrackets()}
+                disabled={loadingSportsBrackets}
+                className="inline-flex items-center gap-1 rounded border border-[var(--pf-border)] px-2.5 py-1 text-xs font-semibold hover:border-primary-500 transition cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingSportsBrackets ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {sportsSpecs.map((sp) => (
+                <div
+                  key={sp.sportKey}
+                  className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 flex flex-col justify-between gap-2.5"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-xs">{sp.displayName}</span>
+                      <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-primary-500/10 text-primary-600 dark:text-primary-300">
+                        {sp.sportKey} · {sp.bracketSize}-slot
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--pf-muted)] mt-1">{sp.formatSummary}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyBracketAction !== null}
+                      onClick={() => void handleSyncSportsBracket(sp.sportKey, false)}
+                      className="flex-1 px-2.5 py-1.5 rounded bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      {busyBracketAction === `sync-${sp.sportKey}` ? 'Syncing...' : 'Sync ESPN'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyBracketAction !== null}
+                      onClick={() => void handleSyncSportsBracket(sp.sportKey, true)}
+                      className="px-2.5 py-1.5 rounded border border-[var(--pf-border)] bg-[var(--pf-card)] hover:border-primary-500 text-[11px] font-semibold cursor-pointer"
+                    >
+                      {busyBracketAction === `demo-${sp.sportKey}` ? 'Seeding...' : 'Seed Demo'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {sportsTemplates.length === 0 ? (
+              <div className="pf-card p-6 text-center text-xs text-[var(--pf-muted)]">
+                No sports bracket templates stored yet. Click <strong>Sync ESPN</strong> or <strong>Seed Demo</strong> above.
+              </div>
+            ) : (
+              sportsTemplates.map((tmpl) => {
+                const expanded = expandedTemplateId === tmpl.id;
+                const entrantMap = new Map((tmpl.entrants || []).map((e) => [e.slotSeed, e]));
+                const openMatches = (tmpl.matches || []).filter(
+                  (m) => m.status !== 'bye' && m.entrant1Slot && m.entrant2Slot
+                );
+                return (
+                  <div key={tmpl.id} className="pf-card p-4 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-sm">{tmpl.title}</span>
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                            {tmpl.status}
+                          </span>
+                          <span className="text-[11px] text-[var(--pf-muted)]">
+                            {tmpl.linkedGuildCount} linked server{tmpl.linkedGuildCount === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">
+                          {tmpl.syncNotes || tmpl.description}
+                          {tmpl.lastSyncedAt ? ` · Last synced ${formatRelativeTime(tmpl.lastSyncedAt)}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedTemplateId(expanded ? null : tmpl.id)}
+                          className="px-2.5 py-1 rounded border border-[var(--pf-border)] bg-[var(--pf-card-alt)] text-xs font-semibold cursor-pointer"
+                        >
+                          {expanded ? 'Hide Matches' : `Inspect / Override (${openMatches.length})`}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyBracketAction !== null}
+                          onClick={() => void handleDeleteSportsTemplate(tmpl.id, tmpl.title)}
+                          className="p-1.5 rounded border border-red-300 dark:border-red-500/30 text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-500/15 cursor-pointer"
+                          title="Delete Template"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {expanded && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-2 border-t border-[var(--pf-border)]">
+                        {openMatches.map((m) => {
+                          const e1 = m.entrant1Slot ? entrantMap.get(m.entrant1Slot) : undefined;
+                          const e2 = m.entrant2Slot ? entrantMap.get(m.entrant2Slot) : undefined;
+                          const draftKey = `${tmpl.id}-R${m.round}M${m.matchNumber}`;
+                          const draft = seriesDrafts[draftKey] || {
+                            w1: String(m.seriesWins1 || 0),
+                            w2: String(m.seriesWins2 || 0),
+                          };
+                          return (
+                            <div
+                              key={draftKey}
+                              className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-2.5 space-y-2 text-xs"
+                            >
+                              <div className="flex items-center justify-between text-[11px] text-[var(--pf-muted)]">
+                                <span className="font-semibold">
+                                  R{m.round} · M{m.matchNumber}
+                                  {m.region ? ` (${m.region})` : ''}
+                                  {m.seriesBestOf > 1 ? ` · Bo${m.seriesBestOf}` : ''}
+                                </span>
+                                <span className="uppercase">{m.status}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate">
+                                  #{e1?.displaySeed || e1?.slotSeed} {e1?.name || 'TBD'}
+                                </span>
+                                {m.winnerSlot ? (
+                                  m.winnerSlot === m.entrant1Slot && (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                  )
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busyBracketAction !== null}
+                                    onClick={() =>
+                                      void handleOverrideTemplateMatch(tmpl.id, m.round, m.matchNumber, 1)
+                                    }
+                                    className="px-2 py-0.5 rounded bg-primary-500/15 text-primary-700 dark:text-primary-300 hover:bg-primary-500 hover:text-white text-[10px] font-semibold cursor-pointer shrink-0"
+                                  >
+                                    Set Winner
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate">
+                                  #{e2?.displaySeed || e2?.slotSeed} {e2?.name || 'TBD'}
+                                </span>
+                                {m.winnerSlot ? (
+                                  m.winnerSlot === m.entrant2Slot && (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                  )
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busyBracketAction !== null}
+                                    onClick={() =>
+                                      void handleOverrideTemplateMatch(tmpl.id, m.round, m.matchNumber, 2)
+                                    }
+                                    className="px-2 py-0.5 rounded bg-primary-500/15 text-primary-700 dark:text-primary-300 hover:bg-primary-500 hover:text-white text-[10px] font-semibold cursor-pointer shrink-0"
+                                  >
+                                    Set Winner
+                                  </button>
+                                )}
+                              </div>
+                              {m.seriesBestOf > 1 && !m.winnerSlot && (() => {
+                                const clinchWins = Math.floor((m.seriesBestOf || 7) / 2) + 1;
+                                return (
+                                <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--pf-border)]">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={clinchWins}
+                                    value={draft.w1}
+                                    onChange={(e) =>
+                                      setSeriesDrafts((prev) => ({
+                                        ...prev,
+                                        [draftKey]: { ...draft, w1: e.target.value },
+                                      }))
+                                    }
+                                    className="pf-input w-12 text-center text-[11px]"
+                                  />
+                                  <span className="text-[11px] text-[var(--pf-muted)]">vs</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={clinchWins}
+                                    value={draft.w2}
+                                    onChange={(e) =>
+                                      setSeriesDrafts((prev) => ({
+                                        ...prev,
+                                        [draftKey]: { ...draft, w2: e.target.value },
+                                      }))
+                                    }
+                                    className="pf-input w-12 text-center text-[11px]"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busyBracketAction !== null}
+                                    onClick={() =>
+                                      void handleOverrideTemplateMatch(
+                                        tmpl.id,
+                                        m.round,
+                                        m.matchNumber,
+                                        0,
+                                        Math.min(clinchWins, Math.max(0, Number(draft.w1) || 0)),
+                                        Math.min(clinchWins, Math.max(0, Number(draft.w2) || 0))
+                                      )
+                                    }
+                                    className="ml-auto px-2 py-0.5 rounded border border-[var(--pf-border)] bg-[var(--pf-card)] text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    Save Series
+                                  </button>
+                                </div>
+                                );
+                              })()}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 6: RECENT ERRORS ==================== */}
       {section === 'errors' && (
         <div className="pf-card p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between">

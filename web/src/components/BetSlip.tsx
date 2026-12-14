@@ -20,6 +20,7 @@ import {
   formatParlayOdds,
   multiplierToAmerican,
 } from '../utils/parlayMath';
+import { CurrencyConfig, formatCurrency } from '../utils/currency';
 import { useToast } from './Toast';
 
 export interface SlipReceipt {
@@ -42,12 +43,13 @@ interface BetSlipProps {
   receipt: SlipReceipt | null;
   userPoints: number;
   submitting: boolean;
+  currency?: CurrencyConfig;
   onRemoveLeg: (betId: number) => void;
   onClearAll: () => void;
   onDismissReceipt: () => void;
   onViewMyBets: () => void;
   onPlaceParlay: (amount: number) => Promise<boolean>;
-  onPlaceStraightBets: (wagers: Array<{ betId: number; option: 1 | 2; amount: number }>) => Promise<boolean>;
+  onPlaceStraightBets: (wagers: Array<{ betId: number; option: number; amount: number }>) => Promise<boolean>;
 }
 
 const QUICK_STAKES = [10, 25, 50, 100];
@@ -57,6 +59,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
   receipt,
   userPoints,
   submitting,
+  currency,
   onRemoveLeg,
   onClearAll,
   onDismissReceipt,
@@ -70,12 +73,17 @@ export const BetSlip: React.FC<BetSlipProps> = ({
   const [straightWagers, setStraightWagers] = useState<Record<number, string>>({});
   const [mobileOpen, setMobileOpen] = useState(false);
 
+  const hasMultiOptionLeg = useMemo(
+    () => legs.some((l) => l.isMultiOption),
+    [legs]
+  );
+
   // Auto-switch between Straight (1 leg) and Parlay (2+ legs) like DraftKings/FanDuel
   const prevLenRef = React.useRef(legs.length);
   useEffect(() => {
     const prev = prevLenRef.current;
     prevLenRef.current = legs.length;
-    if (legs.length <= 1) {
+    if (legs.length <= 1 || hasMultiOptionLeg) {
       setMode('straight');
     } else if (prev <= 1 && legs.length >= 2) {
       setMode('parlay');
@@ -83,7 +91,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
     if (legs.length === 0 && !receipt) {
       setMobileOpen(false);
     }
-  }, [legs.length, receipt]);
+  }, [legs.length, receipt, hasMultiOptionLeg]);
 
   const maxWholePoints = Math.max(0, Math.floor(userPoints));
 
@@ -140,7 +148,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
       return;
     }
     if (parsedParlayWager > userPoints) {
-      toast.error(`Insufficient balance (available: ${userPoints.toFixed(1)} pts).`);
+      toast.error(`Insufficient balance (available: ${formatCurrency(userPoints, currency)}).`);
       return;
     }
     const ok = await onPlaceParlay(parsedParlayWager);
@@ -166,7 +174,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
     }
     const total = funded.reduce((s, w) => s + w.amount, 0);
     if (total > userPoints) {
-      toast.error(`Total wager (${total} pts) exceeds your balance (${userPoints.toFixed(1)} pts).`);
+      toast.error(`Total wager (${formatCurrency(total, currency)}) exceeds your balance (${formatCurrency(userPoints, currency)}).`);
       return;
     }
     const ok = await onPlaceStraightBets(funded);
@@ -297,7 +305,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                     </div>
                     {leg.wager != null && (
                       <div className="font-mono text-[10px] text-[var(--pf-muted)]">
-                        {leg.wager.toLocaleString()} pts
+                        {formatCurrency(leg.wager, currency)}
                       </div>
                     )}
                   </div>
@@ -309,19 +317,19 @@ export const BetSlip: React.FC<BetSlipProps> = ({
               <div className="flex items-center justify-between text-[var(--pf-muted)]">
                 <span>Total Wagered</span>
                 <span className="font-mono font-semibold text-[var(--pf-text)]">
-                  {receipt.totalWager.toLocaleString()} pts
+                  {formatCurrency(receipt.totalWager, currency)}
                 </span>
               </div>
               <div className="flex items-center justify-between font-bold text-sm">
                 <span>Potential Payout</span>
                 <span className="font-mono text-green-700 dark:text-green-400">
-                  {receipt.potentialPayout.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
+                  {formatCurrency(receipt.potentialPayout, currency)}
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] text-[var(--pf-muted)] pt-0.5">
                 <span>Updated Balance</span>
                 <span className="font-mono font-semibold text-[var(--pf-text)]">
-                  {receipt.remainingBalance.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
+                  {formatCurrency(receipt.remainingBalance, currency)}
                 </span>
               </div>
             </div>
@@ -367,33 +375,43 @@ export const BetSlip: React.FC<BetSlipProps> = ({
         <div className="p-4 space-y-3.5">
           {/* Mode switcher when 2+ legs */}
           {legs.length >= MIN_PARLAY_LEGS && (
-            <div className="grid grid-cols-2 rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs gap-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('parlay');
-                }}
-                className={`py-1.5 px-2.5 rounded-md font-bold transition cursor-pointer ${
-                  mode === 'parlay'
-                    ? 'bg-primary-500 text-white shadow-xs'
-                    : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-                }`}
-              >
-                Parlay ({legs.length} Legs)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('straight');
-                }}
-                className={`py-1.5 px-2.5 rounded-md font-bold transition cursor-pointer ${
-                  mode === 'straight'
-                    ? 'bg-primary-500 text-white shadow-xs'
-                    : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
-                }`}
-              >
-                Straight ({legs.length})
-              </button>
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-0.5 text-xs gap-0.5">
+                <button
+                  type="button"
+                  disabled={hasMultiOptionLeg}
+                  onClick={() => {
+                    if (!hasMultiOptionLeg) setMode('parlay');
+                  }}
+                  className={`py-1.5 px-2.5 rounded-md font-bold transition ${
+                    hasMultiOptionLeg
+                      ? 'opacity-45 cursor-not-allowed text-[var(--pf-muted)]'
+                      : mode === 'parlay'
+                      ? 'bg-primary-500 text-white shadow-xs cursor-pointer'
+                      : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)] cursor-pointer'
+                  }`}
+                >
+                  Parlay ({legs.length} Legs)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('straight');
+                  }}
+                  className={`py-1.5 px-2.5 rounded-md font-bold transition cursor-pointer ${
+                    mode === 'straight'
+                      ? 'bg-primary-500 text-white shadow-xs'
+                      : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  }`}
+                >
+                  Straight ({legs.length})
+                </button>
+              </div>
+              {hasMultiOptionLeg && (
+                <div className="rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                  Multi-option bets (3+ outcomes) can only be placed as Straight bets.
+                </div>
+              )}
             </div>
           )}
 
@@ -454,7 +472,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                             onChange={(e) => {
                               setStraightWagers((prev) => ({ ...prev, [leg.betId]: e.target.value }));
                             }}
-                            placeholder="Wager (pts)"
+                            placeholder={`Wager (${currency?.currencyName?.trim() || 'pts'})`}
                             className="pf-input w-full px-2.5 py-1.5 text-xs font-mono"
                           />
                         </div>
@@ -463,7 +481,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                             Payout
                           </div>
                           <div className="text-xs font-bold font-mono text-green-600 dark:text-green-400">
-                            {singlePayout > 0 ? `${singlePayout.toLocaleString()} pts` : '—'}
+                            {singlePayout > 0 ? formatCurrency(singlePayout, currency) : '—'}
                           </div>
                         </div>
                       </div>
@@ -520,7 +538,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                 <div className="flex items-center justify-between text-[11px]">
                   <label className="font-semibold text-[var(--pf-muted)]">Wager Amount</label>
                   <span className="font-mono text-[var(--pf-muted)]">
-                    Bal: {userPoints.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
+                    Bal: {formatCurrency(userPoints, currency)}
                   </span>
                 </div>
                 <input
@@ -531,7 +549,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                   onChange={(e) => {
                     setParlayWager(e.target.value);
                   }}
-                  placeholder="Enter points to wager..."
+                  placeholder={`Enter ${currency?.currencyName?.trim() || 'points'} to wager...`}
                   className="pf-input w-full px-3 py-2 text-sm font-mono font-semibold"
                 />
                 <div className="grid grid-cols-6 gap-1">
@@ -570,7 +588,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                   <span>Est. Profit</span>
                   <span className="font-mono">
                     {parsedParlayWager > 0
-                      ? `+${parlayProfit.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`
+                      ? `+${formatCurrency(parlayProfit, currency)}`
                       : '—'}
                   </span>
                 </div>
@@ -578,7 +596,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                   <span>Total Payout</span>
                   <span className="font-mono text-green-600 dark:text-green-400">
                     {parsedParlayWager > 0
-                      ? `${parlayTotalPayout.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`
+                      ? formatCurrency(parlayTotalPayout, currency)
                       : '—'}
                   </span>
                 </div>
@@ -592,14 +610,14 @@ export const BetSlip: React.FC<BetSlipProps> = ({
               <div className="flex items-center justify-between text-[var(--pf-muted)]">
                 <span>Total Wager ({straightSummary.fundedCount} bet{straightSummary.fundedCount === 1 ? '' : 's'})</span>
                 <span className="font-mono font-semibold text-[var(--pf-text)]">
-                  {straightSummary.totalWager.toLocaleString()} pts
+                  {formatCurrency(straightSummary.totalWager, currency)}
                 </span>
               </div>
               <div className="flex items-center justify-between font-bold text-sm">
                 <span>Est. Total Payout</span>
                 <span className="font-mono text-green-600 dark:text-green-400">
                   {straightSummary.totalPayout > 0
-                    ? `${straightSummary.totalPayout.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`
+                    ? formatCurrency(straightSummary.totalPayout, currency)
                     : '—'}
                 </span>
               </div>
@@ -617,7 +635,7 @@ export const BetSlip: React.FC<BetSlipProps> = ({
               {submitting
                 ? 'Placing Parlay...'
                 : parsedParlayWager > 0
-                ? `Place ${legs.length}-Leg Parlay • Win ${parlayTotalPayout.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`
+                ? `Place ${legs.length}-Leg Parlay • Win ${formatCurrency(parlayTotalPayout, currency)}`
                 : `Place ${legs.length}-Leg Parlay`}
             </button>
           ) : (
@@ -634,9 +652,9 @@ export const BetSlip: React.FC<BetSlipProps> = ({
               {submitting
                 ? 'Placing Wager...'
                 : straightSummary.fundedCount > 1
-                ? `Place ${straightSummary.fundedCount} Bets (${straightSummary.totalWager.toLocaleString()} pts)`
+                ? `Place ${straightSummary.fundedCount} Bets (${formatCurrency(straightSummary.totalWager, currency)})`
                 : straightSummary.fundedCount === 1
-                ? `Place Bet (${straightSummary.totalWager.toLocaleString()} pts)`
+                ? `Place Bet (${formatCurrency(straightSummary.totalWager, currency)})`
                 : 'Enter Wager to Place Bet'}
             </button>
           )}
@@ -683,8 +701,8 @@ export const BetSlip: React.FC<BetSlipProps> = ({
                         {receipt.kind === 'parlay' ? 'Parlay Placed!' : 'Bet Placed!'}
                       </div>
                       <div className="text-[11px] text-white/90 truncate">
-                        Wagered {receipt.totalWager.toLocaleString()} pts • To Win{' '}
-                        {receipt.potentialPayout.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
+                        Wagered {formatCurrency(receipt.totalWager, currency)} • To Win{' '}
+                        {formatCurrency(receipt.potentialPayout, currency)}
                       </div>
                     </div>
                   </div>

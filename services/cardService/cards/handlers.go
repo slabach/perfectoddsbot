@@ -2273,7 +2273,7 @@ func handleUnoReverse(s *discordgo.Session, db *gorm.DB, userID string, guildID 
 	var count int64
 	err := db.Table("bet_entries").
 		Joins("JOIN bets ON bets.id = bet_entries.bet_id").
-		Where("bet_entries.user_id = ? AND bets.active = ? AND bets.paid = ? AND bet_entries.deleted_at IS NULL", user.ID, true, false).
+		Where("bet_entries.user_id = ? AND bets.active = ? AND bets.paid = ? AND bet_entries.deleted_at IS NULL AND bets.deleted_at IS NULL AND (SELECT COUNT(*) FROM bet_options WHERE bet_options.bet_id = bets.id AND bet_options.deleted_at IS NULL) <= 2", user.ID, true, false).
 		Count(&count).Error
 
 	if err != nil {
@@ -2282,7 +2282,7 @@ func handleUnoReverse(s *discordgo.Session, db *gorm.DB, userID string, guildID 
 
 	if count == 0 {
 		return &models.CardResult{
-			Message:     "You have no active bets to use Uno Reverse on! The card fizzles out.",
+			Message:     "You have no active 2-option bets to use Uno Reverse on! The card fizzles out.",
 			PointsDelta: 0,
 			PoolDelta:   0,
 		}, nil
@@ -3920,7 +3920,7 @@ func handleSnipSnap(s *discordgo.Session, db *gorm.DB, userID string, guildID st
 		}
 
 		var entries []models.BetEntry
-		if err := tx.Preload("Bet").
+		if err := tx.Preload("Bet").Preload("Bet.Options").
 			Joins("JOIN bets ON bets.id = bet_entries.bet_id").
 			Where("bet_entries.user_id = ? AND bets.paid = ? AND bet_entries.deleted_at IS NULL", user.ID, false).
 			Find(&entries).Error; err != nil {
@@ -3940,11 +3940,29 @@ func handleSnipSnap(s *discordgo.Session, db *gorm.DB, userID string, guildID st
 		entryToFlip := entries[randomIndex]
 
 		oldOption := entryToFlip.Option
-		newOption := 0
-		if oldOption == 1 {
+		normOpts := entryToFlip.Bet.NormalizedOptions()
+		otherOptions := make([]models.BetOption, 0, len(normOpts))
+		for _, opt := range normOpts {
+			if opt.OptionNumber != oldOption {
+				otherOptions = append(otherOptions, opt)
+			}
+		}
+		var newOption int
+		var newOptionName string
+		if len(otherOptions) > 0 {
+			picked := otherOptions[rand.Intn(len(otherOptions))]
+			newOption = picked.OptionNumber
+			newOptionName = picked.Label
+			if picked.Odds != 0 {
+				newOdds := picked.Odds
+				entryToFlip.Odds = &newOdds
+			}
+		} else if oldOption == 1 {
 			newOption = 2
+			newOptionName = entryToFlip.Bet.OptionLabel(2)
 		} else {
 			newOption = 1
+			newOptionName = entryToFlip.Bet.OptionLabel(1)
 		}
 
 		entryToFlip.Option = newOption
@@ -3953,12 +3971,6 @@ func handleSnipSnap(s *discordgo.Session, db *gorm.DB, userID string, guildID st
 		}
 
 		betName := entryToFlip.Bet.Description
-		newOptionName := ""
-		if newOption == 1 {
-			newOptionName = entryToFlip.Bet.Option1
-		} else {
-			newOptionName = entryToFlip.Bet.Option2
-		}
 
 		result = &models.CardResult{
 			Message:     fmt.Sprintf("Snip Snap Snip Snap! Your bet on **%s** has been flipped! You are now betting on **%s**.", betName, newOptionName),

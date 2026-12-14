@@ -144,7 +144,7 @@ func ShowStore(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 			if hooch {
 				cost = cards.HoochCost(cost)
 			}
-			cardEntry := fmt.Sprintf("**%s** - %.0f points\n%s\n\n", card.Name, cost, card.Description)
+			cardEntry := fmt.Sprintf("**%s** - %s\n%s\n\n", card.Name, common.FormatCurrency(guild, cost), card.Description)
 			// Truncate fieldValue to Discord's 1024 character limit per field
 			if len(fieldValue)+len(cardEntry) > discordFieldValueLimit {
 				// If adding this card would exceed the limit, truncate and break
@@ -176,11 +176,11 @@ func ShowStore(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 
 	embed := &discordgo.MessageEmbed{
 		Title:       "🛒 Card Store",
-		Description: "Purchase specific cards directly from the store. Points spent go into the pool.",
+		Description: "Purchase specific cards directly from the store. Spent funds go into the pool.",
 		Fields:      fields,
 		Color:       0x3498DB,
 		Footer: &discordgo.MessageEmbedFooter{
-			Text: fmt.Sprintf("Your points: %.1f", user.Points),
+			Text: fmt.Sprintf("Your balance: %s", common.FormatCurrency(guild, user.Points)),
 		},
 	}
 
@@ -202,11 +202,12 @@ func ShowStore(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 			label = label[:22] + "..."
 		}
 
-		description := fmt.Sprintf("%.0f points", cost)
+		costLabel := common.FormatCurrency(guild, cost)
+		description := costLabel
 		if len(card.Description) > 80 {
-			description = fmt.Sprintf("%.0f points - %s", cost, card.Description[:77]+"...")
+			description = fmt.Sprintf("%s - %s", costLabel, card.Description[:77]+"...")
 		} else {
-			description = fmt.Sprintf("%.0f points - %s", cost, card.Description)
+			description = fmt.Sprintf("%s - %s", costLabel, card.Description)
 		}
 		if len(description) > 100 {
 			description = description[:97] + "..."

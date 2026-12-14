@@ -1,135 +1,138 @@
 # PerfectOddsBot
 
-[Web Dashboard](https://bot.perfectfall.com)
+[Web Dashboard & Discord Activity](https://bot.perfectfall.com) · [Discord App Directory](https://discord.com/discovery/applications/1277792972418711632) · [PerfectOdds Pro Store](https://discord.com/discovery/applications/1277792972418711632/store)
 
-PerfectOddsBot is a Discord bot designed to create and manage bets with imaginary points, run an optional collectible card game, and power a full server Movie Club—synced with a web dashboard at https://bot.perfectfall.com.
+**PerfectOddsBot** is a Discord bot, native Discord Activity, and web dashboard for virtual Server Points betting, timed competitions, a full server economy & store, tournaments and official sports playoff brackets, collectible card games, and Movie, TV & Book Clubs—localized across **8 languages** (`en-US`, `ja`, `ko`, `es`, `pt-BR`, `de`, `fr`, `zh-TW`).
 
-## Features
+Every wager, duel, store item, and card draw runs exclusively on free virtual Server Points (never real money).
 
-- Create and manage bets with multiple options and American odds.
-- Users can place bets on available options and combine open bets into multi-leg parlays.
-- Automated College Football (CFB) and College Basketball (CBB) betting with live lines, team subscriptions, auto-locking, and auto-payouts (Premium).
-- Admins can lock bets to prevent further betting and resolve bets to distribute points based on the outcome.
-- Users can view their points, stats, and the leaderboard, and earn points for sending messages.
-- **Card game layer**: spend points to draw cards or buy from the store, unlock expansion decks (**Tarot**, **Collegiate**, **Syndicate**), build an inventory, and trigger effects that impact points, bets, and other users.
-- **Movie Club & Watchlist expansion**: manage shared server watchlists (and a cross-server personal watchlist) with automatic TMDB/IMDb posters, trailers, runtime, genres, and streaming availability, plus weighted wheel spins, polls, 1–10 ratings & mini-reviews, anonymized cross-server community reviews, and Rating Over/Under bets.
-- **Web Dashboard**: manage bets, live CFB/CBB slates, watchlists with embedded trailers, Insights charts, server settings, JSON import/export, and optional public read-only share links at https://bot.perfectfall.com.
+---
 
-## Card Game
+## Key Features
 
-PerfectOddsBot includes an optional “card game” that sits on top of the points + betting system.
+### 1. Server Betting & Automated Live Sportsbooks
+- **Custom Server Bets & Multi-Leg Parlays:** Run fixed-odds house betting markets with American odds, optional auto-lock timers (`30m`–`90d`), multi-leg parlays, `/my-bets`, `/my-stats`, and `/leaderboard`.
+- **Multi-Option Markets (3–10 Outcomes) [Pro]:** Create trivia, awards night, reality TV, and multi-outcome group wagers with Discord select-menu betting.
+- **Automated Live Sports Betting (8 Leagues) [Pro]:** Browse `/sports-lines` and post `/sports-bet` spreads & moneylines across **NFL, NBA, MLB, NHL, EPL, UFC, CFB, and CBB**, plus team subscriptions that auto-post upcoming matchups, auto-lock at kickoff/tipoff, and auto-settle payouts and pushes.
 
-### How drawing cards works
+### 2. Points Competitions & Brackets
+- **Timed Points Competitions (`/competition`):** Run competitive seasons with an end countdown, optional `reset-on-start` / `reset-on-end` balance resets (preserving held cards & marketplace listings while clearing expired curses/debts), automatic Discord Winner Role assignment, end-of-season auto-computed Superlatives, Past Winners history, and Legacy Hall of Fame entries.
+- **Showdown & Player Tournament Brackets (`/bracket`):** Run voting Showdowns (including one-click Watchlist imports) and admin-scored Player Tournaments up to 8 entrants free (16/32/64 entrants, Bracket Challenge prediction leaderboards, and Overall Winner Futures with **Pro**), with 2-option Matchup ML bets.
+- **Official Sports Playoff & March Madness Brackets [Pro]:** One-click auto-synced postseason brackets (March Madness, CFP, NFL/NBA/NHL/MLB Playoffs) with live ESPN score syncing, automatic round advancement, and matchup betting.
 
-- **Command**: Use `/draw-card` to draw a random card from the deck, or `/store` to purchase specific cards directly.
-- **Cost & pool**: Drawing costs points and (by default) the same amount is added to your server’s **Pool**. Some cards can also add/remove points from the pool. Certain Mythic cards pay out from the pool.
-- **Cooldown cycle + escalating price**: Each user has a draw “cycle” that resets every (default: 60 minutes).
-  - 1st draw in the cycle costs `CardDrawCost` (default: 10 points)
-  - 2nd draw costs `CardDrawCost * 10`
-  - 3rd+ draws cost `CardDrawCost * 50`
-- **Server toggle**: Admins can enable/disable drawing per server in `/config` → **Settings → Cards** (Discord App or Web Portal).
-- **Rarities & expansion decks**: Cards come in **Common**, **Uncommon**, **Rare**, **Epic**, and **Mythic** rarities, with optional themed expansion decks (**Tarot**, **Collegiate**, and **Syndicate**).
-- **Subscription-gated cards**: Some cards are only eligible if your server has a subscribed team set via `/subscribe-to-team` or `/config` → **Settings → Betting** (these are treated as “premium” cards in the deck logic).
+### 3. Server Economy, Store 2.0, Quests & Active Chat Drops
+- **Daily Habits & Social Play:** Earn chat message rewards, claim escalating streaks with `/daily`, send 0%-tax transfers with `/tip`, and challenge friends to 0%-rake head-to-head `/duel` wagers (**Coin Flip**, **Dice High Roll**, or **Rock-Paper-Scissors**).
+- **Weekly Quests (`/quests`):** Deals 3 personalized weekly quests per active member every Monday at 00:00 UTC (scaled to active modules, with 1 free weekly reroll and a **Weekly Sweep Bonus**).
+- **Opt-In Active Chat Drops:** Admins can opt specific channels into organic **Quick Claim** and **Flash Challenge** trivia drops during live conversations (defaults off).
+- **Server Store 2.0 (`/store`):** Stock **Discord Role Rewards**, **Custom Vouchers** (backed by an admin Fulfillment Queue), **Streak Freeze**, **Wheel Boost Tickets**, and customizable Card Store items (up to 5 custom store items free; unlimited with **Pro**).
+- **Custom Server Currency Branding [Pro]:** Give your server its own custom currency name and emoji (e.g., `🪙 Bux`, `🍿 Popcorn`) across Discord embeds and the Portal.
 
-### Instant cards vs inventory cards
+### 4. Collectible Card Game & P2P Marketplace
+- **4 Deck Expansions:** Play with the **Core** deck plus toggleable **Tarot**, **Collegiate**, and **Syndicate** expansions via `/draw-card`, `/store`, `/my-inventory`, `/play-card`, and `/recap`.
+- **Server Pool Mechanics:** Card draws scale per cycle (`1x → 10x → 50x` base cost) and feed the server Pool; Mythic pulls and special cards interact dynamically with the Pool, balances, and active bets.
+- **Player-to-Player Card Marketplace:** List clean, unplayed positive cards at fixed Buy-Now prices for up to 7 days with automatic escrow, auto-expiry returns, and a 5% sale fee routed to the server Pool.
+- **Custom Server Cards [Pro]:** Create up to 25 server-specific custom cards mixed into `/draw-card` using safe bounded effect templates (`gain_points`, `lose_points_pool`, `steal_random`, `gift_random`, `pool_slice`, `flavor_only`).
 
-When you draw a card, it either:
+### 5. Movie, TV & Book Clubs (Watchlists)
+- **Customizable Media & Reading Lists (`/watchlist`):** Track **Movies**, **TV Shows** (with multi-episode watchalong pacing), and **Books** (with chapter/page milestones) in shared server lists and a cross-server personal list.
+- **Rich Metadata:** Automatic TMDB, IMDb, Open Library, and Google Books lookup with posters/covers, trailers, runtime, external scores, and streaming availability.
+- **Weighted Wheel Spins, Polls & Ratings:** Pick what's next with fair weighted or Store-ticket-boosted wheel spins (manual or scheduled weekly/monthly with optional discussion threads), voting polls, 1–10 member ratings, anonymized cross-server reviews, Insights analytics, and **Rating Over/Under** bets.
 
-- **Resolves immediately**: the handler runs right away (e.g. gain/lose points, steal points, global effects).
-- **Goes into your inventory**: some cards are stored in `UserInventory` so they can be consumed later.
-  - Use `/my-inventory` to see what you’re holding and `/recap` to review your recent card play history.
-  - Some inventory cards are **automatic** and trigger on the next applicable event (usually bet resolution), then get consumed.
-  - Some inventory cards are **playable** (manual). Currently, `/play-card` supports **STOP THE STEAL** (cancel an active bet you’ve placed).
+---
 
-### Follow-up selections (targets, bets, choices)
+## Free vs. PerfectOdds Pro
 
-Some cards require extra input after you draw them:
+> Managed directly through **Discord Server Subscriptions** — upgrading unlocks Pro perks for everyone in the subscribed server.
 
-- **Target a user**: you’ll be prompted to pick a user (examples: Petty Theft, The Jester, Bet Freeze, Grand Larceny, Anti-Anti-Bet, Hostile Takeover).
-- **Target a bet**: you’ll be prompted to pick an active bet you placed (example: Uno Reverse).
-- **Choose an option**: choice cards will prompt a selection (example: The Gambler).
+| Capability | Free Forever | PerfectOdds Pro |
+|---|---|---|
+| Custom 2-option fixed-odds bets, Parlays & Leaderboard | Included | Included |
+| Multi-option custom bets (3–10 outcomes) | — | Included |
+| Automated live sports betting & payouts (8 leagues) | — | Included |
+| Timed Points Competitions, Winner Roles & Superlatives | Included | Included |
+| Showdown & Player Tournament Brackets | Up to 8 entrants | Up to 64 entrants + Bracket Challenges & Futures |
+| Official Auto-Synced Playoff & March Madness Brackets | — | Included |
+| `/daily`, `/tip`, `/duel`, Weekly Quests & Active Chat Drops | Included | Included |
+| Server Store 2.0 (Roles, Vouchers, Utilities) | Up to 5 custom items | Unlimited custom items |
+| Collectible Card Game (Core, Tarot, Collegiate, Syndicate) & P2P Marketplace | Included | Included |
+| Custom Server Cards | — | Up to 25 custom cards |
+| Custom Server Currency Name & Emoji | — | Included |
+| Movie, TV & Book Clubs (Watchlists, Spins, Polls, Ratings) | Included | Included |
+| Native Discord Activity, Web Portal & 8 Languages | Included | Included |
 
-### Scheduled card maintenance
+---
 
-Some card effects are handled by scheduled jobs:
+## Card Game Overview
 
-- **Every hour**: collect **Loan Shark** debts after they mature, and expire **Vampire** cards after 24 hours.
+- **Instant vs. Held Cards:** Cards either resolve immediately upon drawing or enter your inventory (`UserInventory`) for automatic triggers on bet settlement or manual activation via `/play-card` (including **STOP THE STEAL**, **Pool Boy**, **The Emperor**, and **Syndicate** cards).
+- **2-Option vs. Multi-Option Safety:** **Uno Reverse** and **Emotional Hedge** strictly scope to eligible 2-option markets so multi-option bets and Bracket Futures stay balanced, while **Snip Snap**, **Loaded Dice**, **Double Down**, **Bet Insurance**, **Get Out of Jail Free**, **The Gambler**, **Brass Knuckles**, and **STOP THE STEAL** support multi-option markets.
+- **Season Reset Fairness:** Starting or ending a Points Competition with a balance reset clears active card debts, timed/applied curses, bet/duel lockouts, and server-wide timers (`Emperor`, `Bagman`, `PoolDrain`) while preserving unplayed held cards and open Marketplace listings.
 
-## Movie Club & Watchlist
-
-PerfectOddsBot includes an optional Movie Club & Watchlist module that works in Discord and on the web dashboard.
-
-- **Shared & personal lists**: Organize multiple server lists (e.g. Movie Club, Anime, TV) plus a cross-server personal watchlist.
-- **Rich metadata**: Adding titles via `/watchlist add` (by title search or IMDb link) automatically fetches posters, trailers, runtime, genres, IMDb/TMDB scores, and where-to-watch streaming providers.
-- **Wheel spins & polls**: Pick the next watch via fair weighted `/watchlist spin` (manual or automated weekly/monthly schedules with optional auto-created discussion threads) or `/watchlist poll` (multi-title voting polls and quick interest checks).
-- **Ratings, Insights & Rating O/U bets**: Rate titles 1.0–10.0 with optional mini-reviews via `/watchlist rate` or the web dashboard, browse anonymized cross-server community reviews, view Insights charts, import/export JSON watchlists, share a read-only public link, and create Server Rating Over/Under bets.
+---
 
 ## Commands
 
 ### Slash Commands
 
-| Command | Description | Admin Only | Premium | Ephemeral |
+| Command | Description | Admin Only | Pro | Ephemeral |
 |---|---|---|---|---|
-| `/help` | Show this help message with all available commands | No | No | Yes |
-| `/config` | Launch the Discord App or open the Web Portal to manage server settings, member points, team subscriptions, watchlists, and bets | No | No | Yes |
-| `/my-points` | Display your current point total | No | No | Yes |
-| `/my-stats` | Show your betting statistics | No | No | Yes |
-| `/leaderboard` | Display the leaderboard with the top users based on points | No | No | No |
-| `/my-bets` | Display your active bets not yet resolved | No | No | Yes |
-| `/my-parlays` | Show your active parlays | No | No | Yes |
-| `/create-parlay` | Create a parlay by combining multiple open bets | No | No | No |
-| `/draw-card` | Draw a random card from the deck (cost increases per draw cycle; adds to pool) | No | No | No |
-| `/store` | Purchase specific cards directly from the store | No | No | Yes |
-| `/my-inventory` | View the cards currently in your hand | No | No | Yes |
-| `/play-card` | Play a card from your inventory | No | No | Yes |
-| `/recap` | View your recent card play history | No | No | Yes |
-| `/watchlist view` | Browse and filter a server watchlist or your personal watchlist | No | No* | Yes |
-| `/watchlist add` | Add a movie or TV show by title search or IMDb link | No | No* | No |
-| `/watchlist remove` | Remove an item from a watchlist (your own picks, or any for admins) | No | No* | Yes |
-| `/watchlist rate` | Rate a title (1.0–10.0) and leave an optional mini-review | No | No* | Yes |
-| `/watchlist spin` | Spin the wheel to pick the next title | Yes** | No* | No |
-| `/watchlist poll` | Start an interactive watchlist poll or quick interest check | Yes | No* | No |
-| `/create-bet` | Create a new bet with specified options and odds | Yes | No | No |
-| `/list-cfb-games` | List this weeks CFB games and their current lines | No | Yes | Yes |
-| `/list-cbb-games` | List the currently open CBB games | No | Yes | Yes |
-| `/create-cfb-bet` | Create new CFB bet for provided game id | No | Yes | No |
-| `/create-cbb-bet` | Create new CBB bet for provided game id | No | Yes | No |
-| `/subscribe-to-team` | Subscribe to auto-bet teams (NFL, NBA, MLB, NHL, EPL & College) or toggle UFC Main Events | Yes | Yes | Yes |
+| `/help` | Browse commands by category inside Discord | No | No | Yes |
+| `/config` | Launch the Discord Activity or open the Web Portal for server settings & management | No | No | Yes |
+| `/my-stats` | Show your betting record and win/loss statistics | No | No | Yes |
+| `/leaderboard` | Display server members ranked by balance | No | No | No |
+| `/my-bets` | View your active straight bets and multi-leg parlays | No | No | Yes |
+| `/create-parlay` | Combine multiple open bets into a multi-leg parlay | No | No | No |
+| `/create-bet` | Create a custom wager with options, odds, and optional auto-lock timer (`30m`–`90d`) | Yes\* | No | No |
+| `/bracket` | Inspect or vote in an active Showdown, Player Tournament, or Official Sports bracket | No | No | Yes |
+| `/competition start` | Start a timed Points Competition with optional resets, tiebreak mode & winner role | Yes | No | No |
+| `/competition status` | View active competition standings and time remaining | No | No | No |
+| `/sports-lines` | List upcoming matchups and live lines across NFL, NBA, MLB, NHL, EPL, UFC, CFB & CBB | No | Yes | Yes |
+| `/sports-bet` | Post an automated spread or moneyline bet for any supported sport | No | Yes | Yes |
+| `/daily` | Claim your daily check-in reward and extend your streak | No | No | No |
+| `/tip` | Send server currency directly to another member (`0%` tax) | No | No | No |
+| `/duel` | Challenge a member to a `0%`-rake Coin Flip, Dice Roll, or RPS wager duel | No | No | No |
+| `/quests` | View your Weekly Quests, use your weekly reroll, and claim rewards + Sweep Bonus | No | No | Yes |
+| `/store` | Browse and buy Role Rewards, Vouchers, Streak Freeze, Wheel Boosts & Cards | No | No | Yes |
+| `/my-inventory` | View your balance, owned store items/vouchers, and held cards | No | No | Yes |
+| `/draw-card` | Draw a random card from enabled decks (scales per cycle; feeds Server Pool) | No | No | No |
+| `/play-card` | Activate a playable card from your inventory | No | No | Yes |
+| `/recap` | Review your recent card draw and play history | No | No | Yes |
+| `/watchlist view` | Browse and filter server clubs or your personal watchlist | No | No\*\* | Yes |
+| `/watchlist add` | Add a movie, TV show, or book by title search or IMDb link | No | No\*\* | No |
+| `/watchlist remove` | Remove a watchlist item (your own picks, or any for admins) | No | No\*\* | Yes |
+| `/watchlist rate` | Rate a title `1.0–10.0` with an optional mini-review | No | No\*\* | Yes |
+| `/watchlist spin` | Run a fair or boosted weighted wheel spin to pick the next title | Yes\*\*\* | No\*\* | No |
+| `/watchlist poll` | Start an interactive watchlist voting poll or interest check | Yes | No\*\* | No |
 
-\* Watchlist commands require the Movie Club / Watchlist expansion. \*\* Personal list spins are open to all members.
+\* Configurable per server (`Admins`, `Specific Role`, or `Everyone`) in **Settings → Betting**.  
+\*\* Requires enabling the free Clubs / Watchlist module in server settings.  
+\*\*\* Personal list spins are open to all members.
 
-### Interactions (Buttons)
+### Scheduled Background Jobs
+- **Every minute:** Auto-completes ended Points Competitions, expires unclaimed Active Chat Drops after 2 minutes, returns expired 7-day Card Marketplace listings, and runs Club spins/polls/Rating O/U cutoffs.
+- **Every 5 minutes:** Auto-locks open sports bets once games begin (or UFC bouts go live).
+- **Every 15–30 minutes [Pro]:** Settles finished sports matchups, parlays & pushes across all 8 leagues and syncs Official Sports Playoff brackets.
+- **Every hour:** Refreshes card decks, processes Loan Shark/Vampire/Leech/Hanged Man timers, checks upcoming 24h subscribed matchups [Pro], and prunes expired card play logs.
+- **Daily at 9:00 AM ET [Pro]:** Refreshes CFB, NFL, EPL & UFC lines and posts upcoming subscribed matchups.
+- **Weekly (Monday 00:00 UTC):** Deals fresh Weekly Quests and resets weekly reroll allowances.
 
-- **Placing Bets:** Users can place bets by clicking the corresponding button on a bet message (or from the web dashboard).
-- **Lock Bet:** Admins can lock a bet to prevent further betting.
-- **Resolve Bet:** Admins can resolve a bet to determine the winning option and distribute points accordingly.
-- **Watchlists & Polls:** Members can vote on polls, rate titles, and jump to the web dashboard directly from interactive buttons.
-
-### Schedule
-- **Every day at 9am EST**: CFB Lines checked and updated
-- **Every 5 minutes**: CFB & CBB Bets checked for game started to lock the bet, expired watchlist polls closed, and scheduled watchlist wheel spins triggered
-- **Every hour**: CFB & CBB Bets checked for game ended to payout bet
-- **Every hour**: Card maintenance (Loan Shark collections, Vampire expirations)
+---
 
 ## Privacy Information
 
 ### Data Collected
+- **User & Guild Identifiers:** Discord User IDs, Guild IDs, and display names needed to maintain balances, leaderboards, streaks, quests, store purchases, and permissions.
+- **Wagers & Competitions:** Custom/sports bets, parlays, competition standings, superlative awards, and brackets.
+- **Store, Cards & Marketplace:** Server Store items, voucher fulfillment logs, server Pool balances, card draw cooldowns, active card inventories/targets, and P2P marketplace listings.
+- **Clubs & Watchlists:** Watchlist lists, media entries, episode/reading checkpoints, polls, and ratings/reviews.
 
-PerfectOddsBot collects and stores the following data:
+### Data Usage & Control
+- Data is used solely to run PerfectOddsBot inside Discord and the web console (`https://bot.perfectfall.com`). Zero real money is ever processed, and personal data is never sold or shared with third parties.
+- Cross-server review carousels strip all usernames, Discord IDs, and server names.
+- Server administrators can export watchlists or wipe module/all server data anytime from **Settings → Danger Zone**.
 
-- **User IDs and Guild IDs:** To track points, bets, watchlists, and settings tied to specific users and Discord servers.
-- **Bets and Bet Entries:** Information about the bets created and the entries (bets and parlays placed by users).
-- **Card game state:** Server pool balance, per-user draw cooldown state, and per-user card inventory (including any card targets like a bet or user).
-- **Watchlist & Movie Club data:** Watchlist lists, titles, tags, polls, votes, and member ratings/reviews.
-
-### Data Usage
-
-The data collected by PerfectOddsBot is used solely to provide betting, card game, Movie Club, and web dashboard functionalities within Discord. No personal data is shared with third parties. Cross-server community review carousels strip all usernames, Discord user IDs, and server names.
-
-### Data Retention
-
-Data is retained as long as the bot is active in a server. Server admins can wipe watchlist data or all server data at any time from **Settings -> Danger Zone** on the web dashboard, or users can request deletion of their data if the bot is removed.
+---
 
 ## License
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for more details.
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.

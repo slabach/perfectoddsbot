@@ -1,12 +1,15 @@
 package cardService
 
 import (
+	"errors"
 	"fmt"
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/guildService"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func PlayCardFromInventory(s *discordgo.Session, db *gorm.DB, user models.User, cardID uint) error {
@@ -15,13 +18,22 @@ func PlayCardFromInventory(s *discordgo.Session, db *gorm.DB, user models.User, 
 
 func PlayCardFromInventoryInTransaction(tx *gorm.DB, user models.User, cardID uint) error {
 	var inventory models.UserInventory
-	result := tx.Where("user_id = ? AND guild_id = ? AND card_id = ?", user.ID, user.GuildID, cardID).First(&inventory)
+	result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("user_id = ? AND guild_id = ? AND card_id = ? AND deleted_at IS NULL", user.ID, user.GuildID, cardID).
+		First(&inventory)
 
 	if result.Error != nil {
 		return result.Error
 	}
 
-	return tx.Delete(&inventory).Error
+	delRes := tx.Delete(&inventory)
+	if delRes.Error != nil {
+		return delRes.Error
+	}
+	if delRes.RowsAffected == 0 {
+		return errors.New("card copy is no longer in inventory")
+	}
+	return nil
 }
 
 func PlayCardFromInventoryWithMessage(s *discordgo.Session, db *gorm.DB, user models.User, cardID uint, customMessage string) error {
@@ -32,16 +44,26 @@ func PlayCardFromInventoryWithMessage(s *discordgo.Session, db *gorm.DB, user mo
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		var inventory models.UserInventory
-		result := tx.Where("user_id = ? AND guild_id = ? AND card_id = ?", user.ID, user.GuildID, cardID).First(&inventory)
+		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND guild_id = ? AND card_id = ? AND deleted_at IS NULL", user.ID, user.GuildID, cardID).
+			First(&inventory)
 
 		if result.Error != nil {
 			return result.Error
 		}
 
-		return tx.Delete(&inventory).Error
+		delRes := tx.Delete(&inventory)
+		if delRes.Error != nil {
+			return delRes.Error
+		}
+		if delRes.RowsAffected == 0 {
+			return errors.New("card copy is no longer in inventory")
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
+	economyService.RecordQuestEvent(db, user.GuildID, user.DiscordID, models.QuestEventCardPlayed, 1)
 	return NotifyCardPlayedWithMessage(s, db, user, card, customMessage)
 }
 

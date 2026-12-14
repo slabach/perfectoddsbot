@@ -140,6 +140,39 @@ func TestCalculatePayoutAndFormatOdds(t *testing.T) {
 	}
 }
 
+func TestEqualOddsForOptionCountAndMultiOptionPayout(t *testing.T) {
+	expected := map[int]int{
+		2:  -110,
+		3:  185,
+		4:  280,
+		5:  375,
+		6:  470,
+		7:  565,
+		8:  660,
+		9:  755,
+		10: 850,
+	}
+	for count, want := range expected {
+		if got := EqualOddsForOptionCount(count); got != want {
+			t.Errorf("EqualOddsForOptionCount(%d) = %d, want %d", count, got, want)
+		}
+	}
+
+	multi := models.Bet{
+		Options: []models.BetOption{
+			{OptionNumber: 1, Label: "A", Odds: 185},
+			{OptionNumber: 2, Label: "B", Odds: 280},
+			{OptionNumber: 3, Label: "C", Odds: 375},
+		},
+	}
+	if got := GetOddsFromBet(multi, 3); got != 375 {
+		t.Errorf("GetOddsFromBet(multi, 3) = %d, want 375", got)
+	}
+	if p := CalculatePayout(100, 3, multi); math.Abs(p-475.0) > 0.01 {
+		t.Errorf("CalculatePayout(100, 3, multi) = %.2f, want 475.00", p)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {

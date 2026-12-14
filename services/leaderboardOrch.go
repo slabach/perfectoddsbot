@@ -1,21 +1,25 @@
 package services
 
 import (
-	"fmt"
-	"github.com/bwmarrin/discordgo"
-	"gorm.io/gorm"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
+
+	"github.com/bwmarrin/discordgo"
+	"gorm.io/gorm"
 )
 
 func ShowLeaderboard(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
 	guildID := i.GuildID
+	guild, _ := guildService.GetGuildInfo(s, db, guildID, i.ChannelID)
+	locale := i18n.GuildLocale(guild)
 
 	var users []models.User
 	db.Where("guild_id = ?", guildID).Order("points desc").Limit(10).Find(&users)
 
 	if len(users) == 0 {
-		response := "No users found on the leaderboard."
+		response := i18n.T(locale, "leaderboard.empty")
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -31,12 +35,15 @@ func ShowLeaderboard(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 	description := ""
 	for idx, user := range users {
 		username := common.GetUsernameWithDB(db, s, user.GuildID, user.DiscordID)
-
-		description += fmt.Sprintf("**%d. %s** - %.1f points\n", idx+1, username, user.Points)
+		description += i18n.T(locale, "leaderboard.entry", map[string]any{
+			"rank":     idx + 1,
+			"username": username,
+			"amount":   common.FormatCurrency(guild, user.Points),
+		}) + "\n"
 	}
 
 	embed := &discordgo.MessageEmbed{
-		Title:       "🏆 Leaderboard",
+		Title:       i18n.T(locale, "leaderboard.title"),
 		Description: description,
 		Color:       0x00ff00,
 	}

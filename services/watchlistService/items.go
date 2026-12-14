@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/extService"
+	"perfectOddsBot/services/i18n"
 	"strconv"
 	"strings"
 	"time"
@@ -110,12 +112,18 @@ func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList,
 			list.ID, userID, models.WatchlistStatusUnwatched).Order("created_at ASC").Find(&userItems)
 		activeCount = int64(len(userItems))
 		if int(activeCount) >= list.MaxItemsPerUser {
-			titles := make([]string, 0, len(userItems))
-			for _, it := range userItems {
-				titles = append(titles, fmt.Sprintf("• %s", it.Title))
+			usedPass := false
+			if guild != nil {
+				usedPass = common.ConsumeUserStoreItem(db, guild.GuildID, userID, models.UtilityExtraNominationSlot)
 			}
-			return nil, fmt.Errorf("you already have **%d/%d** active picks on **%s**:\n%s\nRemove one with `/watchlist remove` to swap it out.",
-				activeCount, list.MaxItemsPerUser, list.Name, strings.Join(titles, "\n"))
+			if !usedPass {
+				titles := make([]string, 0, len(userItems))
+				for _, it := range userItems {
+					titles = append(titles, fmt.Sprintf("• %s", it.Title))
+				}
+				return nil, fmt.Errorf("you already have **%d/%d** active picks on **%s**:\n%s\nRemove one with `/watchlist remove` or buy an **Extra Nomination Slot** in `/store`.",
+					activeCount, list.MaxItemsPerUser, list.Name, strings.Join(titles, "\n"))
+			}
 		}
 	}
 
@@ -126,6 +134,12 @@ func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList,
 	providersBytes, _ := json.Marshal(details.Providers)
 	if len(providersBytes) == 0 || string(providersBytes) == "null" {
 		providersBytes = []byte("{}")
+	}
+	metadataBytes := []byte("{}")
+	if len(details.Metadata) > 0 {
+		if mb, mErr := json.Marshal(details.Metadata); mErr == nil {
+			metadataBytes = mb
+		}
 	}
 
 	now := time.Now()
@@ -151,6 +165,7 @@ func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList,
 		ExternalRatingSource: details.Source,
 		GenresJSON:           string(genresBytes),
 		ProvidersJSON:        string(providersBytes),
+		MetadataJSON:         string(metadataBytes),
 		Status:               models.WatchlistStatusUnwatched,
 		AddedByDiscordID:     userID,
 		AddedByUsername:      username,
@@ -175,6 +190,7 @@ func AddItemToList(db *gorm.DB, guild *models.Guild, list *models.WatchlistList,
 	if !list.IsPersonal && guild != nil {
 		LogActivity(db, guild.GuildID, &list.ID, userID, username, models.ActivityCategoryWatchlist, "add", item.Title,
 			fmt.Sprintf("Added %s to %s", extService.FormatMediaTypeLabel(item.MediaType), list.Name))
+		economyService.RecordQuestEvent(db, guild.GuildID, userID, models.QuestEventWatchlistAdded, 1)
 	}
 
 	pointsAwarded := AwardAddParticipationPoints(db, guild, list, userID, username, item.ExternalSource, item.ExternalID)
@@ -392,8 +408,9 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	rawTags := getStringOpt(m, "tags")
 	userID, username := interactionUser(i)
 
+	loc := i18n.InteractionLocale(i, guild)
 	if query == "" {
-		respondEphemeral(s, i, "Please provide a movie/TV title or an IMDb link.")
+		respondEphemeral(s, i, i18n.T(loc, "watchlist.err_query_required"))
 		return
 	}
 
@@ -420,6 +437,7 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 		_, _ = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &msg})
 	}
 
+	tmdbLang := i18n.TMDBLanguage(i18n.GuildLocale(guild))
 	provider := GetMediaProvider()
 	ref := extService.ParseMediaRef(query)
 
@@ -429,25 +447,33 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 		targetType = ref.MediaType
 		targetID = ref.ExternalID
 	case "imdb":
-		results, findErr := provider.Search(ref.IMDbID, list.AllowedTypesSlice())
+		results, findErr := extService.SearchMedia(provider, ref.IMDbID, list.AllowedTypesSlice(), tmdbLang)
 		if findErr != nil {
 			editDeferredText(fmt.Sprintf("Failed to look up IMDb ID `%s`: %v", ref.IMDbID, findErr))
 			return
 		}
 		if len(results) == 0 {
-			editDeferredText(fmt.Sprintf("No matching title found for IMDb ID `%s` (allowed types on **%s**: `%s`).", ref.IMDbID, list.Name, list.AllowedMediaTypes))
+			editDeferredText(i18n.T(loc, "watchlist.err_imdb_not_found", map[string]any{
+				"id":    ref.IMDbID,
+				"list":  list.Name,
+				"types": list.AllowedMediaTypes,
+			}))
 			return
 		}
 		targetType = results[0].MediaType
 		targetID = results[0].ExternalID
 	default:
-		results, searchErr := provider.Search(query, list.AllowedTypesSlice())
+		results, searchErr := extService.SearchMedia(provider, query, list.AllowedTypesSlice(), tmdbLang)
 		if searchErr != nil {
 			editDeferredText(fmt.Sprintf("Search failed: %v", searchErr))
 			return
 		}
 		if len(results) == 0 {
-			editDeferredText(fmt.Sprintf("No results found for `%s` matching **%s** (`%s`).", query, list.Name, list.AllowedMediaTypes))
+			editDeferredText(i18n.T(loc, "watchlist.err_no_results", map[string]any{
+				"query": query,
+				"list":  list.Name,
+				"types": list.AllowedMediaTypes,
+			}))
 			return
 		}
 		if len(results) == 1 {
@@ -474,13 +500,16 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 
 			encodedTags := truncate(strings.ReplaceAll(rawTags, "|", ""), 40)
 			customID := fmt.Sprintf("wl_addpick_%d_%s", list.ID, encodedTags)
-			content := fmt.Sprintf("Multiple matches found for **%s** — pick one to add to **%s**:", query, list.Name)
+			content := i18n.T(loc, "watchlist.pick_multiple", map[string]any{
+				"query": query,
+				"list":  list.Name,
+			})
 			comps := []discordgo.MessageComponent{
 				discordgo.ActionsRow{
 					Components: []discordgo.MessageComponent{
 						discordgo.SelectMenu{
 							CustomID:    customID,
-							Placeholder: "Choose the exact title...",
+							Placeholder: i18n.T(loc, "watchlist.pick_placeholder"),
 							Options:     menuOpts,
 						},
 					},
@@ -494,7 +523,7 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 		}
 	}
 
-	details, err := provider.GetDetails(targetType, targetID, region)
+	details, err := extService.GetMediaDetails(provider, targetType, targetID, region, tmdbLang)
 	if err != nil {
 		editDeferredText(fmt.Sprintf("Failed to load title details from TMDB: %v", err))
 		return
@@ -513,7 +542,7 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 			Embeds:     []*discordgo.MessageEmbed{embed},
 			Components: components,
 		}); sendErr == nil {
-			editDeferredText(fmt.Sprintf("✅ Added **%s** to **%s**!", res.Item.Title, list.Name))
+			editDeferredText(i18n.T(loc, "watchlist.added_confirm", map[string]any{"title": res.Item.Title, "list": list.Name}))
 			return
 		}
 	}
@@ -527,6 +556,7 @@ func handleAdd(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 func handleRemove(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
 	m := optionMap(opts)
 	userID, username := interactionUser(i)
+	loc := i18n.InteractionLocale(i, guild)
 
 	list, item, err := resolveListAndItem(db, guild, userID, getStringOpt(m, "list"), getStringOpt(m, "item"))
 	if err != nil {
@@ -539,12 +569,13 @@ func handleRemove(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 		return
 	}
 
-	respondEphemeral(s, i, fmt.Sprintf("Removed **%s** from **%s**.", item.Title, list.Name))
+	respondEphemeral(s, i, i18n.T(loc, "watchlist.removed_confirm", map[string]any{"title": item.Title, "list": list.Name}))
 }
 
 func handleStatus(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
 	m := optionMap(opts)
 	userID, username := interactionUser(i)
+	loc := i18n.InteractionLocale(i, guild)
 
 	list, item, err := resolveListAndItem(db, guild, userID, getStringOpt(m, "list"), getStringOpt(m, "item"))
 	if err != nil {
@@ -558,7 +589,7 @@ func handleStatus(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm
 		return
 	}
 
-	respondEphemeral(s, i, fmt.Sprintf("Updated **%s** on **%s** to `%s`.", item.Title, list.Name, item.Status))
+	respondEphemeral(s, i, i18n.T(loc, "watchlist.status_updated", map[string]any{"title": item.Title, "list": list.Name, "status": item.Status}))
 }
 
 func handleTag(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {

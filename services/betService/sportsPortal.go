@@ -1322,3 +1322,261 @@ func AutoCreateSportsBet(s *discordgo.Session, db *gorm.DB, guild *models.Guild,
 	}
 	return err
 }
+
+type SportsBracketMatchLinePreview struct {
+	Available        bool       `json:"available"`
+	Reason           string     `json:"reason,omitempty"`
+	Sport            string     `json:"sport"`
+	GameID           string     `json:"gameId"`
+	HomeTeam         string     `json:"homeTeam,omitempty"`
+	AwayTeam         string     `json:"awayTeam,omitempty"`
+	StartTime        *time.Time `json:"startTime,omitempty"`
+	Provider         string     `json:"provider,omitempty"`
+	HasSpread        bool       `json:"hasSpread"`
+	Spread           *float64   `json:"spread,omitempty"`
+	FormattedSpread  string     `json:"formattedSpread,omitempty"`
+	HomeSpreadOption string     `json:"homeSpreadOption,omitempty"`
+	AwaySpreadOption string     `json:"awaySpreadOption,omitempty"`
+	HomeSpreadOdds   int        `json:"homeSpreadOdds,omitempty"`
+	AwaySpreadOdds   int        `json:"awaySpreadOdds,omitempty"`
+	HasMoneyline     bool       `json:"hasMoneyline"`
+	HomeMoneyline    *int       `json:"homeMoneyline,omitempty"`
+	AwayMoneyline    *int       `json:"awayMoneyline,omitempty"`
+	ExistingATSBetID *uint      `json:"existingAtsBetId,omitempty"`
+	ExistingMLBetID  *uint      `json:"existingMlBetId,omitempty"`
+}
+
+func normalizeSportsTeamKey(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(lower))
+	lastSpace := false
+	for _, r := range lower {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if r == ' ' || r == '-' || r == '/' {
+			if !lastSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		}
+	}
+	tokens := strings.Fields(b.String())
+	for i := range tokens {
+		if i > 0 && tokens[i] == "st" {
+			tokens[i] = "state"
+		}
+	}
+	joined := strings.Join(tokens, " ")
+	switch joined {
+	case "miami fl", "miami hurricanes":
+		return "miami"
+	case "ole miss", "mississippi":
+		return "ole miss"
+	case "uconn", "connecticut":
+		return "uconn"
+	case "umass", "massachusetts":
+		return "umass"
+	case "pitt", "pittsburgh":
+		return "pitt"
+	}
+	return joined
+}
+
+func matchSportsTeamNames(a, b string) bool {
+	na := normalizeSportsTeamKey(a)
+	nb := normalizeSportsTeamKey(b)
+	return na != "" && nb != "" && na == nb
+}
+
+// ResolveCFBDGameForBracketMatch locates a College Football game in PerfectFall/CFBD
+// matching either the external game ID directly or the unordered team pair.
+func ResolveCFBDGameForBracketMatch(db *gorm.DB, guildID, externalGameID, team1Name, team2Name string) (*SportsGameOption, error) {
+	games, err := ListUpcomingCFBGames(db, guildID, false)
+	if err != nil {
+		return nil, err
+	}
+	extID := strings.TrimSpace(externalGameID)
+	for i := range games {
+		if extID != "" && games[i].GameID == extID {
+			g := games[i]
+			return &g, nil
+		}
+	}
+	if strings.TrimSpace(team1Name) == "" || strings.TrimSpace(team2Name) == "" {
+		return nil, nil
+	}
+	for i := range games {
+		h, a := games[i].HomeTeam, games[i].AwayTeam
+		if (matchSportsTeamNames(h, team1Name) && matchSportsTeamNames(a, team2Name)) ||
+			(matchSportsTeamNames(h, team2Name) && matchSportsTeamNames(a, team1Name)) {
+			g := games[i]
+			return &g, nil
+		}
+	}
+	return nil, nil
+}
+
+// GetSportsBracketMatchLinePreview returns live pre-game ATS & Moneyline lines for an Official Sports bracket matchup.
+func GetSportsBracketMatchLinePreview(db *gorm.DB, guildID, sportKey, externalGameID, team1Name, team2Name string) SportsBracketMatchLinePreview {
+	cfg, ok := extService.GetSportConfig(sportKey)
+	if !ok {
+		return SportsBracketMatchLinePreview{
+			Available: false,
+			Sport:     sportKey,
+			GameID:    externalGameID,
+			Reason:    fmt.Sprintf("Unsupported sport: %s", sportKey),
+		}
+	}
+
+	if cfg.Key == "cfb" {
+		if !extService.IsCFBInSeason(time.Now().UTC()) {
+			return SportsBracketMatchLinePreview{
+				Available: false,
+				Sport:     "cfb",
+				GameID:    externalGameID,
+				Reason:    extService.ErrCFBOffseason.Error(),
+			}
+		}
+		gameOpt, err := ResolveCFBDGameForBracketMatch(db, guildID, externalGameID, team1Name, team2Name)
+		if err != nil {
+			return SportsBracketMatchLinePreview{
+				Available: false,
+				Sport:     "cfb",
+				GameID:    externalGameID,
+				Reason:    fmt.Sprintf("CFBD lines unavailable right now: %v", err),
+			}
+		}
+		if gameOpt == nil {
+			return SportsBracketMatchLinePreview{
+				Available: false,
+				Sport:     "cfb",
+				GameID:    externalGameID,
+				Reason:    "Lines not available yet from CFBD",
+			}
+		}
+		st := gameOpt.StartTime
+		return SportsBracketMatchLinePreview{
+			Available:        true,
+			Sport:            "cfb",
+			GameID:           gameOpt.GameID,
+			HomeTeam:         gameOpt.HomeTeam,
+			AwayTeam:         gameOpt.AwayTeam,
+			StartTime:        &st,
+			Provider:         gameOpt.Provider,
+			HasSpread:        gameOpt.Spread != nil,
+			Spread:           gameOpt.Spread,
+			FormattedSpread:  gameOpt.FormattedSpread,
+			HomeSpreadOption: gameOpt.HomeSpreadOption,
+			AwaySpreadOption: gameOpt.AwaySpreadOption,
+			HomeSpreadOdds:   gameOpt.HomeSpreadOdds,
+			AwaySpreadOdds:   gameOpt.AwaySpreadOdds,
+			HasMoneyline:     gameOpt.HomeMoneyline != nil && gameOpt.AwayMoneyline != nil,
+			HomeMoneyline:    gameOpt.HomeMoneyline,
+			AwayMoneyline:    gameOpt.AwayMoneyline,
+			ExistingATSBetID: gameOpt.ExistingATSBetID,
+			ExistingMLBetID:  gameOpt.ExistingMLBetID,
+		}
+	}
+
+	extID := strings.TrimSpace(externalGameID)
+	if extID == "" {
+		return SportsBracketMatchLinePreview{
+			Available: false,
+			Sport:     cfg.Key,
+			Reason:    "ESPN has not scheduled a game for this matchup yet",
+		}
+	}
+
+	ev, err := extService.GetESPNGame(cfg.Key, extID)
+	if err != nil || len(ev.Competitions) == 0 {
+		return SportsBracketMatchLinePreview{
+			Available: false,
+			Sport:     cfg.Key,
+			GameID:    extID,
+			Reason:    "Game details not available from ESPN yet",
+		}
+	}
+	if !isPreGameESPNComp(ev.Competitions[0]) {
+		return SportsBracketMatchLinePreview{
+			Available: false,
+			Sport:     cfg.Key,
+			GameID:    extID,
+			Reason:    "This game has already started, been postponed, or finished",
+		}
+	}
+	startTime, parseErr := parseCBBGameStartTime(ev.Date)
+	if parseErr != nil || !isFutureCBBGame(startTime) {
+		return SportsBracketMatchLinePreview{
+			Available: false,
+			Sport:     cfg.Key,
+			GameID:    extID,
+			Reason:    "This game has already started or finished",
+		}
+	}
+
+	compID := ev.Competitions[0].ID
+	if compID == "" {
+		compID = extID
+	}
+	linesList, err := extService.GetESPNLines(cfg.Key, extID, compID)
+	if err != nil {
+		return SportsBracketMatchLinePreview{
+			Available: false,
+			Sport:     cfg.Key,
+			GameID:    extID,
+			StartTime: &startTime,
+			Reason:    "Betting lines are not posted on ESPN for this game yet",
+		}
+	}
+	line, err := common.PickESPNLine(linesList)
+	if err != nil || line == nil {
+		return SportsBracketMatchLinePreview{
+			Available: false,
+			Sport:     cfg.Key,
+			GameID:    extID,
+			StartTime: &startTime,
+			Reason:    "Betting lines are not posted on ESPN for this game yet",
+		}
+	}
+
+	opt, ok := buildESPNTeamGameOption(cfg.Key, ev, line, time.Now().UTC())
+	if !ok || opt == nil {
+		return SportsBracketMatchLinePreview{
+			Available: false,
+			Sport:     cfg.Key,
+			GameID:    extID,
+			StartTime: &startTime,
+			Reason:    "No spread or moneyline odds are available for this game yet",
+		}
+	}
+
+	attached := attachExistingSportsBets(db, guildID, cfg.Key, []SportsGameOption{*opt})
+	resOpt := attached[0]
+	st := resOpt.StartTime
+	return SportsBracketMatchLinePreview{
+		Available:        true,
+		Sport:            cfg.Key,
+		GameID:           extID,
+		HomeTeam:         resOpt.HomeTeam,
+		AwayTeam:         resOpt.AwayTeam,
+		StartTime:        &st,
+		Provider:         resOpt.Provider,
+		HasSpread:        resOpt.Spread != nil,
+		Spread:           resOpt.Spread,
+		FormattedSpread:  resOpt.FormattedSpread,
+		HomeSpreadOption: resOpt.HomeSpreadOption,
+		AwaySpreadOption: resOpt.AwaySpreadOption,
+		HomeSpreadOdds:   resOpt.HomeSpreadOdds,
+		AwaySpreadOdds:   resOpt.AwaySpreadOdds,
+		HasMoneyline:     resOpt.HomeMoneyline != nil && resOpt.AwayMoneyline != nil,
+		HomeMoneyline:    resOpt.HomeMoneyline,
+		AwayMoneyline:    resOpt.AwayMoneyline,
+		ExistingATSBetID: resOpt.ExistingATSBetID,
+		ExistingMLBetID:  resOpt.ExistingMLBetID,
+	}
+}

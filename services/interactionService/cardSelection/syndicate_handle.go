@@ -9,6 +9,7 @@ import (
 	"perfectOddsBot/models"
 	cardService "perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/cardService/cards"
+	"perfectOddsBot/services/common"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
@@ -278,7 +279,12 @@ func HandleSynEntry(s *discordgo.Session, i *discordgo.InteractionCreate, db *go
 		if err != nil {
 			return err
 		}
-		return publicPlay(s, i, db, user, cards.BackroomWiretapCardID, fmt.Sprintf("<@%s> refunded %d points on **%s** before kickoff.", discordID, entry.Amount, row.Description))
+		var guild models.Guild
+		var guildPtr *models.Guild
+		if gErr := db.Where("guild_id = ?", guildID).First(&guild).Error; gErr == nil {
+			guildPtr = &guild
+		}
+		return publicPlay(s, i, db, user, cards.BackroomWiretapCardID, fmt.Sprintf("<@%s> refunded %s on **%s** before kickoff.", discordID, common.FormatCurrency(guildPtr, float64(entry.Amount)), row.Description))
 	}
 	return respondEphemeral(s, i, "That play is not available.")
 }

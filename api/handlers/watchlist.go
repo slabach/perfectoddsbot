@@ -1,12 +1,15 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"perfectOddsBot/api/auth"
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
+	"perfectOddsBot/services/i18n"
 	"perfectOddsBot/services/watchlistService"
 	"sort"
 	"strconv"
@@ -37,13 +40,17 @@ func (h *Handler) HandleMediaSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	typesParam := strings.TrimSpace(r.URL.Query().Get("types"))
 	allowedTypes := []string{models.MediaTypeMovie, models.MediaTypeTV}
-	if typesParam != "" {
+	if strings.EqualFold(typesParam, "all") {
+		allowedTypes = []string{models.MediaTypeMovie, models.MediaTypeTV, models.MediaTypeBook}
+	} else if typesParam != "" {
 		if norm, err := watchlistService.NormalizeMediaTypesInput(typesParam); err == nil {
 			allowedTypes = strings.Split(norm, ",")
 		}
 	}
 
-	results, err := watchlistService.GetMediaProvider().Search(query, allowedTypes)
+	langParam := strings.TrimSpace(r.URL.Query().Get("lang"))
+	tmdbLang := i18n.TMDBLanguage(i18n.NormalizeLocale(langParam))
+	results, err := extService.SearchMedia(watchlistService.GetMediaProvider(), query, allowedTypes, tmdbLang)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -150,76 +157,61 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 
 	// Open bets preview (up to 5)
 	type overviewOpenBetDTO struct {
-		ID           uint       `json:"id"`
-		Description  string     `json:"description"`
-		Option1      string     `json:"option1"`
-		Option2      string     `json:"option2"`
-		Odds1        int        `json:"odds1"`
-		Odds2        int        `json:"odds2"`
-		BetsOption1  int        `json:"betsOption1"`
-		BetsOption2  int        `json:"betsOption2"`
-		ClosesAt     *time.Time `json:"closesAt"`
-		Type         string     `json:"type"`
-		MyWagerTotal int        `json:"myWagerTotal"`
+		ID            uint           `json:"id"`
+		Description   string         `json:"description"`
+		Option1       string         `json:"option1"`
+		Option2       string         `json:"option2"`
+		Odds1         int            `json:"odds1"`
+		Odds2         int            `json:"odds2"`
+		Options       []betOptionDTO `json:"options,omitempty"`
+		IsMultiOption bool           `json:"isMultiOption"`
+		BetsOption1   int            `json:"betsOption1"`
+		BetsOption2   int            `json:"betsOption2"`
+		ClosesAt      *time.Time     `json:"closesAt"`
+		Type          string         `json:"type"`
+		MyWagerTotal  int            `json:"myWagerTotal"`
 	}
 	var rawOpenBets []models.Bet
 	h.DB.Where("guild_id = ? AND active = ? AND paid = ?", guildID, true, false).
 		Order("created_at DESC").Limit(5).Find(&rawOpenBets)
 	myWagerByBet := make(map[uint]int)
-	openBetOpt1 := make(map[uint]int, len(rawOpenBets))
-	openBetOpt2 := make(map[uint]int, len(rawOpenBets))
-	if len(rawOpenBets) > 0 {
+	if len(rawOpenBets) > 0 && curUser.ID > 0 {
 		betIDs := make([]uint, 0, len(rawOpenBets))
 		for _, b := range rawOpenBets {
 			betIDs = append(betIDs, b.ID)
 		}
-		if curUser.ID > 0 {
-			var myEntries []models.BetEntry
-			h.DB.Where("user_id = ? AND bet_id IN ?", curUser.ID, betIDs).Find(&myEntries)
-			for _, e := range myEntries {
-				myWagerByBet[e.BetID] += e.Amount
-			}
-		}
-		type optCntRow struct {
-			BetID  uint
-			Option int
-			Cnt    int
-		}
-		var rows []optCntRow
-		h.DB.Model(&models.BetEntry{}).
-			Select("bet_id, `option`, COUNT(*) AS cnt").
-			Where("bet_id IN ?", betIDs).
-			Group("bet_id, `option`").
-			Scan(&rows)
-		for _, r := range rows {
-			if r.Option == 1 {
-				openBetOpt1[r.BetID] = r.Cnt
-			} else if r.Option == 2 {
-				openBetOpt2[r.BetID] = r.Cnt
-			}
+		var myEntries []models.BetEntry
+		h.DB.Where("user_id = ? AND bet_id IN ?", curUser.ID, betIDs).Find(&myEntries)
+		for _, e := range myEntries {
+			myWagerByBet[e.BetID] += e.Amount
 		}
 	}
+	optsByBet, countsByBetOpt := loadBetOptionsAndCounts(h.DB, rawOpenBets)
 	openBets := make([]overviewOpenBetDTO, 0, len(rawOpenBets))
 	for _, b := range rawOpenBets {
 		betType := classifyBetType(b)
-		opt1Count := openBetOpt1[b.ID]
-		opt2Count := openBetOpt2[b.ID]
+		counts := countsByBetOpt[b.ID]
+		opt1Count := counts[1]
+		opt2Count := counts[2]
 		if opt1Count == 0 && opt2Count == 0 && (b.BetsOption1 > 0 || b.BetsOption2 > 0) {
 			opt1Count = b.BetsOption1
 			opt2Count = b.BetsOption2
 		}
+		optionDTOs, isMulti := buildBetOptionDTOs(b, optsByBet[b.ID], counts)
 		openBets = append(openBets, overviewOpenBetDTO{
-			ID:           b.ID,
-			Description:  b.Description,
-			Option1:      b.Option1,
-			Option2:      b.Option2,
-			Odds1:        b.Odds1,
-			Odds2:        b.Odds2,
-			BetsOption1:  opt1Count,
-			BetsOption2:  opt2Count,
-			ClosesAt:     b.GameStartDate,
-			Type:         betType,
-			MyWagerTotal: myWagerByBet[b.ID],
+			ID:            b.ID,
+			Description:   b.Description,
+			Option1:       b.Option1,
+			Option2:       b.Option2,
+			Odds1:         b.Odds1,
+			Odds2:         b.Odds2,
+			Options:       optionDTOs,
+			IsMultiOption: isMulti,
+			BetsOption1:   opt1Count,
+			BetsOption2:   opt2Count,
+			ClosesAt:      b.GameStartDate,
+			Type:          betType,
+			MyWagerTotal:  myWagerByBet[b.ID],
 		})
 	}
 
@@ -289,13 +281,18 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	memberRoles := h.resolveMemberRoles(guildID, gCtx.Session.UserID)
-	canCreateCustomBets := g.CanCreateCustomBet(gCtx.Mutual.IsAdmin, memberRoles)
+	customBetPassCount := common.CountUserStoreItem(h.DB, guildID, gCtx.Session.UserID, models.UtilityCustomBetPass)
+	canCreateCustomBets := g.CanCreateCustomBet(gCtx.Mutual.IsAdmin, memberRoles) || customBetPassCount > 0
 	canManageAllCustomBets := g.CanManageAllCustomBets(gCtx.Mutual.IsAdmin, memberRoles)
 	var unreviewedIntegrityAlerts int64
+	var pendingStoreFulfillments int64
 	if gCtx.Mutual.IsAdmin {
 		h.DB.Model(&models.BetIntegrityAlert{}).
 			Where("guild_id = ? AND reviewed = ?", guildID, false).
 			Count(&unreviewedIntegrityAlerts)
+		h.DB.Model(&models.StorePurchase{}).
+			Where("guild_id = ? AND status = ? AND deleted_at IS NULL", guildID, models.StorePurchasePending).
+			Count(&pendingStoreFulfillments)
 	}
 
 	var sportSubsCount int64
@@ -313,6 +310,7 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 			"premiumTrialEndsAt":             g.PremiumTrialEndsAt,
 			"premiumTrialAvailable":          g.CanStartPremiumTrial(),
 			"watchlistExpansion":             g.WatchlistExpansion,
+			"watchlistClubName":              g.WatchlistClubName,
 			"cardDrawingEnabled":             g.CardDrawingEnabled,
 			"tarotExpansion":                 g.TarotExpansion,
 			"collegiateExpansion":            g.CollegiateExpansion,
@@ -328,9 +326,15 @@ func (h *Handler) HandleGuildOverview(w http.ResponseWriter, r *http.Request) {
 			"shareUrl":                       shareURL,
 			"customBetsMode":                 g.NormalizedCustomBetsMode(),
 			"canCreateCustomBets":            canCreateCustomBets,
+			"hasCustomBetPass":               customBetPassCount > 0,
+			"customBetPassCount":             customBetPassCount,
 			"canManageAllCustomBets":         canManageAllCustomBets,
 			"hasDesignatedCustomBetRole":     g.HasDesignatedCustomBetRole(memberRoles),
 			"unreviewedIntegrityAlertsCount": unreviewedIntegrityAlerts,
+			"pendingStoreFulfillmentsCount":  pendingStoreFulfillments,
+			"language":                       i18n.GuildLocale(g),
+			"currencyName":                   g.CurrencyName,
+			"currencyEmoji":                  g.CurrencyEmoji,
 		},
 		"counts": map[string]interface{}{
 			"titles":     titlesCount,
@@ -379,9 +383,13 @@ func (h *Handler) HandleCreateList(w http.ResponseWriter, r *http.Request) {
 		ScheduleHour       int    `json:"scheduleHour"`
 		ScheduleTimezone   string `json:"scheduleTimezone"`
 		AutoCreateThread   *bool  `json:"autoCreateThread"`
-		ThreadSpoiler      *bool  `json:"threadSpoiler"`
-		ThreadNameTemplate string `json:"threadNameTemplate"`
-		SpinCount          int    `json:"spinCount"`
+		ThreadSpoiler      *bool    `json:"threadSpoiler"`
+		ThreadNameTemplate string   `json:"threadNameTemplate"`
+		SpinCount          int      `json:"spinCount"`
+		SpinRiggingEnabled *bool    `json:"spinRiggingEnabled"`
+		WeightPerTicket    *float64 `json:"weightPerTicket"`
+		MaxWeightPerItem   *float64 `json:"maxWeightPerItem"`
+		MaxBoostsPerUser   *int     `json:"maxBoostsPerUser"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -456,6 +464,35 @@ func (h *Handler) HandleCreateList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	spinRigging := false
+	if body.SpinRiggingEnabled != nil {
+		spinRigging = *body.SpinRiggingEnabled
+	}
+	weightPerTicket := 1.0
+	if body.WeightPerTicket != nil {
+		if *body.WeightPerTicket <= 0 || *body.WeightPerTicket > 10 {
+			writeError(w, http.StatusBadRequest, "weightPerTicket must be > 0 and <= 10")
+			return
+		}
+		weightPerTicket = *body.WeightPerTicket
+	}
+	maxWeight := 5.0
+	if body.MaxWeightPerItem != nil {
+		if *body.MaxWeightPerItem < 1 || *body.MaxWeightPerItem > 50 {
+			writeError(w, http.StatusBadRequest, "maxWeightPerItem must be between 1 and 50")
+			return
+		}
+		maxWeight = *body.MaxWeightPerItem
+	}
+	maxBoostsUser := 3
+	if body.MaxBoostsPerUser != nil {
+		if *body.MaxBoostsPerUser < 1 || *body.MaxBoostsPerUser > 50 {
+			writeError(w, http.StatusBadRequest, "maxBoostsPerUser must be between 1 and 50")
+			return
+		}
+		maxBoostsUser = *body.MaxBoostsPerUser
+	}
+
 	list := models.WatchlistList{
 		GuildID:            gCtx.Guild.GuildID,
 		IsPersonal:         false,
@@ -474,6 +511,10 @@ func (h *Handler) HandleCreateList(w http.ResponseWriter, r *http.Request) {
 		ThreadSpoiler:      threadSpoiler,
 		ThreadNameTemplate: threadTemplate,
 		SpinCount:          body.SpinCount,
+		SpinRiggingEnabled: spinRigging,
+		WeightPerTicket:    weightPerTicket,
+		MaxWeightPerItem:   maxWeight,
+		MaxBoostsPerUser:   maxBoostsUser,
 		NextSpinAt:         nextSpin,
 	}
 	if err := h.DB.Create(&list).Error; err != nil {
@@ -513,9 +554,13 @@ func (h *Handler) HandleUpdateList(w http.ResponseWriter, r *http.Request) {
 		ScheduleHour       *int    `json:"scheduleHour"`
 		ScheduleTimezone   *string `json:"scheduleTimezone"`
 		AutoCreateThread   *bool   `json:"autoCreateThread"`
-		ThreadSpoiler      *bool   `json:"threadSpoiler"`
-		ThreadNameTemplate *string `json:"threadNameTemplate"`
-		SpinCount          *int    `json:"spinCount"`
+		ThreadSpoiler      *bool    `json:"threadSpoiler"`
+		ThreadNameTemplate *string  `json:"threadNameTemplate"`
+		SpinCount          *int     `json:"spinCount"`
+		SpinRiggingEnabled *bool    `json:"spinRiggingEnabled"`
+		WeightPerTicket    *float64 `json:"weightPerTicket"`
+		MaxWeightPerItem   *float64 `json:"maxWeightPerItem"`
+		MaxBoostsPerUser   *int     `json:"maxBoostsPerUser"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -568,6 +613,40 @@ func (h *Handler) HandleUpdateList(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.SpinCount != nil && *body.SpinCount >= 0 {
 		list.SpinCount = *body.SpinCount
+	}
+	if body.SpinRiggingEnabled != nil {
+		if *body.SpinRiggingEnabled && !list.SpinRiggingEnabled {
+			var openPools int64
+			h.DB.Model(&models.WatchlistSpinPool{}).
+				Where("list_id = ? AND resolved = ? AND deleted_at IS NULL", list.ID, false).
+				Count(&openPools)
+			if openPools > 0 {
+				writeError(w, http.StatusConflict, "Cannot enable Wheel Boosts while an active Spin Prediction Pool exists on this list.")
+				return
+			}
+		}
+		list.SpinRiggingEnabled = *body.SpinRiggingEnabled
+	}
+	if body.WeightPerTicket != nil {
+		if *body.WeightPerTicket <= 0 || *body.WeightPerTicket > 10 {
+			writeError(w, http.StatusBadRequest, "weightPerTicket must be > 0 and <= 10")
+			return
+		}
+		list.WeightPerTicket = *body.WeightPerTicket
+	}
+	if body.MaxWeightPerItem != nil {
+		if *body.MaxWeightPerItem < 1 || *body.MaxWeightPerItem > 50 {
+			writeError(w, http.StatusBadRequest, "maxWeightPerItem must be between 1 and 50")
+			return
+		}
+		list.MaxWeightPerItem = *body.MaxWeightPerItem
+	}
+	if body.MaxBoostsPerUser != nil {
+		if *body.MaxBoostsPerUser < 1 || *body.MaxBoostsPerUser > 50 {
+			writeError(w, http.StatusBadRequest, "maxBoostsPerUser must be between 1 and 50")
+			return
+		}
+		list.MaxBoostsPerUser = *body.MaxBoostsPerUser
 	}
 	if body.IsDefault != nil && *body.IsDefault {
 		h.DB.Model(&models.WatchlistList{}).Where("guild_id = ? AND is_personal = ?", gCtx.Guild.GuildID, false).Update("is_default", false)
@@ -647,8 +726,14 @@ type itemResponseDTO struct {
 	ServerRating  float64             `json:"serverRating"`
 	RatingCount   int                 `json:"ratingCount"`
 	UserRating    *float64            `json:"userRating,omitempty"`
-	UserReview    string              `json:"userReview,omitempty"`
-	RecentReviews []reviewDTO         `json:"recentReviews"`
+	UserReview    string                 `json:"userReview,omitempty"`
+	RecentReviews []reviewDTO            `json:"recentReviews"`
+	Metadata      map[string]interface{} `json:"metadata,omitempty"`
+	SpinWeight    float64                `json:"spinWeight,omitempty"`
+	SpinOddsPct   float64             `json:"spinOddsPct,omitempty"`
+	BoostCount    int                 `json:"boostCount,omitempty"`
+	Boosters      []string            `json:"boosters,omitempty"`
+	MyBoostCount  int                 `json:"myBoostCount,omitempty"`
 }
 
 type reviewDTO struct {
@@ -713,6 +798,7 @@ func (h *Handler) buildItemDTOs(items []models.WatchlistItem, currentUserID stri
 			UserRating:    userScore,
 			UserReview:    userRev,
 			RecentReviews: reviews,
+			Metadata:      it.MetadataMap(),
 		})
 	}
 	return out
@@ -742,8 +828,40 @@ func (h *Handler) HandleGetItems(w http.ResponseWriter, r *http.Request) {
 		Order("CASE status WHEN 'watching' THEN 0 WHEN 'unwatched' THEN 1 ELSE 2 END, created_at DESC").
 		Find(&items)
 
+	dtos := h.buildItemDTOs(items, gCtx.Session.UserID)
+
+	// Enrich queued items on SpinRiggingEnabled lists with real live wheel odds.
+	var riggedLists []models.WatchlistList
+	h.DB.Where("guild_id = ? AND is_personal = ? AND spin_rigging_enabled = ?", gCtx.Guild.GuildID, false, true).Find(&riggedLists)
+	if len(riggedLists) > 0 && len(dtos) > 0 {
+		oddsByItem := make(map[uint]watchlistService.ItemSpinOdds)
+		for idx := range riggedLists {
+			l := &riggedLists[idx]
+			var candidates []models.WatchlistItem
+			h.DB.Where("list_id = ? AND status = ?", l.ID, models.WatchlistStatusUnwatched).Find(&candidates)
+			if m, _, err := watchlistService.ComputeListSpinOdds(h.DB, l, candidates, gCtx.Session.UserID); err == nil {
+				for k, v := range m {
+					oddsByItem[k] = v
+				}
+			}
+		}
+		for idx := range dtos {
+			if dtos[idx].Status != models.WatchlistStatusUnwatched {
+				continue
+			}
+			if o, ok := oddsByItem[dtos[idx].ID]; ok {
+				dtos[idx].SpinWeight = o.Weight
+				dtos[idx].SpinOddsPct = o.OddsPct
+				dtos[idx].BoostCount = o.BoostCount
+				dtos[idx].Boosters = o.Boosters
+				dtos[idx].MyBoostCount = o.UserBoosts
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"items": h.buildItemDTOs(items, gCtx.Session.UserID),
+		"items":                 dtos,
+		"wheelBoostTicketCount": common.CountUserStoreItem(h.DB, gCtx.Guild.GuildID, gCtx.Session.UserID, models.UtilityWheelBoostTicket),
 	})
 }
 
@@ -778,6 +896,7 @@ func (h *Handler) HandleAddItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	tmdbLang := i18n.TMDBLanguage(i18n.GuildLocale(gCtx.Guild))
 	provider := watchlistService.GetMediaProvider()
 	mediaType := strings.TrimSpace(body.MediaType)
 	externalID := strings.TrimSpace(body.ExternalID)
@@ -788,7 +907,7 @@ func (h *Handler) HandleAddItem(w http.ResponseWriter, r *http.Request) {
 			mediaType = ref.MediaType
 			externalID = ref.ExternalID
 		case "imdb":
-			results, err := provider.Search(ref.IMDbID, list.AllowedTypesSlice())
+			results, err := extService.SearchMedia(provider, ref.IMDbID, list.AllowedTypesSlice(), tmdbLang)
 			if err != nil || len(results) == 0 {
 				writeError(w, http.StatusBadRequest, "Could not resolve IMDb link for this list's allowed media types")
 				return
@@ -805,7 +924,7 @@ func (h *Handler) HandleAddItem(w http.ResponseWriter, r *http.Request) {
 	if region == "" {
 		region = "US"
 	}
-	details, err := provider.GetDetails(mediaType, externalID, region)
+	details, err := extService.GetMediaDetails(provider, mediaType, externalID, region, tmdbLang)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -1020,6 +1139,49 @@ func (h *Handler) HandleTriggerSpin(w http.ResponseWriter, r *http.Request) {
 		"threadId":      spinRes.ThreadID,
 		"threadName":    spinRes.ThreadName,
 		"threadWarning": spinRes.ThreadWarning,
+		"winnerWeight":  spinRes.WinnerWeight,
+		"winnerOddsPct": spinRes.WinnerOddsPct,
+	})
+}
+
+func (h *Handler) HandleBoostWatchlistItem(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	itemID, ok := parseUintPath(r, "itemId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Invalid item ID")
+		return
+	}
+
+	var item models.WatchlistItem
+	if err := h.DB.Where("id = ? AND guild_id = ?", itemID, gCtx.Guild.GuildID).First(&item).Error; err != nil {
+		writeError(w, http.StatusNotFound, "Watchlist item not found")
+		return
+	}
+	var list models.WatchlistList
+	if err := h.DB.Where("id = ? AND guild_id = ?", item.ListID, gCtx.Guild.GuildID).First(&list).Error; err != nil {
+		writeError(w, http.StatusNotFound, "Watchlist not found")
+		return
+	}
+
+	odds, remaining, err := watchlistService.ApplyWheelBoostTicket(
+		h.DB, gCtx.Guild, &list, &item, gCtx.Session.UserID, gCtx.Session.DisplayName,
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, watchlistService.ErrNoBoostTickets),
+			errors.Is(err, watchlistService.ErrBoostMaxPerUser),
+			errors.Is(err, watchlistService.ErrBoostItemMaxWeight),
+			errors.Is(err, watchlistService.ErrBoostSpinPoolActive):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"odds":                  odds,
+		"wheelBoostTicketCount": remaining,
 	})
 }
 

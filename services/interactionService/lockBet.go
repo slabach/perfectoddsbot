@@ -7,6 +7,7 @@ import (
 	"perfectOddsBot/services/betService"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
 	"perfectOddsBot/services/watchlistService"
 	"strconv"
 	"strings"
@@ -81,33 +82,37 @@ func LockBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, 
 		}
 	}
 
+	guild := resolveGuildForHelp(i, db)
+	loc := i18n.InteractionLocale(i, guild)
+
 	var bet models.Bet
 	result := db.First(&bet, "id = ? AND guild_id = ?", betID, i.GuildID)
 	if result.Error != nil || bet.ID == 0 {
-		respondLockEphemeral(s, i, deferred, "Bet not found.")
+		respondLockEphemeral(s, i, deferred, i18n.T(loc, "bet.err_not_found"))
 		return nil
 	}
 
 	allowed, permErr := canManageBetInteraction(s, i, db, bet)
 	if permErr != nil {
 		log.Printf("LockBet: error checking permissions for bet %d: %v", betID, permErr)
-		respondLockEphemeral(s, i, deferred, "Failed to verify permissions for this bet. Please try again.")
+		respondLockEphemeral(s, i, deferred, i18n.T(loc, "bet.lock_failed"))
 		return nil
 	}
 	if !allowed {
-		respondLockEphemeral(s, i, deferred, "You are not authorized to lock this bet.")
+		respondLockEphemeral(s, i, deferred, i18n.T(loc, "bet.lock_not_authorized"))
 		return nil
 	}
 
 	if bet.GameStartDate != nil && bet.CfbdID == nil && bet.EspnID == nil && (bet.WatchlistItemID == nil || bet.RatingOverUnder == nil) {
-		respondLockEphemeral(s, i, deferred, "This bet has an automatic lock timer and cannot be locked early.")
+		respondLockEphemeral(s, i, deferred, i18n.T(loc, "bet.lock_auto_timer"))
 		return nil
 	}
 
 	if !bet.Active || bet.Paid {
-		respondLockEphemeral(s, i, deferred, "This bet is already locked or resolved.")
+		respondLockEphemeral(s, i, deferred, i18n.T(loc, "bet.lock_already"))
 		return nil
 	}
+	betService.LoadBetOptions(db, &bet)
 
 	creatorFooter := ""
 	if i.Message != nil {
@@ -126,11 +131,11 @@ func LockBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, 
 	locked, lockErr := betService.LockCustomBet(s, db, &bet, creatorFooter)
 	if lockErr != nil {
 		log.Printf("LockBet: error locking bet %d: %v", bet.ID, lockErr)
-		respondLockEphemeral(s, i, deferred, "Failed to lock this bet. Please try again.")
+		respondLockEphemeral(s, i, deferred, i18n.T(loc, "bet.lock_failed"))
 		return nil
 	}
 	if !locked {
-		respondLockEphemeral(s, i, deferred, "This bet is already locked or resolved.")
+		respondLockEphemeral(s, i, deferred, i18n.T(loc, "bet.lock_already"))
 		return nil
 	}
 

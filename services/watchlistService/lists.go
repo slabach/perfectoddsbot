@@ -159,8 +159,10 @@ func NormalizeMediaTypesInput(raw string) (string, error) {
 			clean = models.MediaTypeMovie
 		case "tv", "show", "shows", "series":
 			clean = models.MediaTypeTV
+		case "book", "books":
+			clean = models.MediaTypeBook
 		default:
-			return "", fmt.Errorf("unsupported media type `%s` (supported: movie, tv)", clean)
+			return "", fmt.Errorf("unsupported media type `%s` (supported: movie, tv, book)", clean)
 		}
 		if !seen[clean] {
 			seen[clean] = true

@@ -10,6 +10,7 @@ perfectOddsBot
 todo.md
 temp.md
 docs/*
+!docs/DISCORD_LISTINGS.md
 web/node_modules/
 api/dist/*
 !api/dist/.keep

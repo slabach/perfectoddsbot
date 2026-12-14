@@ -5,6 +5,7 @@ import (
 	"perfectOddsBot/models"
 	cardService "perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/cardService/cards"
+	"perfectOddsBot/services/common"
 	"strings"
 	"time"
 
@@ -83,6 +84,12 @@ func GetPortalPlayOptions(db *gorm.DB, s *discordgo.Session, guildID, userID str
 		CardName:        card.Name,
 		CardDescription: card.Description,
 		Choices:         []PortalChoice{},
+	}
+
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if err := db.Where("guild_id = ?", guildID).First(&guild).Error; err == nil {
+		guildPtr = &guild
 	}
 
 	switch cardID {
@@ -203,7 +210,7 @@ func GetPortalPlayOptions(db *gorm.DB, s *discordgo.Session, guildID, userID str
 			opts.Choices = append(opts.Choices, PortalChoice{
 				Value:    fmt.Sprintf("%d", r.EntryID),
 				Label:    r.Description,
-				Sublabel: entrySublabel(r),
+				Sublabel: entrySublabel(db, guildPtr, r),
 			})
 		}
 		opts.Prompt = prompt
@@ -265,7 +272,7 @@ func GetPortalPlayOptions(db *gorm.DB, s *discordgo.Session, guildID, userID str
 			opts.Choices = append(opts.Choices, PortalChoice{
 				Value:    fmt.Sprintf("%d", r.EntryID),
 				Label:    r.Description,
-				Sublabel: entrySublabel(r),
+				Sublabel: entrySublabel(db, guildPtr, r),
 			})
 		}
 		opts.Prompt = "Select one of your open bet entries:"
@@ -299,7 +306,7 @@ func GetPortalPlayOptions(db *gorm.DB, s *discordgo.Session, guildID, userID str
 			opts.Choices = append(opts.Choices, PortalChoice{
 				Value:    fmt.Sprintf("%d", r.EntryID),
 				Label:    r.Description,
-				Sublabel: entrySublabel(r),
+				Sublabel: entrySublabel(db, guildPtr, r),
 			})
 		}
 		opts.Prompt = prompt
@@ -329,7 +336,7 @@ func GetPortalPlayOptions(db *gorm.DB, s *discordgo.Session, guildID, userID str
 			opts.Choices = append(opts.Choices, PortalChoice{
 				Value:    fmt.Sprintf("%d", p.ID),
 				Label:    fmt.Sprintf("%d-leg parlay", len(p.ParlayEntries)),
-				Sublabel: fmt.Sprintf("Wager: %d pts", p.Amount),
+				Sublabel: fmt.Sprintf("Wager: %s", common.FormatCurrency(guildPtr, float64(p.Amount))),
 			})
 		}
 		if len(opts.Choices) == 0 {
@@ -344,15 +351,13 @@ func GetPortalPlayOptions(db *gorm.DB, s *discordgo.Session, guildID, userID str
 	}
 }
 
-func entrySublabel(r entryChoice) string {
-	pick := r.Option1
-	if r.Option == 2 {
-		pick = r.Option2
-	}
+func entrySublabel(db *gorm.DB, guild *models.Guild, r entryChoice) string {
+	pick := common.ResolveBetOptionLabel(db, r.BetID, r.Option, r.Option1, r.Option2)
+	amt := common.FormatCurrency(guild, float64(r.Amount))
 	if r.Spread != nil {
-		return fmt.Sprintf("Pick: %s (%+.1f) · %d pts", pick, *r.Spread, r.Amount)
+		return fmt.Sprintf("Pick: %s (%+.1f) · %s", pick, *r.Spread, amt)
 	}
-	return fmt.Sprintf("Pick: %s · %d pts", pick, r.Amount)
+	return fmt.Sprintf("Pick: %s · %s", pick, amt)
 }
 
 func commonNameFallback(db *gorm.DB, s *discordgo.Session, guildID, discordID string) string {
@@ -733,9 +738,12 @@ func currentPlayResult(db *gorm.DB, guildID, userID, msg string, fizzled bool, p
 	var user models.User
 	_ = db.Where("discord_id = ? AND guild_id = ?", userID, guildID).First(&user).Error
 	var guild models.Guild
-	_ = db.Where("guild_id = ?", guildID).First(&guild).Error
+	var guildPtr *models.Guild
+	if err := db.Where("guild_id = ?", guildID).First(&guild).Error; err == nil {
+		guildPtr = &guild
+	}
 	return &PortalPlayResult{
-		Message:       msg,
+		Message:       common.FormatCardCurrencyText(guildPtr, msg),
 		Fizzled:       fizzled,
 		PrivateReveal: reveal,
 		PointsDelta:   pointsDelta,

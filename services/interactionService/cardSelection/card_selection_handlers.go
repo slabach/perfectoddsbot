@@ -85,7 +85,7 @@ func HandlePettyTheftSelection(s *discordgo.Session, i *discordgo.InteractionCre
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -125,7 +125,7 @@ func HandleJesterSelection(s *discordgo.Session, i *discordgo.InteractionCreate,
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -165,7 +165,7 @@ func HandleBetFreezeSelection(s *discordgo.Session, i *discordgo.InteractionCrea
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -213,7 +213,7 @@ func HandleGrandLarcenySelection(s *discordgo.Session, i *discordgo.InteractionC
 			result.Message = fmt.Sprintf("Grand Larceny successful! <@%s> stole %.0f points from %s!", userID, result.PointsDelta, targetName)
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -253,7 +253,7 @@ func HandleTheGossipSelection(s *discordgo.Session, i *discordgo.InteractionCrea
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -293,7 +293,7 @@ func HandleDuelSelection(s *discordgo.Session, i *discordgo.InteractionCreate, d
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -333,7 +333,7 @@ func HandleTagSelection(s *discordgo.Session, i *discordgo.InteractionCreate, db
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -373,7 +373,7 @@ func HandleAlleyOopSelection(s *discordgo.Session, i *discordgo.InteractionCreat
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -491,7 +491,7 @@ func HandleTransferPortalSelection(s *discordgo.Session, i *discordgo.Interactio
 				return err
 			}
 		}
-		embed := BuildCardResultEmbed(card, result, drawer, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, drawer, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -531,7 +531,7 @@ func HandleBlindsideBlockSelection(s *discordgo.Session, i *discordgo.Interactio
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -642,7 +642,7 @@ func HandleBracketBusterSelection(s *discordgo.Session, i *discordgo.Interaction
 				return err
 			}
 		}
-		embed := BuildCardResultEmbed(card, result, drawer, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(&guild, card, result, drawer, targetUsername, guild.Pool)
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -681,7 +681,7 @@ func HandleBountyHunterSelection(s *discordgo.Session, i *discordgo.InteractionC
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -721,7 +721,7 @@ func HandleSocialDistancingSelection(s *discordgo.Session, i *discordgo.Interact
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -781,7 +781,7 @@ func HandleAntiAntiBetSelection(s *discordgo.Session, i *discordgo.InteractionCr
 			return fmt.Errorf("card not found")
 		}
 
-		embed := BuildCardResultEmbed(card, &models.CardResult{
+		embed := BuildCardResultEmbedForGuild(guild, card, &models.CardResult{
 			Message:     fmt.Sprintf("Anti-Anti-Bet active! <@%s> bet %.0f points that <@%s> will lose their next bet. If they lose, they'll get %.0f points at even odds (+100).", user.DiscordID, betAmount, targetUserID, betAmount*2),
 			PointsDelta: -betAmount,
 			PoolDelta:   0,
@@ -853,7 +853,7 @@ func HandleHostileTakeoverSelection(s *discordgo.Session, i *discordgo.Interacti
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, drawerAfter, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, drawerAfter, targetUsername, guild.Pool)
 
 		embed.Fields = []*discordgo.MessageEmbedField{
 			{
@@ -943,7 +943,7 @@ func HandleJusticeSelection(s *discordgo.Session, i *discordgo.InteractionCreate
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -983,7 +983,7 @@ func HandleTheLoversSelection(s *discordgo.Session, i *discordgo.InteractionCrea
 			return err
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(guild, card, result, user, targetUsername, guild.Pool)
 
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,

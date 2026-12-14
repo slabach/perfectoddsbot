@@ -199,6 +199,16 @@ func HandleCardBetSelection(s *discordgo.Session, i *discordgo.InteractionCreate
 			return err
 		}
 
+		if cardID == cards.UnoReverseCardID {
+			isTwo, twoErr := cardService.IsTwoOptionBet(tx, bet.ID)
+			if twoErr != nil {
+				return twoErr
+			}
+			if !isTwo {
+				return fmt.Errorf("uno reverse requires two options")
+			}
+		}
+
 		var betEntry models.BetEntry
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("bet_id = ? AND user_id = ? AND deleted_at IS NULL", bet.ID, user.ID).
@@ -225,7 +235,7 @@ func HandleCardBetSelection(s *discordgo.Session, i *discordgo.InteractionCreate
 			return err
 		}
 
-		embed := cardSelection.BuildCardResultEmbed(card, &models.CardResult{
+		embed := cardSelection.BuildCardResultEmbedForGuild(guild, card, &models.CardResult{
 			Message:     fmt.Sprintf("<@%s> has the Uno Reverse card active! If they lose on '%s', they win (and vice versa)!", user.DiscordID, bet.Description),
 			PointsDelta: 0,
 			PoolDelta:   0,
@@ -240,6 +250,16 @@ func HandleCardBetSelection(s *discordgo.Session, i *discordgo.InteractionCreate
 	})
 
 	if err != nil {
+		if err.Error() == "uno reverse requires two options" {
+			cardService.UnmarkSelectorUsed(customID)
+			return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Content: "Uno Reverse can only be used on 2-option bets.",
+					Flags:   discordgo.MessageFlagsEphemeral,
+				},
+			})
+		}
 		if err.Error() == "selected bet is no longer eligible" {
 			cardService.UnmarkSelectorUsed(customID)
 			return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
@@ -393,7 +413,7 @@ func HandleCardOptionSelection(s *discordgo.Session, i *discordgo.InteractionCre
 				return fmt.Errorf("invalid option ID for The Wheel of Fortune")
 			}
 
-			embed := cardSelection.BuildCardResultEmbed(card, result, user, "", guild.Pool)
+			embed := cardSelection.BuildCardResultEmbedForGuild(guild, card, result, user, "", guild.Pool)
 			return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 				Type: discordgo.InteractionResponseChannelMessageWithSource,
 				Data: &discordgo.InteractionResponseData{
@@ -411,7 +431,7 @@ func HandleCardOptionSelection(s *discordgo.Session, i *discordgo.InteractionCre
 				}
 			}
 
-			embed := cardSelection.BuildCardResultEmbed(card, &models.CardResult{
+			embed := cardSelection.BuildCardResultEmbedForGuild(guild, card, &models.CardResult{
 				Message:     fmt.Sprintf("<@%s> chose 'No'. The card fizzles out and is not added to their inventory.", user.DiscordID),
 				PointsDelta: 0,
 				PoolDelta:   0,
@@ -425,7 +445,7 @@ func HandleCardOptionSelection(s *discordgo.Session, i *discordgo.InteractionCre
 			})
 		}
 
-		embed := cardSelection.BuildCardResultEmbed(card, &models.CardResult{
+		embed := cardSelection.BuildCardResultEmbedForGuild(guild, card, &models.CardResult{
 			Message:     fmt.Sprintf("<@%s> chose 'Yes'! The Gambler has been added to their inventory. Their next bet resolution has a 50/50 chance to double their win or loss.", user.DiscordID),
 			PointsDelta: 0,
 			PoolDelta:   0,
@@ -609,7 +629,7 @@ func HandlePlayCardBetSelection(s *discordgo.Session, i *discordgo.InteractionCr
 		return fmt.Errorf("error getting guild info: %v", err)
 	}
 
-	embed := cardSelection.BuildCardResultEmbed(card, &models.CardResult{
+	embed := cardSelection.BuildCardResultEmbedForGuild(guild, card, &models.CardResult{
 		Message:     fmt.Sprintf("You cancelled your bet: **%s** and received a refund of **%d** points.", bet.Description, refundAmount),
 		PointsDelta: float64(refundAmount),
 		PoolDelta:   0,

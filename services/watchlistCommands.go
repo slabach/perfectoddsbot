@@ -1,6 +1,10 @@
 package services
 
-import "github.com/bwmarrin/discordgo"
+import (
+	"perfectOddsBot/services/i18n"
+
+	"github.com/bwmarrin/discordgo"
+)
 
 func floatPtr(v float64) *float64 {
 	return &v
@@ -17,17 +21,20 @@ func buildWatchlistApplicationCommand() *discordgo.ApplicationCommand {
 	viewTypeChoices := []*discordgo.ApplicationCommandOptionChoice{
 		{Name: "Movies", Value: "movie"},
 		{Name: "TV Shows", Value: "tv"},
+		{Name: "Books", Value: "book"},
 		{Name: "All Types", Value: "all"},
 	}
 
 	return &discordgo.ApplicationCommand{
-		Name:        "watchlist",
-		Description: "Browse, add, rate, spin, and manage server watchlists",
+		Name:                     "watchlist",
+		Description:              "Browse, add, rate, spin, and manage server watchlists",
+		DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.watchlist.desc"),
 		Options: []*discordgo.ApplicationCommandOption{
 			{
-				Type:        discordgo.ApplicationCommandOptionSubCommand,
-				Name:        "view",
-				Description: "Browse and filter a server watchlist or your personal watchlist",
+				Type:                     discordgo.ApplicationCommandOptionSubCommand,
+				Name:                     "view",
+				Description:              "Browse and filter a server watchlist or your personal watchlist",
+				DescriptionLocalizations: i18n.OptionDescriptionLocalizations("cmd.watchlist_view.desc"),
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Type:         discordgo.ApplicationCommandOptionString,
@@ -60,9 +67,10 @@ func buildWatchlistApplicationCommand() *discordgo.ApplicationCommand {
 				},
 			},
 			{
-				Type:        discordgo.ApplicationCommandOptionSubCommand,
-				Name:        "add",
-				Description: "Add a movie or TV show by title search, IMDb link",
+				Type:                     discordgo.ApplicationCommandOptionSubCommand,
+				Name:                     "add",
+				Description:              "Add a movie or TV show by title search, IMDb link",
+				DescriptionLocalizations: i18n.OptionDescriptionLocalizations("cmd.watchlist_add.desc"),
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Type:         discordgo.ApplicationCommandOptionString,
@@ -87,9 +95,10 @@ func buildWatchlistApplicationCommand() *discordgo.ApplicationCommand {
 				},
 			},
 			{
-				Type:        discordgo.ApplicationCommandOptionSubCommand,
-				Name:        "remove",
-				Description: "Remove an item from a watchlist (your own picks, or any for admins)",
+				Type:                     discordgo.ApplicationCommandOptionSubCommand,
+				Name:                     "remove",
+				Description:              "Remove an item from a watchlist (your own picks, or any for admins)",
+				DescriptionLocalizations: i18n.OptionDescriptionLocalizations("cmd.watchlist_remove.desc"),
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Type:         discordgo.ApplicationCommandOptionString,
@@ -108,9 +117,10 @@ func buildWatchlistApplicationCommand() *discordgo.ApplicationCommand {
 				},
 			},
 			{
-				Type:        discordgo.ApplicationCommandOptionSubCommand,
-				Name:        "rate",
-				Description: "⭐ Rate a title (1.0–10.0) and leave an optional mini-review",
+				Type:                     discordgo.ApplicationCommandOptionSubCommand,
+				Name:                     "rate",
+				Description:              "⭐ Rate a title (1.0–10.0) and leave an optional mini-review",
+				DescriptionLocalizations: i18n.OptionDescriptionLocalizations("cmd.watchlist_rate.desc"),
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Type:         discordgo.ApplicationCommandOptionString,
@@ -129,9 +139,10 @@ func buildWatchlistApplicationCommand() *discordgo.ApplicationCommand {
 				},
 			},
 			{
-				Type:        discordgo.ApplicationCommandOptionSubCommand,
-				Name:        "spin",
-				Description: "Wheel spin to pick the next title (Admin for server lists)",
+				Type:                     discordgo.ApplicationCommandOptionSubCommand,
+				Name:                     "spin",
+				Description:              "Wheel spin to pick the next title (Admin for server lists)",
+				DescriptionLocalizations: i18n.OptionDescriptionLocalizations("cmd.watchlist_spin.desc"),
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Type:         discordgo.ApplicationCommandOptionString,
@@ -143,9 +154,69 @@ func buildWatchlistApplicationCommand() *discordgo.ApplicationCommand {
 				},
 			},
 			{
-				Type:        discordgo.ApplicationCommandOptionSubCommand,
-				Name:        "poll",
-				Description: "📊 Start an interactive watchlist poll or quick check - ADMIN ONLY",
+				Type:                     discordgo.ApplicationCommandOptionSubCommand,
+				Name:                     "boost",
+				Description:              "⚡ Use a Store Wheel Boost Ticket to increase a queued title's spin odds",
+				DescriptionLocalizations: i18n.OptionDescriptionLocalizations("cmd.watchlist_boost.desc"),
+				Options: []*discordgo.ApplicationCommandOption{
+					{
+						Type:         discordgo.ApplicationCommandOptionString,
+						Name:         "item",
+						Description:  "Queued title to boost",
+						Required:     true,
+						Autocomplete: true,
+					},
+					{
+						Type:         discordgo.ApplicationCommandOptionString,
+						Name:         "list",
+						Description:  "Server list (optional if item chosen via autocomplete)",
+						Required:     false,
+						Autocomplete: true,
+					},
+				},
+			},
+			{
+				Type:                     discordgo.ApplicationCommandOptionSubCommand,
+				Name:                     "progress",
+				Description:              "📖 Log your reading progress on a Book Club pick",
+				DescriptionLocalizations: i18n.OptionDescriptionLocalizations("cmd.watchlist_progress.desc"),
+				Options: []*discordgo.ApplicationCommandOption{
+					{
+						Type:         discordgo.ApplicationCommandOptionString,
+						Name:         "item",
+						Description:  "Book title",
+						Required:     true,
+						Autocomplete: true,
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionInteger,
+						Name:        "page",
+						Description: "Current page number",
+						Required:    false,
+						MinValue:    floatPtr(0),
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionInteger,
+						Name:        "chapter",
+						Description: "Current chapter number",
+						Required:    false,
+						MinValue:    floatPtr(0),
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionInteger,
+						Name:        "percent",
+						Description: "Percent read (0–100)",
+						Required:    false,
+						MinValue:    floatPtr(0),
+						MaxValue:    100,
+					},
+				},
+			},
+			{
+				Type:                     discordgo.ApplicationCommandOptionSubCommand,
+				Name:                     "poll",
+				Description:              "📊 Start an interactive watchlist poll or quick check - ADMIN ONLY",
+				DescriptionLocalizations: i18n.OptionDescriptionLocalizations("cmd.watchlist_poll.desc"),
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Type:         discordgo.ApplicationCommandOptionString,

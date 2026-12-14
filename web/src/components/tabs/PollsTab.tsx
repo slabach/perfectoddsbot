@@ -73,7 +73,7 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
 
   const handleSpin = async (targetList: WatchlistList) => {
     const ok = await confirmDialog({
-      eyebrow: 'Movie Club Wheel Spin',
+      eyebrow: 'Watchlist Wheel Spin',
       title: `Spin "${targetList.Name}"?`,
       message: `Pick a random unwatched title from "${targetList.Name}", mark it as Now Watching, and announce the winner in Discord.`,
       confirmLabel: 'Spin Wheel',
@@ -178,7 +178,7 @@ export const PollsTab: React.FC<Props> = ({ guildId, isAdmin }) => {
       <section className="pf-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h3 className="pf-display text-base font-bold mt-0.5">Movie Club Wheel Spin</h3>
+            <h3 className="pf-display text-base font-bold mt-0.5">Watchlist Wheel Spin</h3>
             <p className="text-xs text-[var(--pf-muted)] mt-1">
               Picks a random unwatched title with equal odds, marks it as Now Watching, and announces the winner in Discord.
             </p>

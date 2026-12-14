@@ -136,6 +136,10 @@ func TestApplySpinSelection_SQLMock(t *testing.T) {
 	}
 
 	mock.ExpectBegin()
+	// 0. Lock list row
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `watchlist_lists`")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "spin_count", "is_personal"}).
+			AddRow(10, 0, false))
 	// 1. Find prior watching items on list 10
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `watchlist_items`")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "title", "status"}).
@@ -143,12 +147,19 @@ func TestApplySpinSelection_SQLMock(t *testing.T) {
 	// 2. Graduate prior watching items to watched
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE `watchlist_items` SET")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	// 2b. Lock winner row
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `watchlist_items`")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "list_id", "title", "status"}).
+			AddRow(55, 10, "Dune", models.WatchlistStatusUnwatched))
 	// 3. Promote winner to watching
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE `watchlist_items` SET")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	// 4. Update list last_spun_at and next_spin_at
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE `watchlist_lists` SET")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	// 5. Consume unconsumed spin boosts on the list
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE `watchlist_spin_boosts` SET")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
 	graduated, err := ApplySpinSelection(gormDB, list, winner, now)

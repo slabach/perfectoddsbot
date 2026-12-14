@@ -13,13 +13,16 @@ import {
   Search,
   Sparkles,
   Ticket,
+  Trash2,
   Trophy,
 } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { handleExternalLinkClick } from '../../discordActivity';
+import { useTranslation } from '../../i18n';
 import {
   BetCategory,
   BetDTO,
+  BetOptionDTO,
   MyBetsResponse,
   ParlayTicketDTO,
   PremiumStatus,
@@ -30,6 +33,7 @@ import {
   WatchlistItem,
 } from '../../types';
 import { MAX_PARLAY_LEGS, calculateSinglePayout, formatAmericanOdds } from '../../utils/parlayMath';
+import { CurrencyConfig, formatCurrency } from '../../utils/currency';
 import { BetSlip, SlipReceipt } from '../BetSlip';
 import { MyBetsPanel, TicketStatusFilter, TicketTypeFilter } from '../MyBetsPanel';
 import { useConfirm } from '../ConfirmDialog';
@@ -109,10 +113,28 @@ interface Props {
   canCreateCustomBets?: boolean;
   canManageAllCustomBets?: boolean;
   currentUserId?: string;
+  currency?: CurrencyConfig;
 }
 
 function sportOptionKey(g: SportsGameOption): string {
   return g.competitionId ? `${g.gameId}:${g.competitionId}` : g.gameId;
+}
+
+function equalOddsForCount(n: number): number {
+  if (n <= 2) return -110;
+  const raw = (n / 1.05 - 1) * 100;
+  const rounded = Math.floor(raw / 5) * 5;
+  return Math.max(100, rounded);
+}
+
+function getBetSides(bet: BetDTO): BetOptionDTO[] {
+  if (bet.options && bet.options.length >= 2) {
+    return bet.options;
+  }
+  return [
+    { optionNumber: 1, label: bet.option1, odds: bet.odds1, betCount: bet.betsOption1 },
+    { optionNumber: 2, label: bet.option2, odds: bet.odds2, betCount: bet.betsOption2 },
+  ];
 }
 
 function sportDisplayLabel(sport: string): string {
@@ -147,7 +169,9 @@ export const BettingTab: React.FC<Props> = ({
   canCreateCustomBets = isAdmin,
   canManageAllCustomBets = isAdmin,
   currentUserId = '',
+  currency,
 }) => {
+  const { t } = useTranslation();
   const canCreateCustom = isAdmin || canCreateCustomBets;
   const confirmDialog = useConfirm();
   const toast = useToast();
@@ -201,16 +225,17 @@ export const BettingTab: React.FC<Props> = ({
   const [selectedSportsGameId, setSelectedSportsGameId] = useState('');
   const [postingSportsBet, setPostingSportsBet] = useState<'ats' | 'moneyline' | null>(null);
 
-  // Custom bet form
+  // Custom bet form (2 to 10 options; 3+ options require Pro)
   const [desc, setDesc] = useState('');
-  const [opt1, setOpt1] = useState('');
-  const [opt2, setOpt2] = useState('');
-  const [odds1, setOdds1] = useState('-110');
-  const [odds2, setOdds2] = useState('-110');
+  const [customOptions, setCustomOptions] = useState<Array<{ label: string; odds: string }>>([
+    { label: '', odds: '-110' },
+    { label: '', odds: '-110' },
+  ]);
   const [customAutoLockPreset, setCustomAutoLockPreset] = useState('none');
   const [customAutoLockHours, setCustomAutoLockHours] = useState('48');
   const [customAutoLockDateTime, setCustomAutoLockDateTime] = useState('');
   const [lockingBetId, setLockingBetId] = useState<number | null>(null);
+  const [selectedResolveOptions, setSelectedResolveOptions] = useState<Record<number, number>>({});
 
   useEffect(() => {
     if ((!isAdmin || !watchlistExpansion) && createMode === 'rating-ou') {
@@ -415,7 +440,7 @@ export const BettingTab: React.FC<Props> = ({
 
       const allItems = itemsRes.items || [];
       setWatchlistItems(allItems);
-      if (isAdmin && allItems.length > 0 && selectedItemId === 0) {
+      if (isAdmin && allItems.length > 0 && (selectedItemId === 0 || !allItems.some((it) => it.ID === selectedItemId))) {
         const defaultPick = allItems.find((it) => it.Status === 'watching') || allItems[0];
         setSelectedItemId(defaultPick.ID);
         setRatingLine(defaultPick.ExternalRating > 0 ? defaultPick.ExternalRating.toFixed(1) : '');
@@ -486,13 +511,29 @@ export const BettingTab: React.FC<Props> = ({
   const handleCreateCustom = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    const cleanedOpts = customOptions.map((o) => ({
+      label: o.label.trim(),
+      odds: parseInt(o.odds, 10) || -110,
+    }));
+    if (cleanedOpts.length < 2 || cleanedOpts.length > 10) {
+      toast.error('Custom bets must have between 2 and 10 options.');
+      return;
+    }
+    if (cleanedOpts.some((o) => !o.label)) {
+      toast.error('Please fill in a label for every option.');
+      return;
+    }
+
     const payload: Record<string, any> = {
-      description: desc,
-      option1: opt1,
-      option2: opt2,
-      odds1: parseInt(odds1, 10) || -110,
-      odds2: parseInt(odds2, 10) || -110,
+      description: desc.trim(),
+      option1: cleanedOpts[0].label,
+      option2: cleanedOpts[1].label,
+      odds1: cleanedOpts[0].odds,
+      odds2: cleanedOpts[1].odds,
     };
+    if (cleanedOpts.length >= 3) {
+      payload.options = cleanedOpts;
+    }
 
     if (customAutoLockPreset === 'datetime') {
       const parsed = new Date(customAutoLockDateTime);
@@ -528,8 +569,10 @@ export const BettingTab: React.FC<Props> = ({
         body: JSON.stringify(payload),
       });
       setDesc('');
-      setOpt1('');
-      setOpt2('');
+      setCustomOptions([
+        { label: '', odds: '-110' },
+        { label: '', odds: '-110' },
+      ]);
       setCustomAutoLockPreset('none');
       setCustomAutoLockDateTime('');
       toast.success(
@@ -622,9 +665,12 @@ export const BettingTab: React.FC<Props> = ({
     );
   };
 
-  const handleToggleSlipPick = (bet: BetDTO, option: 1 | 2) => {
+  const handleToggleSlipPick = (bet: BetDTO, option: number) => {
     if (!isBetOpen(bet)) return;
     setSlipReceipt(null);
+    const sides = getBetSides(bet);
+    const pickedSide = sides.find((s) => s.optionNumber === option) || sides[0];
+    const isMulti = sides.length >= 3;
     const alreadyInSlip = slipLegs.some((l) => l.betId === bet.id);
     if (!alreadyInSlip && slipLegs.length >= MAX_PARLAY_LEGS) {
       toast.warning(`You can combine at most ${MAX_PARLAY_LEGS} legs on a single slip.`);
@@ -637,14 +683,15 @@ export const BettingTab: React.FC<Props> = ({
           // Clicking the same tile removes it from the slip
           return prev.filter((l) => l.betId !== bet.id);
         }
-        // Clicking the opposing side swaps the pick in place
+        // Clicking a different side swaps the pick in place
         return prev.map((l) =>
           l.betId === bet.id
             ? {
                 ...l,
                 option,
-                optionName: option === 1 ? bet.option1 : bet.option2,
-                odds: option === 1 ? bet.odds1 : bet.odds2,
+                optionName: pickedSide.label,
+                odds: pickedSide.odds,
+                isMultiOption: isMulti,
               }
             : l
         );
@@ -657,10 +704,11 @@ export const BettingTab: React.FC<Props> = ({
         {
           betId: bet.id,
           option,
-          optionName: option === 1 ? bet.option1 : bet.option2,
-          odds: option === 1 ? bet.odds1 : bet.odds2,
+          optionName: pickedSide.label,
+          odds: pickedSide.odds,
           description: bet.description,
           betType: classifyBet(bet),
+          isMultiOption: isMulti,
         },
       ];
     });
@@ -705,14 +753,14 @@ export const BettingTab: React.FC<Props> = ({
   };
 
   const handlePlaceStraightBets = async (
-    wagers: Array<{ betId: number; option: 1 | 2; amount: number }>
+    wagers: Array<{ betId: number; option: number; amount: number }>
   ): Promise<boolean> => {
     setSlipSubmitting(true);
+    let latestPoints = userPoints;
+    const placedIds = new Set<number>();
     try {
-      let latestPoints = userPoints;
       let totalWagered = 0;
       let totalPotential = 0;
-      const placedIds = new Set<number>();
       const receiptLegs: SlipReceipt['legs'] = [];
 
       for (const w of wagers) {
@@ -751,16 +799,24 @@ export const BettingTab: React.FC<Props> = ({
       await Promise.all([load(true), loadMyBets(true)]);
       return true;
     } catch (err: any) {
-      toast.error(err.message || 'Failed to place wager');
-      await load(true);
+      if (placedIds.size > 0) {
+        setUserPoints(latestPoints);
+        setSlipLegs((prev) => prev.filter((l) => !placedIds.has(l.betId)));
+        toast.error(`Placed ${placedIds.size} bet(s), but failed on remaining: ${err.message || 'Unknown error'}`);
+        await Promise.all([load(true), loadMyBets(true)]);
+      } else {
+        toast.error(err.message || 'Failed to place wager');
+        await load(true);
+      }
       return false;
     } finally {
       setSlipSubmitting(false);
     }
   };
 
-  const handleResolve = async (bet: BetDTO, winningOption: 1 | 2) => {
-    const label = winningOption === 1 ? bet.option1 : bet.option2;
+  const handleResolve = async (bet: BetDTO, winningOption: number) => {
+    const sides = getBetSides(bet);
+    const label = sides.find((s) => s.optionNumber === winningOption)?.label || `Option ${winningOption}`;
     const ok = await confirmDialog({
       eyebrow: 'Resolve Bet',
       title: `Pay Out "${label}"?`,
@@ -774,7 +830,7 @@ export const BettingTab: React.FC<Props> = ({
         method: 'POST',
         body: JSON.stringify({ winningOption }),
       });
-      toast.success(`Resolved "${bet.description}" — Winner: ${label} (Total payout: ${res.totalPayout} pts).`);
+      toast.success(`Resolved "${bet.description}" — Winner: ${label} (Total payout: ${formatCurrency(res.totalPayout, currency)}).`);
       setMyBetsLoaded(false);
       load(true);
     } catch (err: any) {
@@ -805,7 +861,7 @@ export const BettingTab: React.FC<Props> = ({
         );
       } else {
         toast.success(
-          `Auto-resolved! Server avg ${res.averageRating.toFixed(1)}/10 (${res.ratingCount} ratings) → Winner: ${res.winner} (Payout: ${res.totalPayout} pts).`
+          `Auto-resolved! Server avg ${res.averageRating.toFixed(1)}/10 (${res.ratingCount} ratings) → Winner: ${res.winner} (Payout: ${formatCurrency(res.totalPayout, currency)}).`
         );
       }
       setMyBetsLoaded(false);
@@ -842,7 +898,7 @@ export const BettingTab: React.FC<Props> = ({
   }, [myParlays, myStraightBets]);
 
   const slipMap = useMemo(() => {
-    const m = new Map<number, 1 | 2>();
+    const m = new Map<number, number>();
     for (const l of slipLegs) {
       m.set(l.betId, l.option);
     }
@@ -882,10 +938,10 @@ export const BettingTab: React.FC<Props> = ({
       if (boardCategory !== 'all' && cat !== boardCategory) return false;
       if (!q) return true;
       if (String(bet.id) === qId) return true;
+      const sides = getBetSides(bet);
       return (
         bet.description.toLowerCase().includes(q) ||
-        bet.option1.toLowerCase().includes(q) ||
-        bet.option2.toLowerCase().includes(q)
+        sides.some((s) => s.label.toLowerCase().includes(q))
       );
     });
   }, [bets, boardSearch, boardStatus, boardCategory]);
@@ -901,7 +957,7 @@ export const BettingTab: React.FC<Props> = ({
           <div className="min-w-0">
             <div className="pf-micro text-[var(--pf-muted)]">Your Balance</div>
             <div className="text-base sm:text-lg font-bold font-mono leading-tight truncate">
-              {userPoints.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} pts
+              {formatCurrency(userPoints, currency)}
             </div>
           </div>
         </div>
@@ -1502,16 +1558,134 @@ export const BettingTab: React.FC<Props> = ({
             <form onSubmit={handleCreateCustom} className="space-y-3">
               <input
                 required
+                maxLength={250}
                 value={desc}
                 onChange={(e) => setDesc(e.target.value)}
                 placeholder="Bet description (e.g., Who wins trivia night?)"
                 className="pf-input w-full px-3 py-2 text-sm"
               />
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
-                <input required value={opt1} onChange={(e) => setOpt1(e.target.value)} placeholder="Option 1" className="pf-input px-3 py-2 text-sm" />
-                <input value={odds1} onChange={(e) => setOdds1(e.target.value)} placeholder="Odds 1 (-110)" className="pf-input px-3 py-2 text-sm" />
-                <input required value={opt2} onChange={(e) => setOpt2(e.target.value)} placeholder="Option 2" className="pf-input px-3 py-2 text-sm" />
-                <input value={odds2} onChange={(e) => setOdds2(e.target.value)} placeholder="Odds 2 (-110)" className="pf-input px-3 py-2 text-sm" />
+
+              <div className="space-y-2">
+                {customOptions.map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <span className="text-xs font-mono text-[var(--pf-muted)] w-5 text-right shrink-0">
+                      {idx + 1}.
+                    </span>
+                    <input
+                      required
+                      maxLength={75}
+                      value={opt.label}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomOptions((prev) =>
+                          prev.map((row, rIdx) => (rIdx === idx ? { ...row, label: val } : row))
+                        );
+                      }}
+                      placeholder={`Option ${idx + 1}`}
+                      className="pf-input flex-1 min-w-0 px-3 py-2 text-sm"
+                    />
+                    <input
+                      value={opt.odds}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomOptions((prev) =>
+                          prev.map((row, rIdx) => (rIdx === idx ? { ...row, odds: val } : row))
+                        );
+                      }}
+                      placeholder="Odds (-110)"
+                      className="pf-input w-24 sm:w-28 px-2.5 py-2 text-sm font-mono shrink-0"
+                    />
+                    {customOptions.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCustomOptions((prev) => prev.filter((_, rIdx) => rIdx !== idx))
+                        }
+                        title="Remove option"
+                        className="p-2 rounded-md border border-red-300 dark:border-red-500/40 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 pl-7">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {premiumEnabled ? (
+                      customOptions.length < 10 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextCount = customOptions.length + 1;
+                            const preset = equalOddsForCount(nextCount);
+                            const presetStr = preset > 0 ? `+${preset}` : String(preset);
+                            setCustomOptions((prev) => [...prev, { label: '', odds: presetStr }]);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 text-[var(--pf-text)] cursor-pointer transition"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-primary-600 dark:text-primary-400" />
+                          Add Option ({customOptions.length}/10)
+                        </button>
+                      )
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled
+                          title="Multi-option bets (3-10 outcomes) require PerfectOdds Pro"
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] text-[var(--pf-muted)] opacity-75 cursor-not-allowed"
+                        >
+                          <Lock className="w-3 h-3" />
+                          + Add Option
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-primary-100 dark:bg-primary-500/20 text-primary-800 dark:text-primary-200 border border-primary-300 dark:border-primary-500/40">
+                            Pro
+                          </span>
+                        </button>
+                        {isAdmin && premiumTrialAvailable ? (
+                          <button
+                            type="button"
+                            disabled={startingTrial}
+                            onClick={() => void handleStartTrial()}
+                            className="inline-flex items-center gap-1 rounded-md bg-pf-win hover:bg-green-700 text-white text-[11px] font-semibold px-2.5 py-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            {startingTrial ? 'Activating...' : 'Start 14-Day Free Trial'}
+                          </button>
+                        ) : (
+                          <a
+                            href={BOT_STORE_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => handleExternalLinkClick(e, BOT_STORE_URL)}
+                            className="inline-flex items-center gap-1 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-[11px] font-semibold px-2.5 py-1.5 transition"
+                          >
+                            Upgrade to Pro <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    )}
+
+                    {customOptions.length >= 3 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const eq = equalOddsForCount(customOptions.length);
+                          const eqStr = eq > 0 ? `+${eq}` : String(eq);
+                          setCustomOptions((prev) => prev.map((o) => ({ ...o, odds: eqStr })));
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-md border border-secondary-300 dark:border-secondary-500/40 bg-secondary-100 dark:bg-secondary-500/20 text-secondary-800 dark:text-secondary-200 hover:opacity-90 cursor-pointer transition"
+                      >
+                        Equal Odds ({formatOdds(equalOddsForCount(customOptions.length))})
+                      </button>
+                    )}
+                  </div>
+                  {customOptions.length >= 3 && (
+                    <span className="text-[11px] text-[var(--pf-muted)]">
+                      edit any option&apos;s odds individually
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
                 <div className="space-y-1.5 w-full sm:w-auto">
@@ -1574,7 +1748,7 @@ export const BettingTab: React.FC<Props> = ({
                   type="submit"
                   className="w-full sm:w-auto justify-center shrink-0 inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-4 py-2.5 cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" /> Create &amp; Post to Discord
+                  <Plus className="w-4 h-4" /> {t('betting.createPost')}
                 </button>
               </div>
             </form>
@@ -1597,7 +1771,7 @@ export const BettingTab: React.FC<Props> = ({
               }`}
             >
               <Layers className="w-4 h-4 shrink-0" />
-              <span>Odds Board</span>
+              <span>{t('betting.oddsBoard')}</span>
               <span
                 className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
                   boardView === 'board'
@@ -1618,7 +1792,7 @@ export const BettingTab: React.FC<Props> = ({
               }`}
             >
               <Ticket className="w-4 h-4 shrink-0" />
-              <span>My Bets</span>
+              <span>{t('betting.myBets')}</span>
               <span
                 className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold ${
                   boardView === 'my-bets'
@@ -1641,7 +1815,7 @@ export const BettingTab: React.FC<Props> = ({
             className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] hover:border-primary-500 px-2.5 py-1.5 text-xs font-semibold text-[var(--pf-muted)] hover:text-[var(--pf-text)] transition cursor-pointer shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing || loading || myBetsLoading ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Refresh</span>
+            <span className="hidden sm:inline">{t('betting.refresh')}</span>
           </button>
         </div>
 
@@ -1654,16 +1828,16 @@ export const BettingTab: React.FC<Props> = ({
                 <input
                   value={boardSearch}
                   onChange={(e) => setBoardSearch(e.target.value)}
-                  placeholder="Search teams, matchups, options, or #ID..."
+                  placeholder={t('betting.searchPlaceholder')}
                   className="pf-input w-full pl-8 pr-3 py-2 text-xs sm:text-sm"
                 />
               </div>
               <div className="grid grid-cols-2 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card)] p-0.5 text-xs shrink-0">
                 {([
-                  ['open', `Open (${openBetsCount})`],
-                  ['locked', `Locked (${lockedBetsCount})`],
-                  ['resolved', `Resolved (${resolvedBetsCount})`],
-                  ['all', 'All'],
+                  ['open', `${t('betting.statusOpen')} (${openBetsCount})`],
+                  ['locked', `${t('betting.statusLocked')} (${lockedBetsCount})`],
+                  ['resolved', `${t('betting.statusResolved')} (${resolvedBetsCount})`],
+                  ['all', t('betting.statusAll')],
                 ] as Array<['open' | 'locked' | 'resolved' | 'all', string]>).map(([val, label]) => (
                   <button
                     key={val}
@@ -1723,9 +1897,9 @@ export const BettingTab: React.FC<Props> = ({
           <div className="p-3 sm:px-4 bg-[var(--pf-card-alt)]/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div className="grid grid-cols-3 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card)] p-0.5 text-xs">
               {([
-                ['open', `Open (${myBetsCounts.open})`],
-                ['settled', `Settled (${myBetsCounts.settled})`],
-                ['all', `All (${myBetsCounts.all})`],
+                ['open', `${t('betting.statusOpen')} (${myBetsCounts.open})`],
+                ['settled', `${t('betting.statusSettled')} (${myBetsCounts.settled})`],
+                ['all', `${t('betting.statusAll')} (${myBetsCounts.all})`],
               ] as Array<[TicketStatusFilter, string]>).map(([val, label]) => (
                 <button
                   key={val}
@@ -1744,9 +1918,9 @@ export const BettingTab: React.FC<Props> = ({
 
             <div className="grid grid-cols-3 sm:inline-flex rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card)] p-0.5 text-xs">
               {([
-                ['all', 'All Types'],
-                ['parlays', 'Parlays'],
-                ['straight', 'Straight'],
+                ['all', t('betting.allTypes')],
+                ['parlays', t('betting.parlays')],
+                ['straight', t('betting.straight')],
               ] as Array<[TicketTypeFilter, string]>).map(([val, label]) => (
                 <button
                   key={val}
@@ -1773,6 +1947,7 @@ export const BettingTab: React.FC<Props> = ({
           loading={myBetsLoading}
           statusFilter={myBetsStatus}
           typeFilter={myBetsType}
+          currency={currency}
           onJumpToBoard={() => setBoardView('board')}
         />
       ) : (
@@ -1845,7 +2020,7 @@ export const BettingTab: React.FC<Props> = ({
                                 : 'bg-amber-100 dark:bg-pf-heat/20 text-amber-800 dark:text-amber-300'
                             }`}
                           >
-                            {isOpen ? 'Open' : bet.paid ? 'Resolved' : 'Locked'}
+                            {isOpen ? t('betting.statusOpen') : bet.paid ? t('betting.statusResolved') : t('betting.statusLocked')}
                           </span>
                           {isRatingOU && (
                             <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-primary-500/15 text-primary-500 dark:text-primary-400">
@@ -1872,6 +2047,11 @@ export const BettingTab: React.FC<Props> = ({
                               Custom
                             </span>
                           )}
+                          {getBetSides(bet).length >= 3 && (
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-secondary-100 dark:bg-secondary-500/20 text-secondary-800 dark:text-secondary-200 border border-secondary-300 dark:border-secondary-500/40">
+                              {getBetSides(bet).length} Options
+                            </span>
+                          )}
                         </div>
                         <span className="text-xs text-[var(--pf-muted)] font-mono shrink-0">#{bet.id}</span>
                       </div>
@@ -1883,17 +2063,14 @@ export const BettingTab: React.FC<Props> = ({
 
                       {/* Clickable Sportsbook Odds Tiles */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {([
-                          { opt: 1 as const, label: bet.option1, odds: bet.odds1, count: bet.betsOption1 },
-                          { opt: 2 as const, label: bet.option2, odds: bet.odds2, count: bet.betsOption2 },
-                        ]).map((side) => {
-                          const isPicked = selectedOption === side.opt;
+                        {getBetSides(bet).map((side) => {
+                          const isPicked = selectedOption === side.optionNumber;
                           return (
                             <button
-                              key={side.opt}
+                              key={side.optionNumber}
                               type="button"
                               disabled={!isOpen}
-                              onClick={() => handleToggleSlipPick(bet, side.opt)}
+                              onClick={() => handleToggleSlipPick(bet, side.optionNumber)}
                               className={`group text-left rounded-lg border p-3 transition flex items-center justify-between gap-3 ${
                                 isOpen ? 'cursor-pointer' : 'cursor-default opacity-75'
                               } ${
@@ -1920,7 +2097,7 @@ export const BettingTab: React.FC<Props> = ({
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">
-                                  {side.count} wager{side.count === 1 ? '' : 's'}
+                                  {side.betCount} wager{side.betCount === 1 ? '' : 's'}
                                   {isPicked ? ' • In Slip' : isOpen ? ' • Tap to pick' : ''}
                                 </div>
                               </div>
@@ -1988,10 +2165,15 @@ export const BettingTab: React.FC<Props> = ({
                           )}
 
                           {bet.myEntries.length > 0 && (
-                            <div className="text-xs text-primary-500 dark:text-primary-400 font-medium">
+                            <div className="text-xs text-primary-700 dark:text-primary-400 font-medium">
                               Your wager{bet.myEntries.length > 1 ? 's' : ''}:{' '}
                               {bet.myEntries
-                                .map((e) => `${e.amount} pts on ${e.option === 1 ? bet.option1 : bet.option2}`)
+                                .map((e) => {
+                                  const lbl =
+                                    getBetSides(bet).find((s) => s.optionNumber === e.option)?.label ||
+                                    `Option ${e.option}`;
+                                  return `${formatCurrency(e.amount, currency)} on ${lbl}`;
+                                })
                                 .join(', ')}
                             </div>
                           )}
@@ -2029,32 +2211,70 @@ export const BettingTab: React.FC<Props> = ({
                                       Select winning option to resolve &amp; pay out:
                                     </div>
                                   )}
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <button
-                                      onClick={() => handleResolve(bet, 1)}
-                                      title={`Resolve Winner: ${bet.option1}`}
-                                      className={`min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition ${
-                                        isLocked
-                                          ? 'border-green-500/40 bg-green-500/5 hover:bg-green-500/15 text-green-700 dark:text-green-400 font-semibold'
-                                          : 'border-[var(--pf-border)] hover:border-green-500/50 text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400'
-                                      }`}
-                                    >
-                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                      <span className="truncate">Win: {bet.option1}</span>
-                                    </button>
-                                    <button
-                                      onClick={() => handleResolve(bet, 2)}
-                                      title={`Resolve Winner: ${bet.option2}`}
-                                      className={`min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition ${
-                                        isLocked
-                                          ? 'border-green-500/40 bg-green-500/5 hover:bg-green-500/15 text-green-700 dark:text-green-400 font-semibold'
-                                          : 'border-[var(--pf-border)] hover:border-green-500/50 text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400'
-                                      }`}
-                                    >
-                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                      <span className="truncate">Win: {bet.option2}</span>
-                                    </button>
-                                  </div>
+                                  {getBetSides(bet).length >= 3 ? (
+                                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                      <select
+                                        value={selectedResolveOptions[bet.id] || getBetSides(bet)[0].optionNumber}
+                                        onChange={(e) =>
+                                          setSelectedResolveOptions((prev) => ({
+                                            ...prev,
+                                            [bet.id]: Number(e.target.value),
+                                          }))
+                                        }
+                                        className="pf-input flex-1 px-2.5 py-1.5 text-xs"
+                                      >
+                                        {getBetSides(bet).map((s) => (
+                                          <option key={s.optionNumber} value={s.optionNumber}>
+                                            {s.optionNumber}. {s.label} ({formatOdds(s.odds)})
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleResolve(
+                                            bet,
+                                            selectedResolveOptions[bet.id] || getBetSides(bet)[0].optionNumber
+                                          )
+                                        }
+                                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md border text-xs cursor-pointer transition shrink-0 ${
+                                          isLocked
+                                            ? 'border-green-600/50 bg-green-100 dark:bg-green-500/15 hover:bg-green-200 dark:hover:bg-green-500/25 text-green-800 dark:text-green-300 font-semibold'
+                                            : 'border-[var(--pf-border)] hover:border-green-500/50 text-[var(--pf-muted)] hover:text-green-700 dark:hover:text-green-400 font-semibold'
+                                        }`}
+                                      >
+                                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                        Resolve Winner
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <button
+                                        onClick={() => handleResolve(bet, 1)}
+                                        title={`Resolve Winner: ${bet.option1}`}
+                                        className={`min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition ${
+                                          isLocked
+                                            ? 'border-green-500/40 bg-green-500/5 hover:bg-green-500/15 text-green-700 dark:text-green-400 font-semibold'
+                                            : 'border-[var(--pf-border)] hover:border-green-500/50 text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400'
+                                        }`}
+                                      >
+                                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                        <span className="truncate">Win: {bet.option1}</span>
+                                      </button>
+                                      <button
+                                        onClick={() => handleResolve(bet, 2)}
+                                        title={`Resolve Winner: ${bet.option2}`}
+                                        className={`min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition ${
+                                          isLocked
+                                            ? 'border-green-500/40 bg-green-500/5 hover:bg-green-500/15 text-green-700 dark:text-green-400 font-semibold'
+                                            : 'border-[var(--pf-border)] hover:border-green-500/50 text-[var(--pf-muted)] hover:text-green-600 dark:hover:text-green-400'
+                                        }`}
+                                      >
+                                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                        <span className="truncate">Win: {bet.option2}</span>
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -2075,6 +2295,7 @@ export const BettingTab: React.FC<Props> = ({
               receipt={slipReceipt}
               userPoints={userPoints}
               submitting={slipSubmitting}
+              currency={currency}
               onRemoveLeg={(betId) => setSlipLegs((prev) => prev.filter((l) => l.betId !== betId))}
               onClearAll={() => setSlipLegs([])}
               onDismissReceipt={() => setSlipReceipt(null)}

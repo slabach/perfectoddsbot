@@ -6,6 +6,7 @@ import (
 
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/cardService/cards"
+	"perfectOddsBot/services/common"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -483,8 +484,12 @@ func FinishSyndicateLoss(db *gorm.DB, user models.User, entry models.BetEntry, u
 }
 
 func BagmanNote(holderCut float64) string {
+	return BagmanNoteForGuild(nil, holderCut)
+}
+
+func BagmanNoteForGuild(guild *models.Guild, holderCut float64) string {
 	if holderCut <= 0 {
 		return ""
 	}
-	return fmt.Sprintf(" | Bagman's Cut: %.1f", holderCut)
+	return fmt.Sprintf(" | Bagman's Cut: %s", common.FormatCurrency(guild, holderCut))
 }

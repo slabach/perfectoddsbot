@@ -102,3 +102,26 @@ func TestGuildPremiumTrialAndOverrides(t *testing.T) {
 		t.Errorf("expected explicit mma sport to be returned")
 	}
 }
+
+func TestNormalizeGuildLanguage(t *testing.T) {
+	cases := map[string]string{
+		"":        "en-US",
+		"en":      "en-US",
+		"en-GB":   "en-US",
+		"ja":      "ja",
+		"ja-JP":   "ja",
+		"ko-KR":   "ko",
+		"es-419":  "es",
+		"pt":      "pt-BR",
+		"pt_PT":   "pt-BR",
+		"de-AT":   "de",
+		"fr-CA":   "fr",
+		"zh_Hant": "zh-TW",
+		"xx-XX":   "en-US",
+	}
+	for input, want := range cases {
+		if got := NormalizeGuildLanguage(input); got != want {
+			t.Errorf("NormalizeGuildLanguage(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

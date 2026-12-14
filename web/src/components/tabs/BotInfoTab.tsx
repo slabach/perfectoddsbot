@@ -6,16 +6,20 @@ import {
   Copy,
   ExternalLink,
   Film,
+  GitBranch,
+  Globe,
   Mail,
-  Plus,
   Search,
   Shield,
+  ShoppingBag,
   Sparkles,
   Terminal,
   Trophy,
+  Zap,
 } from 'lucide-react';
 import { handleExternalLinkClick } from '../../discordActivity';
 import { GuildOverview } from '../../types';
+import { formatCurrency } from '../../utils/currency';
 import { SUPPORT_EMAIL } from '../ContactModal';
 
 interface Props {
@@ -23,7 +27,7 @@ interface Props {
   onOpenContact?: () => void;
 }
 
-type CommandCategory = 'betting' | 'cards' | 'watchlist' | 'admin';
+type CommandCategory = 'betting' | 'economy' | 'cards' | 'watchlist' | 'admin';
 
 interface SlashCommandDoc {
   command: string;
@@ -38,31 +42,28 @@ interface ScheduleDoc {
   cadence: string;
   title: string;
   description: string;
-  module: 'premium' | 'cards' | 'watchlist';
+  module: 'core' | 'premium' | 'cards' | 'watchlist';
   season?: string;
 }
 
-const BOT_INVITE_URL = 'https://discord.com/oauth2/authorize?client_id=1277792972418711632';
 const BOT_DISCOVERY_URL = 'https://discord.com/discovery/applications/1277792972418711632';
+const BOT_STORE_URL = 'https://discord.com/discovery/applications/1277792972418711632/store';
+
+const PRO_PERKS: string[] = [
+  'Automated live sports lines, auto-locking & auto-payouts for NFL, NBA, MLB, NHL, EPL, UFC, CFB & CBB',
+  'Official Auto-Synced Playoff & March Madness brackets with live score advancement',
+  '16, 32 & 64-entrant Mega Brackets, Bracket Challenges & Overall Winner Futures',
+  'Multi-option custom bets (3–10 outcomes) for trivia, awards nights & group picks',
+  'Custom server currency name & emoji branding across Discord and the console',
+  'Unlimited Server Store catalog items (Role Rewards, Vouchers & Utilities)',
+  'Up to 25 Custom Server Cards mixed into /draw-card',
+];
 
 const SLASH_COMMANDS: SlashCommandDoc[] = [
-  // General & Betting
+  // Betting & Competitions
   {
     command: '/help',
-    description: 'Show all available commands and descriptions in Discord.',
-    category: 'betting',
-    ephemeral: true,
-  },
-  {
-    command: '/config',
-    description: 'Launch the Discord App or open the Web Portal to manage server settings, member points, team subscriptions, watchlists, and bets.',
-    category: 'admin',
-    adminOnly: false,
-    ephemeral: true,
-  },
-  {
-    command: '/my-points',
-    description: 'Display your current Server Points balance.',
+    description: 'Browse all available PerfectOddsBot commands by category inside Discord.',
     category: 'betting',
     ephemeral: true,
   },
@@ -74,32 +75,49 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
   },
   {
     command: '/leaderboard',
-    description: 'Display the top members on this server ranked by points.',
+    description: 'Display the top members on this server ranked by balance.',
     category: 'betting',
   },
   {
     command: '/my-bets',
-    description: 'View your active, unresolved wagers.',
-    category: 'betting',
-    ephemeral: true,
-  },
-  {
-    command: '/my-parlays',
-    description: 'View your open multi-leg parlays.',
+    description: 'View your active, unresolved straight bets and multi-leg parlays.',
     category: 'betting',
     ephemeral: true,
   },
   {
     command: '/create-parlay',
-    description: 'Combine multiple open bets into a single parlay with multiplied odds.',
+    description: 'Combine multiple open 2-option bets into a single parlay with multiplied odds.',
     category: 'betting',
   },
-  // Premium All-Sports
+  {
+    command: '/create-bet',
+    description: 'Create a custom wager with options, American odds, and an optional auto-lock timer (30m–90d). Admin-only by default; configurable in Server Settings.',
+    category: 'betting',
+  },
+  {
+    command: '/bracket',
+    description: 'Inspect an active Showdown, Player Tournament, or Official Sports bracket, vote, and open the Brackets tab.',
+    category: 'betting',
+    ephemeral: true,
+  },
+  {
+    command: '/competition status',
+    description: 'Check the active Points Competition, remaining countdown, and top 5 standings.',
+    category: 'betting',
+  },
+  {
+    command: '/competition start',
+    description: 'Start a timed Points Competition with optional start/end resets, tiebreak mode, and automatic winner role.',
+    category: 'betting',
+    adminOnly: true,
+  },
+  // Pro Automated Sports
   {
     command: '/sports-bet',
     description: 'Post a live spread or moneyline bet for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB to your server.',
     category: 'betting',
     premium: true,
+    ephemeral: true,
   },
   {
     command: '/sports-lines',
@@ -108,72 +126,68 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
     premium: true,
     ephemeral: true,
   },
+  // Economy, Store & Social
   {
-    command: '/list-cfb-games',
-    description: 'List this week’s College Football games and live spreads/moneylines (legacy alias).',
-    category: 'betting',
-    premium: true,
+    command: '/daily',
+    description: 'Claim your daily check-in reward and grow your consecutive streak.',
+    category: 'economy',
+  },
+  {
+    command: '/tip',
+    description: 'Send server currency directly to another member with 0% tax.',
+    category: 'economy',
+  },
+  {
+    command: '/duel',
+    description: 'Challenge a member to a 0%-rake Coin Flip, Dice High Roll, or Rock-Paper-Scissors wager duel.',
+    category: 'economy',
+  },
+  {
+    command: '/quests',
+    description: 'View your 3 personalized Weekly Quests (with 1 free weekly reroll) and claim rewards + Weekly Sweep Bonus.',
+    category: 'economy',
     ephemeral: true,
-  },
-  {
-    command: '/list-cbb-games',
-    description: 'List currently open College Basketball games and lines (legacy alias).',
-    category: 'betting',
-    premium: true,
-    ephemeral: true,
-  },
-  {
-    command: '/create-cfb-bet',
-    description: 'Post a College Football spread or moneyline bet to your server (legacy alias).',
-    category: 'betting',
-    premium: true,
-  },
-  {
-    command: '/create-cbb-bet',
-    description: 'Post a College Basketball spread or moneyline bet to your server (legacy alias).',
-    category: 'betting',
-    premium: true,
-  },
-  // Card Game
-  {
-    command: '/draw-card',
-    description: 'Draw a random card from the deck (cost scales per cycle and feeds the Server Pool).',
-    category: 'cards',
   },
   {
     command: '/store',
-    description: 'Purchase specific cards directly from the server card store.',
-    category: 'cards',
+    description: 'Browse the Server Store (Role Rewards, Custom Vouchers, Streak Freeze, Wheel Boost Tickets & Cards).',
+    category: 'economy',
     ephemeral: true,
   },
   {
     command: '/my-inventory',
-    description: 'View the automatic and playable cards currently in your hand.',
-    category: 'cards',
+    description: 'View your server balance, owned store items/vouchers, active boosters, and collectible cards.',
+    category: 'economy',
     ephemeral: true,
+  },
+  // Collectible Card Game
+  {
+    command: '/draw-card',
+    description: 'Draw a random card from enabled decks (+ Custom Server Cards if Pro); cost scales per cycle and feeds the Server Pool.',
+    category: 'cards',
   },
   {
     command: '/play-card',
-    description: 'Activate a playable card from your inventory (e.g. STOP THE STEAL).',
+    description: 'Activate a playable card from your hand (STOP THE STEAL, Pool Boy, The Emperor, and Syndicate cards).',
     category: 'cards',
     ephemeral: true,
   },
   {
     command: '/recap',
-    description: 'Review your recent card draw and play history.',
+    description: 'Review your recent card draw and card-attack history.',
     category: 'cards',
     ephemeral: true,
   },
-  // Movie Club / Watchlist
+  // Movie, TV & Book Clubs / Watchlist
   {
     command: '/watchlist view',
-    description: 'Browse and filter server watchlists or your cross-server personal watchlist.',
+    description: 'Browse and filter server lists or your cross-server personal watchlist.',
     category: 'watchlist',
     ephemeral: true,
   },
   {
     command: '/watchlist add',
-    description: 'Add a movie or TV show by title search or IMDb link with posters, trailers & streaming info.',
+    description: 'Add a movie, TV show, or book with posters, trailers, episode/reading info & streaming providers.',
     category: 'watchlist',
   },
   {
@@ -190,7 +204,7 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
   },
   {
     command: '/watchlist spin',
-    description: 'Run a fair weighted wheel spin to pick the next title (personal lists for all; server lists for admins).',
+    description: 'Run a weighted wheel spin to pick the next watch/read (personal lists for all; server lists for admins).',
     category: 'watchlist',
   },
   {
@@ -199,42 +213,50 @@ const SLASH_COMMANDS: SlashCommandDoc[] = [
     category: 'watchlist',
     adminOnly: true,
   },
-  // Admin Controls
+  // Portal / Setup
   {
-    command: '/create-bet',
-    description: 'Create a custom bet with two options, American odds, and an optional auto-lock timer (e.g. 30m, 2d, 1w, up to 90d). Admin-only by default; configurable in Server Settings.',
-    category: 'betting',
-  },
-  {
-    command: '/subscribe-to-team',
-    description: 'Subscribe to an auto-bet team (NFL, NBA, MLB, NHL, EPL & College) or toggle UFC Main Events via autocomplete. Manage or remove subscriptions in Server Settings.',
+    command: '/config',
+    description: 'Launch the native Discord Activity or open the Web Portal for settings, team subscriptions, Store items, Brackets, and Clubs.',
     category: 'admin',
-    adminOnly: true,
-    premium: true,
+    adminOnly: false,
     ephemeral: true,
   },
 ];
 
 const SCHEDULED_JOBS: ScheduleDoc[] = [
   {
+    cadence: 'Every minute',
+    season: 'Always On',
+    title: 'Competitions, Chat Drops & Marketplace Expiry',
+    description: 'Auto-completes ended Points Competitions (crowning winners, roles & superlatives), expires unclaimed Active Chat Drops after 2 minutes, and returns expired 7-day Card Marketplace listings.',
+    module: 'core',
+  },
+  {
+    cadence: 'Mondays 00:00 UTC',
+    season: 'Weekly',
+    title: 'Weekly Quests Rollover',
+    description: 'Generates 3 fresh randomized quests per active member tailored to enabled server modules and resets weekly reroll allowances.',
+    module: 'core',
+  },
+  {
     cadence: 'Every 5 minutes',
     season: 'Year-Round',
-    title: 'Auto-Lock All Sports Bets',
+    title: 'Auto-Lock Sports Bets',
     description: 'Checks start times (and live UFC bout states) and automatically locks open NFL, NBA, MLB, NHL, EPL, UFC, CFB & CBB bets.',
     module: 'premium',
   },
   {
-    cadence: 'Every 30 minutes',
+    cadence: 'Every 15–30 minutes',
     season: 'Year-Round',
-    title: 'Auto-Resolve Sports Payouts & Pushes',
-    description: 'Checks final scores/winners across all 8 sports, distributes straight & parlay payouts, and refunds postponed/tied/drawn matchups.',
+    title: 'Auto-Resolve Sports Payouts & Official Brackets',
+    description: 'Checks final scores across all 8 leagues, settles straight/parlay payouts & pushes, and advances Official Sports Playoff & March Madness brackets.',
     module: 'premium',
   },
   {
     cadence: 'Daily at 9:00 AM ET',
     season: 'Aug – Feb (CFB/NFL) • Aug – May (EPL) • Year-Round (UFC)',
     title: 'Weekly Line Refresh & Subscribed Matchups',
-    description: 'Refreshes open CFB, NFL, EPL & UFC lines and posts upcoming games/Main Events for subscribed teams and UFC cards.',
+    description: 'Refreshes open CFB, NFL, EPL & UFC lines and posts upcoming matchups/Main Events for subscribed teams.',
     module: 'premium',
   },
   {
@@ -247,21 +269,16 @@ const SCHEDULED_JOBS: ScheduleDoc[] = [
   {
     cadence: 'Every hour',
     title: 'Card Maintenance & Deck Refresh',
-    description: 'Collects matured Loan Shark debts, expires Vampire/timed inventory cards, runs Leech & Hanged Man checks, refreshes the deck, and prunes old history.',
+    description: 'Collects matured Loan Shark debts, runs Leech, Hanged Man & Tag effects, expires timed cards, refreshes the deck, and prunes old card logs.',
     module: 'cards',
   },
   {
     cadence: 'Every minute',
-    title: 'Movie Club Spins, Polls & Rating O/U Cutoffs',
-    description: 'Triggers scheduled weekly/monthly Watchlist wheel spins, closes expired polls, and locks Rating Over/Under bets at their cutoff time.',
+    title: 'Club Spins, Polls & Rating O/U Cutoffs',
+    description: 'Triggers scheduled weekly/monthly Movie, TV & Book Club wheel spins, closes expired polls, and locks Rating Over/Under bets at cutoff.',
     module: 'watchlist',
   },
 ];
-
-function formatNum(val: number): string {
-  if (!Number.isFinite(val)) return '0';
-  return Number.isInteger(val) ? val.toLocaleString() : val.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
 
 export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
   const { guild } = overview;
@@ -269,6 +286,8 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
   const premiumOn = Boolean(guild.premiumEnabled);
   const cardsOn = guild.cardDrawingEnabled !== false;
   const watchlistOn = Boolean(guild.watchlistExpansion);
+  const questsOn = guild.weeklyQuestsEnabled !== false;
+  const dropsOn = Boolean(guild.chatDropsEnabled);
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'all' | CommandCategory>('all');
@@ -300,14 +319,17 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
     });
   }, [premiumOn, cardsOn, watchlistOn, isAdmin]);
 
+  const clubLabel = (guild.watchlistClubName || '').trim() || 'Clubs & Watchlist';
+
   const categoryTabs = useMemo(() => {
     const tabs: Array<{ key: 'all' | CommandCategory; label: string }> = [{ key: 'all', label: 'All' }];
-    tabs.push({ key: 'betting', label: 'Betting' });
+    tabs.push({ key: 'betting', label: 'Betting & Brackets' });
+    tabs.push({ key: 'economy', label: 'Economy & Store' });
     if (cardsOn) tabs.push({ key: 'cards', label: 'Cards' });
-    if (watchlistOn) tabs.push({ key: 'watchlist', label: 'Movie Club' });
-    if (isAdmin) tabs.push({ key: 'admin', label: 'Admin' });
+    if (watchlistOn) tabs.push({ key: 'watchlist', label: clubLabel });
+    if (isAdmin) tabs.push({ key: 'admin', label: 'Setup' });
     return tabs;
-  }, [cardsOn, watchlistOn, isAdmin]);
+  }, [cardsOn, watchlistOn, isAdmin, clubLabel]);
 
   const effectiveCategory = categoryTabs.some((t) => t.key === selectedCategory) ? selectedCategory : 'all';
 
@@ -333,6 +355,7 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
   const pointsPerMessage = guild.pointsPerMessage ?? 0.5;
   const cardDrawCost = guild.cardDrawCost && guild.cardDrawCost > 0 ? guild.cardDrawCost : 10;
   const cardDrawCooldown = guild.cardDrawCooldownMinutes && guild.cardDrawCooldownMinutes > 0 ? guild.cardDrawCooldownMinutes : 60;
+  const serverLang = (guild.language || 'en-US').trim();
 
   return (
     <div className="space-y-5">
@@ -349,13 +372,24 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
               <div className="pf-micro text-primary-500 dark:text-primary-400">Bot Reference &amp; Guide</div>
               <h2 className="pf-display text-lg font-bold mt-0.5">PerfectOddsBot</h2>
               <p className="text-xs sm:text-sm text-[var(--pf-muted)] mt-1 leading-relaxed">
-                Server Points betting, collectible card games, and Movie Club watchlists—tailored below to what&apos;s
-                active in <strong className="text-[var(--pf-text)] font-semibold">{guild.name}</strong>.
+                Server betting, competitions, store &amp; quests, brackets, collectible cards, and Movie, TV &amp; Book Clubs—tailored
+                below to what&apos;s active in <strong className="text-[var(--pf-text)] font-semibold">{guild.name}</strong>.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!premiumOn && (
+              <a
+                href={BOT_STORE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => handleExternalLinkClick(e, BOT_STORE_URL)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3 py-2 transition"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> PerfectOdds Pro <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
             <a
               href={BOT_DISCOVERY_URL}
               target="_blank"
@@ -374,23 +408,42 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-medium">
             <Coins className="w-3 h-3" /> Betting &amp; Parlays
           </span>
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-medium">
+            <ShoppingBag className="w-3 h-3" /> Store &amp; Economy
+          </span>
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-medium">
+            <GitBranch className="w-3 h-3" /> Brackets &amp; Competitions
+          </span>
+          {questsOn && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-medium">
+              <Check className="w-3 h-3" /> Weekly Quests
+            </span>
+          )}
+          {dropsOn && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-medium">
+              <Zap className="w-3 h-3" /> Chat Drops
+            </span>
+          )}
           {cardsOn && (
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-medium">
-              <Sparkles className="w-3 h-3" /> Cards
+              <Sparkles className="w-3 h-3" /> Cards &amp; Marketplace
               {activeDecks.length > 0 ? ` (${activeDecks.join(', ')})` : ''}
             </span>
           )}
           {watchlistOn && (
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-medium">
-              <Film className="w-3 h-3" /> Movie Club
+              <Film className="w-3 h-3" /> {clubLabel}
             </span>
           )}
           {premiumOn && (
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-primary-500/15 text-primary-600 dark:text-primary-400 font-semibold">
-              <Trophy className="w-3 h-3" /> Premium Sports
+              <Trophy className="w-3 h-3" /> PerfectOdds Pro
               {guild.subscribedTeam ? ` • ${guild.subscribedTeam}` : ''}
             </span>
           )}
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-[var(--pf-border)] bg-[var(--pf-card-alt)] text-[var(--pf-muted)] font-medium">
+            <Globe className="w-3 h-3" /> {serverLang}
+          </span>
         </div>
       </div>
 
@@ -404,13 +457,13 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
         <div className={`grid grid-cols-1 sm:grid-cols-2 ${cardsOn ? 'lg:grid-cols-4' : ''} gap-3`}>
           <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5">
             <div className="text-[11px] text-[var(--pf-muted)]">Starting Balance</div>
-            <div className="text-base font-bold font-mono mt-0.5">{formatNum(startingPoints)} pts</div>
+            <div className="text-base font-bold font-mono mt-0.5">{formatCurrency(startingPoints, guild)}</div>
             <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">Given to new members automatically</div>
           </div>
 
           <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5">
             <div className="text-[11px] text-[var(--pf-muted)]">Chat Message Reward</div>
-            <div className="text-base font-bold font-mono mt-0.5">+{formatNum(pointsPerMessage)} pts</div>
+            <div className="text-base font-bold font-mono mt-0.5">+{formatCurrency(pointsPerMessage, guild)}</div>
             <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">Earned per message sent in server</div>
           </div>
 
@@ -419,9 +472,11 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
               <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5">
                 <div className="text-[11px] text-[var(--pf-muted)]">Card Draw Scaling</div>
                 <div className="text-base font-bold font-mono mt-0.5">
-                  {formatNum(cardDrawCost)} / {formatNum(cardDrawCost * 10)} / {formatNum(cardDrawCost * 50)}
+                  {formatCurrency(cardDrawCost, guild)}
                 </div>
-                <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">1st / 2nd / 3rd+ draw per cycle (feeds Pool)</div>
+                <div className="text-[11px] text-[var(--pf-muted)] mt-0.5">
+                  1x / 10x / 50x per cycle ({formatCurrency(cardDrawCost * 10, guild)}, {formatCurrency(cardDrawCost * 50, guild)})
+                </div>
               </div>
 
               <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5">
@@ -609,6 +664,40 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
         )}
       </div>
 
+      {/* PerfectOdds Pro Perks (shown when Pro is not active on this server) */}
+      {!premiumOn && (
+        <div className="pf-card p-5 border border-primary-500/35 bg-gradient-to-br from-primary-500/10 via-[var(--pf-card)] to-[var(--pf-card)] space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-primary-600 dark:text-primary-400">
+                <Sparkles className="w-3.5 h-3.5" /> PerfectOdds Pro
+              </div>
+              <h3 className="text-sm font-bold mt-0.5">Unlock Pro features for everyone in {guild.name}</h3>
+              <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                Managed via Discord Server Subscriptions — all core betting, competitions, store, cards, quests, drops, and clubs remain free.
+              </p>
+            </div>
+            <a
+              href={BOT_STORE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => handleExternalLinkClick(e, BOT_STORE_URL)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition shrink-0 self-start sm:self-center"
+            >
+              View PerfectOdds Pro in Discord Store <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[var(--pf-text)]/90">
+            {PRO_PERKS.map((perk) => (
+              <div key={perk} className="flex items-start gap-2 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)]/80 px-3 py-2">
+                <Check className="w-3.5 h-3.5 text-primary-500 shrink-0 mt-0.5" />
+                <span>{perk}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Privacy & Data Reference */}
       <div className="pf-card p-5 space-y-2.5">
         <div className="flex items-center gap-2">
@@ -619,16 +708,16 @@ export const BotInfoTab: React.FC<Props> = ({ overview, onOpenContact }) => {
           <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-1">
             <div className="font-semibold text-[var(--pf-text)]">Zero Real Money</div>
             <p>
-              Every bet, parlay, and card draw uses Server Points (like Twitch Channel Points) purely for
-              fun and leaderboard bragging rights.
+              Every wager, duel, competition, store purchase, and card draw uses virtual Server Points (like Twitch Channel Points) purely
+              for server fun, rewards, and leaderboard bragging rights.
             </p>
           </div>
           <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-1">
             <div className="font-semibold text-[var(--pf-text)]">Minimal Data &amp; Full Control</div>
             <p>
-              Only Discord User IDs, Guild IDs, bets, card inventories, and watchlist items/ratings are stored. Cross-server
-              community reviews strip all usernames and server names, and admins can wipe server data anytime in{' '}
-              <strong className="text-[var(--pf-text)]">Settings &rarr; Danger Zone</strong>.
+              Only Discord User IDs, Guild IDs, bets, competition/bracket records, store vouchers, card inventories &amp; market listings, and
+              watchlist items/ratings are stored. Cross-server reviews strip all usernames and server names, and admins can wipe server data
+              anytime in <strong className="text-[var(--pf-text)]">Settings &rarr; Danger Zone</strong>.
             </p>
           </div>
         </div>

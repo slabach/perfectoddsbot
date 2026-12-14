@@ -42,7 +42,7 @@ func TestSettleBetByID_AlreadyResolved_BlocksDoublePayout(t *testing.T) {
 
 	// Atomic claim matches 0 rows (bet already paid or missing) -> must abort immediately with zero payouts.
 	mock.ExpectExec("UPDATE `bets` SET").
-		WithArgs(false, true, sqlmock.AnyArg(), uint(42), "guild-1", false).
+		WithArgs(false, true, sqlmock.AnyArg(), 1, sqlmock.AnyArg(), uint(42), "guild-1", false).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	res, err := SettleBetByID(nil, db, "guild-1", 42, 1)
@@ -72,6 +72,8 @@ func TestSettleBetByID_WinnerAndLoser_UpdatesBalancesPoolAndParlays(t *testing.T
 				"active", "paid", "guild_id", "channel_id",
 			}).AddRow(42, "Purdue @ Indiana", "Purdue -3.5", "Indiana +3.5", -110, -110, false, true, "guild-1", "chan-1"))
 	}
+	mock.ExpectQuery("SELECT \\* FROM `bet_options` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "bet_id", "option_number", "label", "odds", "bet_count"}))
 
 	// 3. Load guild (initial load + ApplyTheDevil + ApplyTheEmperor)
 	for k := 0; k < 3; k++ {
@@ -126,9 +128,13 @@ func TestSettleBetByID_WinnerAndLoser_UpdatesBalancesPoolAndParlays(t *testing.T
 	mock.ExpectExec("UPDATE `users` SET").
 		WithArgs(float64(210), float64(210), sqlmock.AnyArg(), uint(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE `bet_entries` SET").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	// Bob (id=20): total_bets_lost + 1, total_points_lost + 50
 	mock.ExpectExec("UPDATE `users` SET").
 		WithArgs(float64(50), sqlmock.AnyArg(), uint(20)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE `bet_entries` SET").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Guild pool credited with Bob's 50 lost points
@@ -150,10 +156,10 @@ func TestSettleBetByID_WinnerAndLoser_UpdatesBalancesPoolAndParlays(t *testing.T
 	if math.Abs(res.TotalPayout-210.0) > 0.01 {
 		t.Errorf("TotalPayout = %.2f, want 210.00", res.TotalPayout)
 	}
-	if !strings.Contains(res.WinnersList, "Alice") || !strings.Contains(res.WinnersList, "210.0") {
+	if !strings.Contains(res.WinnersList, "Alice") || !strings.Contains(res.WinnersList, "210 pts") {
 		t.Errorf("WinnersList missing Alice payout: %q", res.WinnersList)
 	}
-	if !strings.Contains(res.LosersList, "Bob") || !strings.Contains(res.LosersList, "50.0") {
+	if !strings.Contains(res.LosersList, "Bob") || !strings.Contains(res.LosersList, "50 pts") {
 		t.Errorf("LosersList missing Bob loss: %q", res.LosersList)
 	}
 	if !res.Bet.Paid || res.Bet.Active {
@@ -177,6 +183,8 @@ func TestSettleBetByID_Option2Wins_PositiveOdds_NoPoolUpdate(t *testing.T) {
 				"active", "paid", "guild_id", "channel_id",
 			}).AddRow(99, "Underdog ML", "Favorite", "Underdog", -250, 200, false, true, "guild-1", "chan-1"))
 	}
+	mock.ExpectQuery("SELECT \\* FROM `bet_options` WHERE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "bet_id", "option_number", "label", "odds", "bet_count"}))
 
 	for k := 0; k < 3; k++ {
 		mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE").
@@ -216,6 +224,8 @@ func TestSettleBetByID_Option2Wins_PositiveOdds_NoPoolUpdate(t *testing.T) {
 	mock.ExpectExec("UPDATE `users` SET").
 		WithArgs(float64(300), float64(300), sqlmock.AnyArg(), uint(30)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE `bet_entries` SET").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// NOTE: intentionally NO guild pool UPDATE expectation — if lostPoolAmount > 0 ran, sqlmock would fail!
 
@@ -232,8 +242,8 @@ func TestSettleBetByID_Option2Wins_PositiveOdds_NoPoolUpdate(t *testing.T) {
 	if math.Abs(res.TotalPayout-300.0) > 0.01 {
 		t.Errorf("TotalPayout = %.2f, want 300.00", res.TotalPayout)
 	}
-	if !strings.Contains(res.WinnersList, "Carol") || !strings.Contains(res.WinnersList, "300.0") {
-		t.Errorf("WinnersList = %q, expected Carol with 300.0", res.WinnersList)
+	if !strings.Contains(res.WinnersList, "Carol") || !strings.Contains(res.WinnersList, "300 pts") {
+		t.Errorf("WinnersList = %q, expected Carol with 300 pts", res.WinnersList)
 	}
 	if res.LosersList != "" {
 		t.Errorf("LosersList = %q, want empty", res.LosersList)
@@ -357,5 +367,49 @@ func TestLockCustomBet_AtomicAndIdempotent(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestCustomBetEmbedAndComponents_MultiOption(t *testing.T) {
+	multiBet := models.Bet{
+		ID:          88,
+		Description: "Who wins the Oscar for Best Picture?",
+		Option1:     "Movie A",
+		Option2:     "Movie B",
+		Odds1:       280,
+		Odds2:       280,
+		Options: []models.BetOption{
+			{OptionNumber: 1, Label: "Movie A", Odds: 280},
+			{OptionNumber: 2, Label: "Movie B", Odds: 280},
+			{OptionNumber: 3, Label: "Movie C", Odds: 300},
+			{OptionNumber: 4, Label: "Movie D", Odds: 450},
+		},
+	}
+
+	embed := BuildCustomBetEmbed(multiBet, "Created by Admin", false, 0)
+	if len(embed.Fields) != 4 {
+		t.Fatalf("expected 4 fields on 4-option embed, got %d", len(embed.Fields))
+	}
+	if !embed.Fields[0].Inline || !strings.Contains(embed.Fields[3].Value, "+450") {
+		t.Fatalf("expected inline fields with formatted odds, got %+v", embed.Fields[3])
+	}
+
+	openComps := GetCustomBetComponents(multiBet, false)
+	if len(openComps) != 2 {
+		t.Fatalf("expected 2 ActionRows (SelectMenu + admin buttons), got %d", len(openComps))
+	}
+	row0 := openComps[0].(discordgo.ActionsRow)
+	menu, ok := row0.Components[0].(discordgo.SelectMenu)
+	if !ok || menu.CustomID != "bet_select_88" || len(menu.Options) != 4 {
+		t.Fatalf("unexpected SelectMenu on multi-option bet: %+v", row0.Components)
+	}
+	row1 := openComps[1].(discordgo.ActionsRow)
+	if len(row1.Components) != 2 {
+		t.Fatalf("expected Lock + Resolve buttons in row 2, got %d", len(row1.Components))
+	}
+
+	lockedComps := GetCustomBetComponents(multiBet, true)
+	if len(lockedComps) != 1 || len(lockedComps[0].(discordgo.ActionsRow).Components) != 1 {
+		t.Fatalf("expected single Resolve Bet button when locked, got %+v", lockedComps)
 	}
 }

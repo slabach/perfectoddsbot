@@ -2,8 +2,11 @@ package interactionService
 
 import (
 	"perfectOddsBot/services/betService"
+	"perfectOddsBot/services/bracketService"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	cardSelection "perfectOddsBot/services/interactionService/cardSelection"
+	"perfectOddsBot/services/storeService"
 	"perfectOddsBot/services/watchlistService"
 	"strings"
 
@@ -22,8 +25,59 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		return
 	}
 
+	if customID == HelpCategorySelectCustomID {
+		if err := HandleHelpCategorySelect(s, i, db); err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "bracket_vote_") {
+		if err := bracketService.HandleBracketInteraction(s, i, db, customID); err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "chatdrop_") {
+		if err := economyService.HandleChatDropInteraction(s, i, db, customID); err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "quest_claim_") {
+		if err := economyService.HandleQuestClaimInteraction(s, i, db, customID); err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "quest_reroll_") {
+		if err := economyService.HandleQuestRerollInteraction(s, i, db, customID); err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "bet_select_") {
+		err := PlaceBetSelect(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
 	if strings.HasPrefix(customID, "bet_") {
 		err := PlaceBet(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "resolve_bet_select_") {
+		err := ResolveBetSelect(s, i, db, customID)
 		if err != nil {
 			common.SendError(s, i, err, db)
 		}
@@ -333,6 +387,22 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 
 	if strings.HasPrefix(customID, "magician_card_cancel_") {
 		err := cardSelection.HandleMagicianCardCancel(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "store2_") || strings.HasPrefix(customID, "store_fulfill_") || strings.HasPrefix(customID, "store_refund_") {
+		err := storeService.HandleStoreInteraction(s, i, db, customID)
+		if err != nil {
+			common.SendError(s, i, err, db)
+		}
+		return
+	}
+
+	if strings.HasPrefix(customID, "duel_") {
+		err := economyService.HandleDuelInteraction(s, i, db, customID)
 		if err != nil {
 			common.SendError(s, i, err, db)
 		}

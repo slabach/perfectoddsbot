@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"math"
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
 	"sort"
 	"strconv"
 	"strings"
@@ -139,6 +142,9 @@ func SubmitRating(db *gorm.DB, guild *models.Guild, list *models.WatchlistList, 
 		details += fmt.Sprintf(" — %s", truncate(cleanReview, 120))
 	}
 	LogActivity(db, guild.GuildID, &list.ID, userID, username, models.ActivityCategoryRating, action, item.Title, details)
+	if !list.IsPersonal && isNew && guild != nil {
+		economyService.RecordQuestEvent(db, guild.GuildID, userID, models.QuestEventWatchlistRated, 1)
+	}
 
 	var allRatings []models.WatchlistRating
 	db.Where("watchlist_item_id = ?", item.ID).Find(&allRatings)
@@ -481,22 +487,30 @@ func handleRateModalSubmit(s *discordgo.Session, i *discordgo.InteractionCreate,
 		return nil
 	}
 
-	actionLabel := "Rated"
+	guildLoc := i18n.GuildLocale(guild)
+	actionLabel := i18n.T(guildLoc, "watchlist.rate_action_new")
 	if !res.IsNew {
-		actionLabel = "Updated Rating"
+		actionLabel = i18n.T(guildLoc, "watchlist.rate_action_update")
 	}
 
-	desc := fmt.Sprintf("**%s** gave **%s** a **%.1f / 10**!", username, item.Title, res.Rating.Score)
+	desc := i18n.T(guildLoc, "watchlist.rate_desc", map[string]any{
+		"user":  username,
+		"title": item.Title,
+		"score": fmt.Sprintf("%.1f", res.Rating.Score),
+	})
 	if res.Rating.Review != "" {
 		desc += fmt.Sprintf("\n> \"%s\"", res.Rating.Review)
 	}
 
 	footerParts := []string{
 		item.List.Name,
-		fmt.Sprintf("Server Avg: %.1f/10 (%d rating(s))", res.AverageScore, res.RatingCount),
+		i18n.T(guildLoc, "watchlist.rate_server_avg", map[string]any{
+			"avg":   fmt.Sprintf("%.1f", res.AverageScore),
+			"count": res.RatingCount,
+		}),
 	}
 	if res.PointsAwarded > 0 {
-		footerParts = append(footerParts, fmt.Sprintf("+%.0f pts", res.PointsAwarded))
+		footerParts = append(footerParts, "+"+common.FormatCurrency(guild, res.PointsAwarded))
 	}
 
 	embed := &discordgo.MessageEmbed{

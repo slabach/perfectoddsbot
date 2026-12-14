@@ -13,7 +13,9 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
 	"perfectOddsBot/services/messageService"
 
 	"github.com/bwmarrin/discordgo"
@@ -89,38 +91,55 @@ func ParseAutoLockDuration(input string) (time.Duration, error) {
 	return total, nil
 }
 
+// LoadBetOptions populates bet.Options ordered by option_number ASC if present in DB.
+func LoadBetOptions(db *gorm.DB, bet *models.Bet) {
+	if db == nil || bet == nil || bet.ID == 0 {
+		return
+	}
+	var opts []models.BetOption
+	if err := db.Where("bet_id = ?", bet.ID).Order("option_number ASC").Find(&opts).Error; err == nil && len(opts) > 0 {
+		bet.Options = opts
+	}
+}
+
 // BuildCustomBetEmbed constructs the Discord embed for an open or locked custom bet.
 func BuildCustomBetEmbed(bet models.Bet, creatorFooter string, locked bool, color int) *discordgo.MessageEmbed {
+	return BuildCustomBetEmbedForLocale(bet, creatorFooter, locked, color, models.DefaultGuildLanguage)
+}
+
+// BuildCustomBetEmbedForLocale constructs a localized Discord embed for an open or locked custom bet.
+func BuildCustomBetEmbedForLocale(bet models.Bet, creatorFooter string, locked bool, color int, locale string) *discordgo.MessageEmbed {
+	loc := i18n.NormalizeLocale(locale)
 	if color == 0 {
 		color = 0x3498db
 	}
-	title := "📢 New Bet Created"
+	title := i18n.T(loc, "bet.new_title")
 	if locked {
-		title = "🔒 Custom Bet — Betting Closed"
+		title = i18n.T(loc, "bet.closed_title")
 		color = 0x3498db
 	}
 
-	fields := []*discordgo.MessageEmbedField{
-		{
-			Name:  fmt.Sprintf("1️⃣ %s", bet.Option1),
-			Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(bet.Odds1))),
-		},
-		{
-			Name:  fmt.Sprintf("2️⃣ %s", bet.Option2),
-			Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(bet.Odds2))),
-		},
+	normOpts := bet.NormalizedOptions()
+	isMulti := len(normOpts) >= 3
+	fields := make([]*discordgo.MessageEmbedField, 0, len(normOpts)+1)
+	for _, opt := range normOpts {
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:   fmt.Sprintf("%s %s", common.OptionNumberEmoji(opt.OptionNumber), opt.Label),
+			Value:  i18n.T(loc, "bet.odds_label", map[string]any{"odds": common.FormatOdds(float64(opt.Odds))}),
+			Inline: isMulti,
+		})
 	}
 
 	if bet.GameStartDate != nil {
 		unix := bet.GameStartDate.UTC().Unix()
 		if locked {
 			fields = append(fields, &discordgo.MessageEmbedField{
-				Name:  "⏱️ Betting Closed",
+				Name:  i18n.T(loc, "bet.field_betting_closed"),
 				Value: fmt.Sprintf("<t:%d:f>", unix),
 			})
 		} else {
 			fields = append(fields, &discordgo.MessageEmbedField{
-				Name:  "⏱️ Betting Closes",
+				Name:  i18n.T(loc, "bet.field_betting_closes"),
 				Value: fmt.Sprintf("<t:%d:R> (<t:%d:f>)", unix, unix),
 			})
 		}
@@ -138,15 +157,60 @@ func BuildCustomBetEmbed(bet models.Bet, creatorFooter string, locked bool, colo
 	return embed
 }
 
-// GetCustomBetComponents builds the Discord action row for a custom bet.
-// Open bets with an auto-lock timer omit the manual Close Betting button (matching Rating O/U).
-// Locked bets retain only the Resolve Bet button.
+// GetCustomBetComponents builds the Discord action rows for a custom bet.
+// Binary bets use wager buttons; 3+ option bets use a Discord Select Menu for wagering.
 func GetCustomBetComponents(bet models.Bet, locked bool) []discordgo.MessageComponent {
+	return GetCustomBetComponentsForLocale(bet, locked, models.DefaultGuildLanguage)
+}
+
+// GetCustomBetComponentsForLocale builds localized Discord action rows for a custom bet.
+func GetCustomBetComponentsForLocale(bet models.Bet, locked bool, locale string) []discordgo.MessageComponent {
+	loc := i18n.NormalizeLocale(locale)
 	if locked {
 		return []discordgo.MessageComponent{
 			discordgo.ActionsRow{
-				Components: []discordgo.MessageComponent{messageService.GetResolveButton(bet.ID)},
+				Components: []discordgo.MessageComponent{messageService.GetResolveButtonForLocale(bet.ID, loc)},
 			},
+		}
+	}
+
+	if bet.IsMultiOption() {
+		normOpts := bet.NormalizedOptions()
+		menuOpts := make([]discordgo.SelectMenuOption, 0, len(normOpts))
+		for _, opt := range normOpts {
+			label := strings.TrimSpace(opt.Label)
+			if len([]rune(label)) > 100 {
+				label = string([]rune(label)[:97]) + "..."
+			}
+			var optEmoji *discordgo.ComponentEmoji
+			if opt.OptionNumber >= 1 && opt.OptionNumber <= 10 {
+				optEmoji = &discordgo.ComponentEmoji{Name: common.OptionNumberEmoji(opt.OptionNumber)}
+			}
+			menuOpts = append(menuOpts, discordgo.SelectMenuOption{
+				Label:       label,
+				Value:       fmt.Sprintf("option%d", opt.OptionNumber),
+				Description: i18n.T(loc, "bet.odds_label", map[string]any{"odds": common.FormatOdds(float64(opt.Odds))}),
+				Emoji:       optEmoji,
+			})
+		}
+		adminButtons := []discordgo.MessageComponent{}
+		if bet.GameStartDate == nil {
+			adminButtons = append(adminButtons, messageService.GetLockButtonForLocale(bet.ID, loc))
+		}
+		adminButtons = append(adminButtons, messageService.GetResolveButtonForLocale(bet.ID, loc))
+
+		return []discordgo.MessageComponent{
+			discordgo.ActionsRow{
+				Components: []discordgo.MessageComponent{
+					discordgo.SelectMenu{
+						MenuType:    discordgo.StringSelectMenu,
+						CustomID:    fmt.Sprintf("bet_select_%d", bet.ID),
+						Placeholder: i18n.T(loc, "bet.select_option_placeholder"),
+						Options:     menuOpts,
+					},
+				},
+			},
+			discordgo.ActionsRow{Components: adminButtons},
 		}
 	}
 
@@ -155,9 +219,9 @@ func GetCustomBetComponents(bet models.Bet, locked bool) []discordgo.MessageComp
 		buttons = append(buttons, b)
 	}
 	if bet.GameStartDate == nil {
-		buttons = append(buttons, messageService.GetLockButton(bet.ID))
+		buttons = append(buttons, messageService.GetLockButtonForLocale(bet.ID, loc))
 	}
-	buttons = append(buttons, messageService.GetResolveButton(bet.ID))
+	buttons = append(buttons, messageService.GetResolveButtonForLocale(bet.ID, loc))
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{Components: buttons},
 	}
@@ -180,17 +244,28 @@ func LockCustomBet(s *discordgo.Session, db *gorm.DB, bet *models.Bet, creatorFo
 		return false, nil
 	}
 	bet.Active = false
+	if len(bet.Options) == 0 {
+		LoadBetOptions(db, bet)
+	}
+
+	loc := models.DefaultGuildLanguage
+	if bet.GuildID != "" {
+		var g models.Guild
+		if err := db.Select("language").Where("guild_id = ?", bet.GuildID).First(&g).Error; err == nil {
+			loc = i18n.GuildLocale(&g)
+		}
+	}
 
 	if strings.TrimSpace(creatorFooter) == "" && bet.CreatedByDiscordID != nil && *bet.CreatedByDiscordID != "" {
 		creatorName := common.GetUsernameWithDB(db, s, bet.GuildID, *bet.CreatedByDiscordID)
 		if creatorName != "" {
-			creatorFooter = fmt.Sprintf("Created by %s", creatorName)
+			creatorFooter = i18n.T(loc, "bet.created_by", map[string]any{"user": creatorName})
 		}
 	}
 
 	if s != nil {
-		embed := BuildCustomBetEmbed(*bet, creatorFooter, true, 0x3498db)
-		components := GetCustomBetComponents(*bet, true)
+		embed := BuildCustomBetEmbedForLocale(*bet, creatorFooter, true, 0x3498db, loc)
+		components := GetCustomBetComponentsForLocale(*bet, true, loc)
 		if bet.MessageID != nil && bet.ChannelID != "" {
 			if _, err := s.ChannelMessageEditComplex(&discordgo.MessageEdit{
 				ID:         *bet.MessageID,
@@ -410,6 +485,9 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		return
 	}
 
+	guildLocale := i18n.GuildLocale(guild)
+	userLocale := i18n.InteractionLocale(i, guild)
+
 	isAdmin := common.IsAdmin(s, i)
 	var memberRoles []string
 	var creatorID string
@@ -422,7 +500,14 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		}
 	}
 
-	if !guild.CanCreateCustomBet(isAdmin, memberRoles) {
+	canCreateNaturally := guild.CanCreateCustomBet(isAdmin, memberRoles)
+	usingCustomBetPass := false
+	if !canCreateNaturally {
+		if common.CountUserStoreItem(db, i.GuildID, creatorID, models.UtilityCustomBetPass) > 0 {
+			usingCustomBetPass = true
+		}
+	}
+	if !canCreateNaturally && !usingCustomBetPass {
 		portalURL := fmt.Sprintf("%s/?guild=%s&tab=settings", common.ResolveWebPortalURL(), i.GuildID)
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -432,7 +517,7 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 					discordgo.ActionsRow{
 						Components: []discordgo.MessageComponent{
 							discordgo.Button{
-								Label: "Open Web Portal",
+								Label: i18n.T(userLocale, "portal.open_web"),
 								Style: discordgo.LinkButton,
 								URL:   portalURL,
 								Emoji: &discordgo.ComponentEmoji{Name: "🌐"},
@@ -476,7 +561,7 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "Description, option 1, and option 2 are required.",
+				Content: i18n.T(userLocale, "bet.err_missing_fields"),
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -486,7 +571,7 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "Description (max 250 chars) or options (max 75 chars) are too long.",
+				Content: i18n.T(userLocale, "bet.err_too_long"),
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -496,7 +581,7 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "Odds must be valid American odds (between -100000 and -100, or +100 and +100000).",
+				Content: i18n.T(userLocale, "bet.err_invalid_odds"),
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -542,14 +627,35 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		CreatedByDiscordID: createdByPtr,
 		GameStartDate:      gameStartDate,
 	}
-	db.Create(&bet)
+	txErr := db.Transaction(func(tx *gorm.DB) error {
+		if usingCustomBetPass {
+			if !common.ConsumeUserStoreItem(tx, guildID, creatorID, models.UtilityCustomBetPass) {
+				return errors.New("custom_bet_pass_unavailable")
+			}
+		}
+		return tx.Create(&bet).Error
+	})
+	if txErr != nil {
+		if txErr.Error() == "custom_bet_pass_unavailable" {
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Content: CustomBetCreateDeniedMessage(guild),
+					Flags:   discordgo.MessageFlagsEphemeral,
+				},
+			})
+			return
+		}
+		common.SendError(s, i, txErr, db)
+		return
+	}
 
 	creatorFooter := ""
 	if creatorName != "" {
-		creatorFooter = fmt.Sprintf("Created by %s", creatorName)
+		creatorFooter = i18n.T(guildLocale, "bet.created_by", map[string]any{"user": creatorName})
 	}
-	embed := BuildCustomBetEmbed(bet, creatorFooter, false, 0x3498db)
-	components := GetCustomBetComponents(bet, false)
+	embed := BuildCustomBetEmbedForLocale(bet, creatorFooter, false, 0x3498db, guildLocale)
+	components := GetCustomBetComponentsForLocale(bet, false, guildLocale)
 
 	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -585,15 +691,28 @@ type SettlementResult struct {
 	LosersList        string
 }
 
+func recordBetEntryOutcome(db *gorm.DB, entryID uint, won bool, finalPayout float64) {
+	if db == nil || entryID == 0 {
+		return
+	}
+	_ = db.Model(&models.BetEntry{}).Where("id = ?", entryID).Updates(map[string]interface{}{
+		"won":          won,
+		"final_payout": finalPayout,
+	}).Error
+}
+
 // SettleBetByID atomically claims an unpaid bet, runs all active PerfectOddsBot card effects,
 // updates user balances & guild pool, clears bet card attachments, and updates parlays.
 // Shared across Discord resolution, web portal resolution, and wheel-spin auto-resolve.
 func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint, winningOption int) (*SettlementResult, error) {
+	resolvedAt := time.Now().UTC()
 	claim := db.Model(&models.Bet{}).
 		Where("id = ? AND guild_id = ? AND paid = ?", betID, guildID, false).
 		Updates(map[string]interface{}{
-			"paid":   true,
-			"active": false,
+			"paid":           true,
+			"active":         false,
+			"winning_option": winningOption,
+			"resolved_at":    resolvedAt,
 		})
 	if claim.Error != nil {
 		return nil, claim.Error
@@ -606,6 +725,7 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 	if err := db.First(&bet, "id = ? AND guild_id = ?", betID, guildID).Error; err != nil {
 		return nil, err
 	}
+	LoadBetOptions(db, &bet)
 
 	var guild *models.Guild
 	if s != nil {
@@ -633,7 +753,13 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 	totalWinningPayouts := 0.0
 	lostPoolAmount := 0.0
 	winnerDiscordIDs := make(map[string]float64)
+	type winnerEntryTrack struct {
+		entryID uint
+		payout  float64
+	}
+	winnerEntriesByUser := make(map[string][]winnerEntryTrack)
 
+	locale := i18n.GuildLocale(guild)
 	consumer := func(db *gorm.DB, user models.User, cardID uint) error {
 		return cardService.PlayCardFromInventory(s, db, user, cardID)
 	}
@@ -661,6 +787,7 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 					"total_bets_lost":   gorm.Expr("total_bets_lost + 1"),
 					"total_points_lost": gorm.Expr("total_points_lost + ?", float64(entry.Amount)),
 				})
+				recordBetEntryOutcome(db, entry.ID, false, 0)
 				lostPoolAmount += float64(entry.Amount)
 				cardService.FinishSyndicateLoss(db, user, entry, float64(entry.Amount))
 				continue
@@ -673,7 +800,10 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 			if antiAntiBetApplied {
 				for _, loser := range antiAntiBetLosers {
 					cardHolderUsername := common.GetUsernameWithDB(db, s, user.GuildID, loser.DiscordID)
-					loserList += fmt.Sprintf("%s - **Lost $%.1f** (Anti-Anti-Bet!)\n", cardHolderUsername, loser.Payout)
+					loserList += i18n.T(locale, "bet.lost_anti_anti", map[string]any{
+						"username": cardHolderUsername,
+						"amount":   common.FormatCurrency(guild, loser.Payout),
+					}) + "\n"
 				}
 			}
 
@@ -715,9 +845,11 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 				"total_bets_won":   gorm.Expr("total_bets_won + 1"),
 				"total_points_won": gorm.Expr("total_points_won + ?", modifiedPayout),
 			})
+			recordBetEntryOutcome(db, entry.ID, true, modifiedPayout)
 			totalPayout += modifiedPayout
 			totalWinningPayouts += modifiedPayout
 			winnerDiscordIDs[user.DiscordID] += modifiedPayout
+			winnerEntriesByUser[user.DiscordID] = append(winnerEntriesByUser[user.DiscordID], winnerEntryTrack{entryID: entry.ID, payout: modifiedPayout})
 
 			if modifiedPayout > 0 {
 				username := common.GetUsernameWithDB(db, s, user.GuildID, user.DiscordID)
@@ -749,7 +881,11 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 				if insuranceApplied {
 					insuranceMsg = " (Bet Insurance: consumed)"
 				}
-				winnersList += fmt.Sprintf("%s - Won $%.1f%s%s%s%s%s%s\n", username, modifiedPayout, doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, insuranceMsg)
+				winnersList += i18n.T(locale, "bet.won_line", map[string]any{
+					"username": username,
+					"amount":   common.FormatCurrency(guild, modifiedPayout),
+					"notes":    doubleDownMsg + gamblerMsg + hfaMsg + rtkMsg + heismanMsg + insuranceMsg,
+				}) + "\n"
 			}
 		} else {
 			unoApplied, isWinAfterUno, err := cardService.ApplyUnoReverseIfApplicable(db, user, bet.ID, false)
@@ -790,11 +926,6 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 					return nil, fmt.Errorf("error checking Heisman Campaign: %w", err)
 				}
 
-				hedgeRefund, hedgeApplied, err := cardService.ApplyEmotionalHedgeIfApplicable(db, consumer, user, bet, entry.Option, float64(entry.Amount), 0)
-				if err != nil {
-					return nil, fmt.Errorf("error checking Emotional Hedge: %w", err)
-				}
-
 				_, insuranceApplied, err := cardService.ApplyBetInsuranceIfApplicable(db, consumer, user, 0, true)
 				if err != nil {
 					return nil, fmt.Errorf("error checking Bet Insurance: %w", err)
@@ -802,17 +933,15 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 
 				modifiedPayout, knuckleSteal := cardService.FinishSyndicateWin(db, user, entry, modifiedPayout)
 				pointsCredit := modifiedPayout + knuckleSteal
-				if hedgeApplied && hedgeRefund > 0 {
-					pointsCredit += hedgeRefund
-				}
 				db.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]interface{}{
 					"points":           gorm.Expr("points + ?", pointsCredit),
 					"total_bets_won":   gorm.Expr("total_bets_won + 1"),
 					"total_points_won": gorm.Expr("total_points_won + ?", modifiedPayout),
 				})
-				totalPayout += modifiedPayout + hedgeRefund
-				totalWinningPayouts += modifiedPayout + hedgeRefund
-				winnerDiscordIDs[user.DiscordID] += modifiedPayout + hedgeRefund
+				recordBetEntryOutcome(db, entry.ID, true, modifiedPayout)
+				totalPayout += modifiedPayout
+				totalWinningPayouts += modifiedPayout
+				winnerDiscordIDs[user.DiscordID] += modifiedPayout
 
 				username := common.GetUsernameWithDB(db, s, user.GuildID, user.DiscordID)
 
@@ -840,18 +969,16 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 				if hasHeismanCampaign {
 					heismanMsg = " (Heisman Campaign: -15% payout)"
 				}
-				hedgeMsg := ""
-				if hedgeApplied && hedgeRefund > 0 {
-					hedgeMsg = fmt.Sprintf(" (Emotional Hedge: Refunding $%.1f)", hedgeRefund)
-				} else if hedgeApplied {
-					hedgeMsg = " (Emotional Hedge: consumed)"
-				}
 				insuranceMsg := ""
 				if insuranceApplied {
 					insuranceMsg = " (Bet Insurance: consumed)"
 				}
 
-				winnersList += fmt.Sprintf("%s - Won $%.1f (Uno Reverse!)%s%s%s%s%s%s%s\n", username, modifiedPayout, doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
+				winnersList += i18n.T(locale, "bet.won_uno", map[string]any{
+					"username": username,
+					"amount":   common.FormatCurrency(guild, modifiedPayout),
+					"notes":    doubleDownMsg + gamblerMsg + hfaMsg + rtkMsg + heismanMsg + insuranceMsg,
+				}) + "\n"
 				continue
 			}
 
@@ -863,7 +990,10 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 				totalPayout += antiAntiBetPayout
 				for _, winner := range antiAntiBetWinners {
 					username := common.GetUsernameWithDB(db, s, user.GuildID, winner.DiscordID)
-					winnersList += fmt.Sprintf("%s - Won $%.1f (Anti-Anti-Bet!)\n", username, winner.Payout)
+					winnersList += i18n.T(locale, "bet.won_anti_anti", map[string]any{
+						"username": username,
+						"amount":   common.FormatCurrency(guild, winner.Payout),
+					}) + "\n"
 				}
 			}
 
@@ -874,9 +1004,13 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 
 			if jailApplied && jailRefund > 0 {
 				db.Model(&models.User{}).Where("id = ?", user.ID).UpdateColumn("points", gorm.Expr("points + ?", jailRefund))
+				recordBetEntryOutcome(db, entry.ID, false, jailRefund)
 				cardService.FinishSyndicateLoss(db, user, entry, 0)
 				username := common.GetUsernameWithDB(db, s, user.GuildID, user.DiscordID)
-				loserList += fmt.Sprintf("%s - **Lost $%.1f** (Get Out of Jail Free: Full refund!)\n", username, float64(entry.Amount))
+				loserList += i18n.T(locale, "bet.lost_jail", map[string]any{
+					"username": username,
+					"amount":   common.FormatCurrency(guild, float64(entry.Amount)),
+				}) + "\n"
 				continue
 			}
 
@@ -905,14 +1039,25 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 				lostPoolAmount -= insuranceRefund
 			}
 			db.Model(&models.User{}).Where("id = ?", user.ID).Updates(userUpdates)
+			entryFinalPayout := 0.0
+			if insuranceApplied && insuranceRefund > 0 {
+				entryFinalPayout = insuranceRefund
+			}
+			recordBetEntryOutcome(db, entry.ID, false, entryFinalPayout)
 			lostPoolAmount += actualLoss
 
 			username := common.GetUsernameWithDB(db, s, user.GuildID, user.DiscordID)
 			lossNote := ""
 			if insuranceApplied && insuranceRefund > 0 {
-				lossNote = fmt.Sprintf(" (Bet Insurance: refunded $%.1f)", insuranceRefund)
+				lossNote = i18n.T(locale, "bet.insurance_refund", map[string]any{
+					"amount": common.FormatCurrency(guild, insuranceRefund),
+				})
 			}
-			loserList += fmt.Sprintf("%s - **Lost $%.1f**%s\n", username, actualLoss, lossNote)
+			loserList += i18n.T(locale, "bet.lost_line", map[string]any{
+				"username": username,
+				"amount":   common.FormatCurrency(guild, actualLoss),
+				"note":     lossNote,
+			}) + "\n"
 
 			unreimbursed := lossAmount
 			if insuranceApplied && insuranceRefund > 0 {
@@ -934,7 +1079,10 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 			totalPayout += vampirePayout
 			for _, winner := range vampireWinners {
 				username := common.GetUsernameWithDB(db, s, bet.GuildID, winner.DiscordID)
-				winnersList += fmt.Sprintf("%s - Won $%.1f (Vampire)\n", username, winner.Payout)
+				winnersList += i18n.T(locale, "bet.won_vampire", map[string]any{
+					"username": username,
+					"amount":   common.FormatCurrency(guild, winner.Payout),
+				}) + "\n"
 			}
 		}
 
@@ -946,8 +1094,32 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 			totalPayout += loversPayout
 			for _, winner := range loversWinners {
 				username := common.GetUsernameWithDB(db, s, bet.GuildID, winner.DiscordID)
-				winnersList += fmt.Sprintf("%s - Won $%.1f (The Lovers)\n", username, winner.Payout)
+				winnersList += i18n.T(locale, "bet.won_lovers", map[string]any{
+					"username": username,
+					"amount":   common.FormatCurrency(guild, winner.Payout),
+				}) + "\n"
 			}
+		}
+
+		applyDiversionToEntries := func(discordID string, divertedAmt float64) {
+			tracks := winnerEntriesByUser[discordID]
+			if len(tracks) == 0 || divertedAmt <= 0 {
+				return
+			}
+			rem := divertedAmt
+			for idx := range tracks {
+				if rem <= 0 {
+					break
+				}
+				sub := rem
+				if sub > tracks[idx].payout {
+					sub = tracks[idx].payout
+				}
+				tracks[idx].payout = math.Round((tracks[idx].payout-sub)*100) / 100
+				rem = math.Round((rem-sub)*100) / 100
+				recordBetEntryOutcome(db, tracks[idx].entryID, true, tracks[idx].payout)
+			}
+			winnerEntriesByUser[discordID] = tracks
 		}
 
 		devilDiverted, devilDivertedList, devilApplied, err := cardService.ApplyTheDevilIfApplicable(db, bet.GuildID, winnerDiscordIDs)
@@ -957,11 +1129,19 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 		if devilApplied && devilDiverted > 0 {
 			totalPayout -= devilDiverted
 			for _, diverted := range devilDivertedList {
+				applyDiversionToEntries(diverted.DiscordID, diverted.Diverted)
 				username := common.GetUsernameWithDB(db, s, bet.GuildID, diverted.DiscordID)
 				netAmount := winnerDiscordIDs[diverted.DiscordID]
 				grossAmount := netAmount + diverted.Diverted
-				oldStr := fmt.Sprintf("%s - Won $%.1f", username, grossAmount)
-				newStr := fmt.Sprintf("%s - Won $%.1f ($%.1f diverted to pool via The Devil)", username, netAmount, diverted.Diverted)
+				oldStr := i18n.T(locale, "bet.won_prefix", map[string]any{
+					"username": username,
+					"amount":   common.FormatCurrency(guild, grossAmount),
+				})
+				newStr := i18n.T(locale, "bet.diverted_devil", map[string]any{
+					"username": username,
+					"net":      common.FormatCurrency(guild, netAmount),
+					"diverted": common.FormatCurrency(guild, diverted.Diverted),
+				})
 				winnersList = strings.Replace(winnersList, oldStr, newStr, 1)
 			}
 		}
@@ -973,11 +1153,19 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 		if emperorApplied && emperorDiverted > 0 {
 			totalPayout -= emperorDiverted
 			for _, diverted := range emperorDivertedList {
+				applyDiversionToEntries(diverted.DiscordID, diverted.Diverted)
 				username := common.GetUsernameWithDB(db, s, bet.GuildID, diverted.DiscordID)
 				netAmount := winnerDiscordIDs[diverted.DiscordID]
 				grossAmount := netAmount + diverted.Diverted
-				oldStr := fmt.Sprintf("%s - Won $%.1f", username, grossAmount)
-				newStr := fmt.Sprintf("%s - Won $%.1f ($%.1f diverted to pool via The Emperor)", username, netAmount, diverted.Diverted)
+				oldStr := i18n.T(locale, "bet.won_prefix", map[string]any{
+					"username": username,
+					"amount":   common.FormatCurrency(guild, grossAmount),
+				})
+				newStr := i18n.T(locale, "bet.diverted_emperor", map[string]any{
+					"username": username,
+					"net":      common.FormatCurrency(guild, netAmount),
+					"diverted": common.FormatCurrency(guild, diverted.Diverted),
+				})
 				winnersList = strings.Replace(winnersList, oldStr, newStr, 1)
 			}
 		}
@@ -989,16 +1177,26 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 
 	bet.Active = false
 	bet.Paid = true
+	bet.WinningOption = &winningOption
+	bet.ResolvedAt = &resolvedAt
 	_ = cardService.ClearBetAttachments(db, bet.ID)
 
 	if err := UpdateParlaysOnBetResolution(s, db, bet.ID, winningOption, 0); err != nil {
 		fmt.Printf("Error updating parlays for bet %d: %v\n", bet.ID, err)
 	}
 
-	winningOptionName := bet.Option1
-	if winningOption == 2 {
-		winningOptionName = bet.Option2
+	winningOdds := bet.OptionOdds(winningOption)
+	for winnerDiscordID, wonPayout := range winnerDiscordIDs {
+		economyService.RecordQuestEvent(db, bet.GuildID, winnerDiscordID, models.QuestEventBetWon, 1)
+		if pts := int(math.Round(wonPayout)); pts >= 1 {
+			economyService.RecordQuestEvent(db, bet.GuildID, winnerDiscordID, models.QuestEventBetWonPoints, pts)
+		}
+		if winningOdds >= 150 {
+			economyService.RecordQuestEvent(db, bet.GuildID, winnerDiscordID, models.QuestEventUnderdogBetWon, 1)
+		}
 	}
+
+	winningOptionName := bet.OptionLabel(winningOption)
 
 	return &SettlementResult{
 		Bet:               bet,
@@ -1009,23 +1207,33 @@ func SettleBetByID(s *discordgo.Session, db *gorm.DB, guildID string, betID uint
 	}, nil
 }
 
-func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID int, winningOption int, db *gorm.DB) {
+func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID int, winningOption int, db *gorm.DB) bool {
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if db != nil && i != nil && i.GuildID != "" {
+		if gErr := db.Where("guild_id = ?", i.GuildID).First(&guild).Error; gErr == nil {
+			guildPtr = &guild
+		}
+	}
+	guildLocale := i18n.GuildLocale(guildPtr)
+	userLocale := i18n.InteractionLocale(i, guildPtr)
+
 	res, err := SettleBetByID(s, db, i.GuildID, uint(betID), winningOption)
 	if err != nil {
 		if errors.Is(err, ErrBetAlreadyResolved) {
 			if respErr := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 				Type: discordgo.InteractionResponseChannelMessageWithSource,
 				Data: &discordgo.InteractionResponseData{
-					Content: "Bet not found or already resolved.",
+					Content: i18n.T(userLocale, "bet.err_already_resolved"),
 					Flags:   discordgo.MessageFlagsEphemeral,
 				},
 			}); respErr != nil {
 				common.SendError(s, i, respErr, db)
 			}
-			return
+			return false
 		}
 		common.SendError(s, i, err, db)
-		return
+		return false
 	}
 
 	if i.Member != nil && i.Member.User != nil {
@@ -1041,12 +1249,13 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 		)
 	}
 
-	embed := messageService.BuildBetResolutionEmbed(
+	embed := messageService.BuildBetResolutionEmbedForLocale(
 		res.Bet.Description,
-		fmt.Sprintf("Winning option: **%s**", res.WinningOptionName),
+		i18n.T(guildLocale, "bet.resolved_subtitle", map[string]any{"option": res.WinningOptionName}),
 		res.TotalPayout,
 		res.WinnersList,
 		res.LosersList,
+		guildLocale,
 	)
 	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -1055,25 +1264,36 @@ func ResolveBetByID(s *discordgo.Session, i *discordgo.InteractionCreate, betID 
 		},
 	}); err != nil {
 		common.SendError(s, i, err, db)
-		return
+		return true
 	}
+	return true
 }
 
 func MyOpenBets(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
 	var bets []models.BetEntry
 	userID := i.Member.User.ID
 
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if db != nil && i.GuildID != "" {
+		if gErr := db.Where("guild_id = ?", i.GuildID).First(&guild).Error; gErr == nil {
+			guildPtr = &guild
+		}
+	}
+	loc := i18n.InteractionLocale(i, guildPtr)
+
 	result := db.
 		Preload("Bet").
-		Joins("JOIN bets ON bet_entries.bet_id = bets.id").
-		Joins("JOIN users ON bet_entries.user_id = users.id").
+		Preload("Bet.Options").
+		Joins("JOIN bets ON bet_entries.bet_id = bets.id AND bets.deleted_at IS NULL").
+		Joins("JOIN users ON bet_entries.user_id = users.id AND users.deleted_at IS NULL").
 		Where("users.discord_id = ? AND bets.paid = 0 AND bets.guild_id = ? and bet_entries.deleted_at is null", userID, i.GuildID).
 		Find(&bets)
 	if result.Error != nil {
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "Error finding active bets.",
+				Content: i18n.T(loc, "common.error_generic", map[string]any{"error": result.Error.Error()}),
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -1084,10 +1304,16 @@ func MyOpenBets(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 		return
 	}
 
-	if len(bets) == 0 {
+	parlayEmbeds, parlayErr := buildUserParlayEmbeds(db, guildPtr, loc, userID, i.GuildID)
+	if parlayErr != nil {
+		common.SendError(s, i, parlayErr, db)
+		return
+	}
+
+	if len(bets) == 0 && len(parlayEmbeds) == 0 {
 		embed := &discordgo.MessageEmbed{
-			Title:       "📊 Your Active Bets",
-			Description: "You have no active bets.",
+			Title:       i18n.T(loc, "bet.my_title"),
+			Description: i18n.T(loc, "bet.my_empty") + "\n" + i18n.T(loc, "parlay.my_empty"),
 			Color:       0x5865F2,
 		}
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
@@ -1103,49 +1329,73 @@ func MyOpenBets(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 		return
 	}
 
-	var fields []*discordgo.MessageEmbedField
-	for idx, bet := range bets {
-		var fieldValue string
-		var optionName string
+	var embeds []*discordgo.MessageEmbed
+	if len(bets) > 0 {
+		const maxFields = 25
+		limit := len(bets)
+		if limit > maxFields {
+			limit = maxFields
+		}
+		fields := make([]*discordgo.MessageEmbedField, 0, limit)
+		for idx, bet := range bets[:limit] {
+			var optionName string
+			if bet.Spread != nil {
+				if bet.Option == 1 {
+					optionName = fmt.Sprintf("Home %s", common.FormatOdds(*bet.Spread))
+				} else {
+					spreadVal := *bet.Spread * -1
+					optionName = fmt.Sprintf("Away %s", common.FormatOdds(spreadVal))
+				}
+			} else {
+				optionName = bet.Bet.OptionLabel(bet.Option)
+			}
 
-		if bet.Spread != nil {
-			if bet.Option == 1 {
-				optionName = fmt.Sprintf("Home %s", common.FormatOdds(*bet.Spread))
-			} else {
-				spreadVal := *bet.Spread * -1
-				optionName = fmt.Sprintf("Away %s", common.FormatOdds(spreadVal))
-			}
-		} else {
-			if bet.Option == 1 {
-				optionName = bet.Bet.Option1
-			} else {
-				optionName = bet.Bet.Option2
-			}
+			fieldValue := fmt.Sprintf("**%s**\n%s", optionName, i18n.T(loc, "bet.my_amount", map[string]any{"amount": common.FormatCurrency(guildPtr, float64(bet.Amount))}))
+			fieldName := fmt.Sprintf("%d. %s", idx+1, bet.Bet.Description)
+
+			fields = append(fields, &discordgo.MessageEmbedField{
+				Name:   fieldName,
+				Value:  fieldValue,
+				Inline: false,
+			})
 		}
 
-		fieldValue = fmt.Sprintf("**%s**\n💰 Amount: %d points", optionName, bet.Amount)
-
-		fieldName := fmt.Sprintf("%d. %s", idx+1, bet.Bet.Description)
-
-		fields = append(fields, &discordgo.MessageEmbedField{
-			Name:   fieldName,
-			Value:  fieldValue,
-			Inline: false,
-		})
+		betsEmbed := &discordgo.MessageEmbed{
+			Title:       i18n.T(loc, "bet.my_title_count", map[string]any{"count": len(bets)}),
+			Description: i18n.T(loc, "bet.my_desc"),
+			Fields:      fields,
+			Color:       0x5865F2,
+		}
+		if len(bets) > maxFields {
+			betsEmbed.Footer = &discordgo.MessageEmbedFooter{
+				Text: fmt.Sprintf("Showing %d of %d active bets — view all in the Portal", maxFields, len(bets)),
+			}
+		}
+		embeds = append(embeds, betsEmbed)
 	}
 
-	embed := &discordgo.MessageEmbed{
-		Title:       fmt.Sprintf("📊 Your Active Bets (%d)", len(bets)),
-		Description: "Here are your currently active bets:",
-		Fields:      fields,
-		Color:       0x5865F2,
+	const maxDiscordEmbeds = 10
+	content := ""
+	if len(parlayEmbeds) > 0 {
+		content = i18n.T(loc, "parlay.my_count", map[string]any{"count": len(parlayEmbeds)})
+		remainingSlots := maxDiscordEmbeds - len(embeds)
+		if len(parlayEmbeds) > remainingSlots {
+			parlayEmbeds = parlayEmbeds[:remainingSlots]
+			if len(parlayEmbeds) > 0 {
+				parlayEmbeds[len(parlayEmbeds)-1].Footer = &discordgo.MessageEmbedFooter{
+					Text: "More active parlays available in the Portal",
+				}
+			}
+		}
+		embeds = append(embeds, parlayEmbeds...)
 	}
 
 	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Embeds: []*discordgo.MessageEmbed{embed},
-			Flags:  discordgo.MessageFlagsEphemeral,
+			Content: content,
+			Embeds:  embeds,
+			Flags:   discordgo.MessageFlagsEphemeral,
 		},
 	})
 	if err != nil {

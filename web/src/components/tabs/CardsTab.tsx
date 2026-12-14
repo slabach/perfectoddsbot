@@ -7,7 +7,6 @@ import {
   History,
   Loader2,
   Play,
-  ShoppingBag,
   Sparkles,
   Trash2,
   Users,
@@ -21,11 +20,11 @@ import {
   CardInventoryItem,
   GuildCardsConfig,
   GuildCardsPayload,
+  GuildCustomCardDTO,
   RecentCardDrawItem,
   SpyKidsInfo,
-  StoreCardItem,
-  StoreCatalog,
 } from '../../types';
+import { CurrencyConfig, formatCurrency } from '../../utils/currency';
 import { useConfirm } from '../ConfirmDialog';
 import { useToast } from '../Toast';
 import { CardDrawModal } from '../CardDrawModal';
@@ -35,9 +34,10 @@ interface Props {
   guildId: string;
   currentUserId?: string;
   onBalanceUpdated?: () => void;
+  currency?: CurrencyConfig;
 }
 
-type CardsSubTab = 'hand' | 'store' | 'draws' | 'affecting';
+type CardsSubTab = 'hand' | 'draws' | 'affecting';
 type DrawsFilter = 'all' | 'rare_plus' | 'mine';
 
 function renderInlineMarkdown(text: string): React.ReactNode {
@@ -73,18 +73,16 @@ function formatCountdown(iso?: string | null): string {
   return `${secs}s`;
 }
 
-const RARITY_ORDER = ['Mythic', 'Epic', 'Rare', 'Uncommon', 'Common'];
-
-export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalanceUpdated }) => {
+export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalanceUpdated, currency }) => {
   const confirmDialog = useConfirm();
   const toast = useToast();
 
   const [inventory, setInventory] = useState<CardInventoryItem[]>([]);
   const [drawStatus, setDrawStatus] = useState<CardDrawStatus | null>(null);
-  const [store, setStore] = useState<StoreCatalog | null>(null);
   const [recentDraws, setRecentDraws] = useState<RecentCardDrawItem[]>([]);
   const [history, setHistory] = useState<CardHistoryItem[]>([]);
   const [config, setConfig] = useState<GuildCardsConfig | null>(null);
+  const [customCards, setCustomCards] = useState<GuildCustomCardDTO[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +91,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
   const [drawsFilter, setDrawsFilter] = useState<DrawsFilter>('all');
 
   const [drawing, setDrawing] = useState(false);
-  const [buyingCardId, setBuyingCardId] = useState<number | null>(null);
   const [modalData, setModalData] = useState<CardDrawResponse | null>(null);
   const [modalSkipAnim, setModalSkipAnim] = useState(false);
   const [playCardId, setPlayCardId] = useState<number | null>(null);
@@ -109,10 +106,10 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
         const res = await apiFetch<GuildCardsPayload>(`/api/guilds/${guildId}/cards`);
         setInventory(res.inventory || []);
         setDrawStatus(res.drawStatus || null);
-        setStore(res.store || null);
         setRecentDraws(res.recentDraws || []);
         setHistory(res.history || []);
         setConfig(res.config || null);
+        setCustomCards(res.customCards || []);
       } catch (e: any) {
         setError(e.message || 'Failed to load cards');
       } finally {
@@ -144,11 +141,12 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
           : '';
       const ok = await confirmDialog({
         eyebrow: 'Elevated Draw Cost',
-        title: `Draw Card for ${formatPts(activeStatus.nextCost)} points?`,
-        message: `Your next draw costs ${formatPts(activeStatus.nextCost)} pts (base cost is ${formatPts(
-          activeStatus.baseCost
-        )} pts).${mods}`,
-        confirmLabel: `Draw (${formatPts(activeStatus.nextCost)} pts)`,
+        title: `Draw Card for ${formatCurrency(activeStatus.nextCost, currency)}?`,
+        message: `Your next draw costs ${formatCurrency(activeStatus.nextCost, currency)} (base cost is ${formatCurrency(
+          activeStatus.baseCost,
+          currency
+        )}).${mods}`,
+        confirmLabel: `Draw (${formatCurrency(activeStatus.nextCost, currency)})`,
         tone: 'secondary',
       });
       if (!ok) return;
@@ -230,45 +228,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
     }
   };
 
-  const handleBuyStoreCard = async (item: StoreCardItem) => {
-    if (buyingCardId || drawStatus?.pendingDraw) return;
-    const hoochNote = store?.hoochActive
-      ? '\n\nNote: Watered-Down Hooch is currently adding +25% to this purchase (and will be consumed).'
-      : '';
-    const ok = await confirmDialog({
-      eyebrow: 'Card Store Purchase',
-      title: `Buy ${item.name}?`,
-      message: `Spend ${formatPts(item.effectiveCost)} points to purchase ${item.name} (${item.rarity})? Points spent are added to the pool.${hoochNote}`,
-      confirmLabel: `Buy (${formatPts(item.effectiveCost)} pts)`,
-      tone: 'primary',
-    });
-    if (!ok) return;
-
-    setBuyingCardId(item.cardId);
-    try {
-      const res = await apiFetch<CardDrawResponse>(`/api/guilds/${guildId}/cards/store/buy`, {
-        method: 'POST',
-        body: JSON.stringify({ cardId: item.cardId }),
-      });
-      setModalSkipAnim(true);
-      setModalData(res);
-      if (res.spyKidsInfo) {
-        setLastSpyIntel(res.spyKidsInfo);
-      }
-      if (res.nextDrawStatus) {
-        setDrawStatus(res.nextDrawStatus);
-      }
-      if (!res.pending) {
-        void loadCards(false);
-        onBalanceUpdated?.();
-      }
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to purchase card.');
-    } finally {
-      setBuyingCardId(null);
-    }
-  };
-
   const heldCards = useMemo(() => inventory.filter((c) => !c.isEffect), [inventory]);
   const activeEffects = useMemo(() => inventory.filter((c) => c.isEffect), [inventory]);
 
@@ -285,16 +244,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
     return recentDraws;
   }, [recentDraws, drawsFilter, currentUserId]);
 
-  const storeByRarity = useMemo(() => {
-    const grouped: Record<string, StoreCardItem[]> = {};
-    for (const item of store?.items || []) {
-      const r = item.rarity || 'Common';
-      if (!grouped[r]) grouped[r] = [];
-      grouped[r].push(item);
-    }
-    return grouped;
-  }, [store]);
-
   if (loading) {
     return <div className="text-center py-10 text-sm text-[var(--pf-muted)]">Loading cards...</div>;
   }
@@ -309,7 +258,7 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
   const nextCostLabel =
     drawStatus && drawStatus.nextCost === 0
       ? 'FREE!'
-      : `${formatPts(drawStatus?.nextCost ?? config?.cardDrawCost ?? 10)} pts`;
+      : formatCurrency(drawStatus?.nextCost ?? config?.cardDrawCost ?? 10, currency);
 
   return (
     <div className="space-y-5">
@@ -322,10 +271,11 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
             </div>
             <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
               <span className="text-lg font-bold font-mono">
-                {formatPts(drawStatus?.userPoints ?? 0)} <span className="text-xs font-normal text-[var(--pf-muted)]">your pts</span>
+                {formatCurrency(drawStatus?.userPoints ?? 0, currency)}{' '}
+                <span className="text-xs font-normal text-[var(--pf-muted)]">balance</span>
               </span>
               <span className="text-sm font-semibold font-mono text-[var(--pf-muted)]">
-                Pool: {formatPts(config?.pool ?? 0)} pts
+                Pool: {formatCurrency(config?.pool ?? 0, currency)}
               </span>
               {config?.poolDrainActive && (
                 <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
@@ -464,28 +414,45 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
       </div>
 
       {/* Sub-Tabs */}
-      <div className="flex flex-wrap gap-1.5">
-        {[
-          { key: 'hand' as CardsSubTab, label: `Your Hand (${heldCards.length})`, icon: Sparkles },
-          { key: 'store' as CardsSubTab, label: `Card Store (${store?.items.length ?? 0})`, icon: ShoppingBag },
-          { key: 'draws' as CardsSubTab, label: `Server Draws (${recentDraws.length})`, icon: Users },
-          { key: 'affecting' as CardsSubTab, label: `Affecting You (${history.length})`, icon: History },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = subTab === t.key;
+      <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto rounded-xl border border-[var(--pf-border)] bg-[var(--pf-card)] p-1 gap-1">
+        {(
+          [
+            {
+              key: 'hand' as CardsSubTab,
+              mobileLabel: `Hand (${heldCards.length})`,
+              desktopLabel: `Your Hand (${heldCards.length})`,
+              icon: Sparkles,
+            },
+            {
+              key: 'draws' as CardsSubTab,
+              mobileLabel: `Draws (${recentDraws.length})`,
+              desktopLabel: `Server Draws (${recentDraws.length})`,
+              icon: Users,
+            },
+            {
+              key: 'affecting' as CardsSubTab,
+              mobileLabel: `Affecting (${history.length})`,
+              desktopLabel: `Affecting You (${history.length})`,
+              icon: History,
+            },
+          ]
+        ).map((tabItem) => {
+          const Icon = tabItem.icon;
+          const active = subTab === tabItem.key;
           return (
             <button
-              key={t.key}
+              key={tabItem.key}
               type="button"
-              onClick={() => setSubTab(t.key)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+              onClick={() => setSubTab(tabItem.key)}
+              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer whitespace-nowrap min-w-0 ${
                 active
-                  ? 'bg-primary-500 text-white'
-                  : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  ? 'bg-primary-500 text-white shadow-xs'
+                  : 'text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {t.label}
+              <Icon className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span className="sm:hidden truncate">{tabItem.mobileLabel}</span>
+              <span className="hidden sm:inline">{tabItem.desktopLabel}</span>
             </button>
           );
         })}
@@ -608,117 +575,6 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
         </div>
       )}
 
-      {/* Sub-Tab: Card Store */}
-      {subTab === 'store' && (
-        <div className="space-y-4">
-          {store?.concreteShoesActive && (
-            <div className="rounded-lg border border-red-400/50 dark:border-pf-loss/40 bg-red-100/80 dark:bg-pf-loss/15 px-4 py-3 text-xs font-medium text-red-800 dark:text-red-400">
-              🥾 Concrete Shoes keep you out of the Card Store until they wear off!
-            </div>
-          )}
-          {store?.hoochActive && (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-300">
-              🥃 Watered-Down Hooch is active: your next card draw or store purchase costs 25% more.
-            </div>
-          )}
-
-          {!store || store.items.length === 0 ? (
-            <div className="pf-card p-8 text-center text-sm text-[var(--pf-muted)]">
-              No cards are currently available in the Card Store.
-            </div>
-          ) : (
-            <div className="space-y-5">
-              {RARITY_ORDER.map((rarityKey) => {
-                const items = storeByRarity[rarityKey];
-                if (!items || items.length === 0) return null;
-                return (
-                  <div key={rarityKey} className="space-y-2.5">
-                    <div className="pf-micro text-[var(--pf-muted)] flex items-center gap-1.5">
-                      <span>{items[0].rarityIcon}</span>
-                      <span>{rarityKey}</span>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                      {items.map((item) => {
-                        const canAfford = (drawStatus?.userPoints ?? 0) >= item.effectiveCost;
-                        const blocked =
-                          Boolean(store.concreteShoesActive) ||
-                          Boolean(drawStatus?.pendingDraw) ||
-                          Boolean(drawStatus?.timeoutUntil) ||
-                          !config?.cardDrawingEnabled ||
-                          !canAfford;
-                        const isBuyingThis = buyingCardId === item.cardId;
-                        return (
-                          <div
-                            key={item.cardId}
-                            className="relative overflow-hidden rounded-lg bg-[var(--pf-card)] p-4 pt-4.5 flex flex-col justify-between gap-3"
-                            style={{
-                              border: '1px solid var(--pf-border)',
-                              backgroundImage: `linear-gradient(180deg, ${item.rarityColor}14 0%, transparent 56px)`,
-                            }}
-                          >
-                            <div
-                              className="pointer-events-none"
-                              style={{
-                                position: 'absolute',
-                                top: 0,
-                                left: 0,
-                                right: 0,
-                                height: '3px',
-                                backgroundColor: item.rarityColor,
-                              }}
-                            />
-                            <div>
-                              <div className="flex items-start justify-between gap-2">
-                                <h4 className="font-semibold text-sm leading-snug">{item.name}</h4>
-                                <span className="shrink-0 inline-flex items-center gap-1 font-mono text-xs font-bold px-2 py-0.5 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)]">
-                                  <Coins className="w-3 h-3 text-primary-500" />
-                                  {formatPts(item.effectiveCost)}
-                                </span>
-                              </div>
-                              <p className="text-xs text-[var(--pf-muted)] leading-relaxed mt-1.5">
-                                {renderInlineMarkdown(item.description || '')}
-                              </p>
-                              {item.expansion && (
-                                <div className="text-[11px] font-medium text-primary-600 dark:text-primary-400 mt-1.5">
-                                  {item.expansion}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex items-center justify-between pt-2 border-t border-[var(--pf-border)]">
-                              <span className="text-[11px] text-[var(--pf-muted)]">
-                                {item.userPlayable
-                                  ? 'Adds to hand (playable)'
-                                  : item.addToInventory
-                                  ? 'Adds to hand'
-                                  : 'Instant effect'}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={blocked || buyingCardId !== null}
-                                onClick={() => void handleBuyStoreCard(item)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary-500 hover:bg-primary-600 disabled:opacity-45 text-white text-xs font-semibold transition cursor-pointer"
-                              >
-                                {isBuyingThis ? (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (
-                                  <ShoppingBag className="w-3 h-3" />
-                                )}
-                                {canAfford ? `Buy (${formatPts(item.effectiveCost)})` : 'Need pts'}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Sub-Tab: Recent Server Draws */}
       {subTab === 'draws' && (
         <div className="space-y-3">
@@ -779,7 +635,7 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
                     )}
                   </div>
                   <div className="flex items-center gap-3 text-[11px] text-[var(--pf-muted)] font-mono shrink-0">
-                    <span>{d.cost === 0 ? 'FREE' : `${formatPts(d.cost)} pts`}</span>
+                    <span>{d.cost === 0 ? 'FREE' : formatCurrency(d.cost, currency)}</span>
                     <span>{new Date(d.createdAt).toLocaleString()}</span>
                   </div>
                 </div>
@@ -817,7 +673,7 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
                             : 'text-red-700 dark:text-red-400'
                         }`}
                       >
-                        {h.pointsDelta > 0 ? `+${formatPts(h.pointsDelta)}` : formatPts(h.pointsDelta)} pts
+                        {h.pointsDelta > 0 ? `+${formatCurrency(h.pointsDelta, currency)}` : formatCurrency(h.pointsDelta, currency)}
                       </span>
                     )}
                     {h.pointsDelta !== 0 && (h.pointsBefore !== 0 || h.pointsAfter !== 0) && (
@@ -848,6 +704,45 @@ export const CardsTab: React.FC<Props> = ({ guildId, currentUserId = '', onBalan
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Server Custom Cards Showcase */}
+      {customCards.length > 0 && (
+        <div className="pf-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-primary-500" />
+              <span className="text-sm font-semibold">Custom Server Cards</span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-primary-500/15 text-primary-600 dark:text-primary-400">
+                {customCards.length} in /draw-card deck
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {customCards.map((cc) => (
+              <div
+                key={cc.id}
+                className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 space-y-1"
+                style={{
+                  backgroundImage: `linear-gradient(180deg, ${cc.rarityColor || '#95A5A6'}12 0%, transparent 48px)`,
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold truncate" style={{ color: cc.rarityColor || '#95A5A6' }}>
+                    {cc.rarityIcon} {cc.name}
+                  </span>
+                  <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-[var(--pf-card)] border border-[var(--pf-border)]">
+                    Custom · {cc.rarity}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--pf-muted)] leading-snug">{cc.description}</p>
+                {cc.flavorText && (
+                  <p className="text-[10px] italic text-[var(--pf-muted)]">&ldquo;{cc.flavorText}&rdquo;</p>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

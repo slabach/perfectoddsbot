@@ -44,6 +44,13 @@ export interface SportSubscriptionDTO {
   logoUrl: string;
 }
 
+export interface BetOptionDTO {
+  optionNumber: number;
+  label: string;
+  odds: number;
+  betCount: number;
+}
+
 export interface OverviewOpenBet {
   id: number;
   description: string;
@@ -51,6 +58,8 @@ export interface OverviewOpenBet {
   option2: string;
   odds1: number;
   odds2: number;
+  options?: BetOptionDTO[];
+  isMultiOption?: boolean;
   betsOption1: number;
   betsOption2: number;
   closesAt?: string | null;
@@ -125,6 +134,7 @@ export interface GuildOverview {
     premiumTrialEndsAt?: string | null;
     premiumTrialAvailable?: boolean;
     watchlistExpansion: boolean;
+    watchlistClubName?: string;
     cardDrawingEnabled: boolean;
     tarotExpansion?: boolean;
     collegiateExpansion?: boolean;
@@ -142,7 +152,26 @@ export interface GuildOverview {
     canCreateCustomBets?: boolean;
     canManageAllCustomBets?: boolean;
     hasDesignatedCustomBetRole?: boolean;
+    hasCustomBetPass?: boolean;
+    customBetPassCount?: number;
     unreviewedIntegrityAlertsCount?: number;
+    pendingStoreFulfillmentsCount?: number;
+    language?: string;
+    currencyName?: string;
+    currencyEmoji?: string;
+    dailyBaseReward?: number;
+    storeFulfillmentChannelId?: string;
+    cardStorePriceMultiplier?: number;
+    chatDropsEnabled?: boolean;
+    chatDropChannelIds?: string[];
+    chatDropMode?: 'quick_claim' | 'flash_challenge' | 'mixed' | string;
+    chatDropCooldownMinutes?: number;
+    chatDropMessageThreshold?: number;
+    chatDropRewardMin?: number;
+    chatDropRewardMax?: number;
+    chatDropMaxClaims?: number;
+    weeklyQuestsEnabled?: boolean;
+    weeklyQuestRewardMultiplier?: number;
   };
   counts: {
     titles: number;
@@ -181,6 +210,10 @@ export interface WatchlistList {
   SpinCount: number;
   LastSpunAt?: string | null;
   NextSpinAt?: string | null;
+  SpinRiggingEnabled?: boolean;
+  WeightPerTicket?: number;
+  MaxWeightPerItem?: number;
+  MaxBoostsPerUser?: number;
 }
 
 export interface WatchlistTag {
@@ -213,7 +246,7 @@ export interface WatchlistItem {
   ID: number;
   ListID: number;
   GuildID: string;
-  MediaType: 'movie' | 'tv' | 'game';
+  MediaType: 'movie' | 'tv' | 'book' | 'game';
   ExternalSource: string;
   ExternalID: string;
   IMDbID: string;
@@ -232,11 +265,79 @@ export interface WatchlistItem {
   Tags?: WatchlistTag[];
   genres: string[];
   providers: Record<string, string[]>;
+  metadata?: Record<string, any>;
+  ClubScheduleType?: string;
+  ClubScheduleDay?: number;
+  ClubScheduleHour?: number;
+  ClubScheduleTimezone?: string;
+  ClubItemsPerDrop?: number;
+  ClubNextDropAt?: string | null;
   serverRating: number;
   ratingCount: number;
   userRating?: number;
   userReview?: string;
   recentReviews: ReviewItem[];
+  spinWeight?: number;
+  spinOddsPct?: number;
+  boostCount?: number;
+  boosters?: string[];
+  myBoostCount?: number;
+}
+
+export interface WatchlistMilestoneDTO {
+  ID: number;
+  WatchlistItemID: number;
+  Kind: 'episode' | 'reading_checkpoint' | string;
+  SortOrder: number;
+  SeasonNumber: number;
+  EpisodeNumber: number;
+  Title: string;
+  Overview: string;
+  StillURL: string;
+  AirDate: string;
+  RuntimeMinutes: number;
+  ExternalRating: number;
+  PageStart: number;
+  PageEnd: number;
+  ChapterRange: string;
+  DroppedAt?: string | null;
+  ThreadID: string;
+  completionCount: number;
+  completedByMe: boolean;
+  myRating?: number;
+  myReview?: string;
+  serverRating: number;
+  ratingCount: number;
+}
+
+export interface EpisodeArcPointDTO {
+  label: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  serverAvg?: number;
+  externalRating?: number;
+}
+
+export interface ReadingProgressDTO {
+  ID: number;
+  WatchlistItemID: number;
+  UserDiscordID: string;
+  Username: string;
+  Unit: string;
+  CurrentPage: number;
+  CurrentChapter: number;
+  ProgressPct: number;
+}
+
+export interface ItemClubStateDTO {
+  item: WatchlistItem;
+  milestones: WatchlistMilestoneDTO[];
+  episodeArc: EpisodeArcPointDTO[];
+  readingRace: ReadingProgressDTO[];
+  myReading?: ReadingProgressDTO | null;
+  metadata?: Record<string, any>;
+  droppedCount: number;
+  upcomingCount: number;
 }
 
 export interface MediaSearchHit {
@@ -353,6 +454,7 @@ export interface TeamOption {
 export interface GuildSettingsPayload {
   settings: {
     watchlistExpansion: boolean;
+    watchlistClubName?: string;
     watchlistChannelId: string;
     watchlistRegion: string;
     watchlistRewardAdd: number;
@@ -375,6 +477,22 @@ export interface GuildSettingsPayload {
     broadcastAnnouncementsEnabled: boolean;
     customBetsMode: CustomBetsMode;
     customBetRoleIds: string[];
+    language?: string;
+    currencyName?: string;
+    currencyEmoji?: string;
+    dailyBaseReward?: number;
+    storeFulfillmentChannelId?: string;
+    cardStorePriceMultiplier?: number;
+    chatDropsEnabled?: boolean;
+    chatDropChannelIds?: string[];
+    chatDropMode?: 'quick_claim' | 'flash_challenge' | 'mixed' | string;
+    chatDropCooldownMinutes?: number;
+    chatDropMessageThreshold?: number;
+    chatDropRewardMin?: number;
+    chatDropRewardMax?: number;
+    chatDropMaxClaims?: number;
+    weeklyQuestsEnabled?: boolean;
+    weeklyQuestRewardMultiplier?: number;
   };
   sportSubscriptions?: SportSubscriptionDTO[];
   channels: Array<{ id: string; name: string }>;
@@ -402,12 +520,16 @@ export interface BetDTO {
   option2: string;
   odds1: number;
   odds2: number;
+  options?: BetOptionDTO[];
+  isMultiOption?: boolean;
   active: boolean;
   paid: boolean;
   betsOption1: number;
   betsOption2: number;
   watchlistItemId?: number | null;
   ratingOverUnder?: number | null;
+  bracketId?: number | null;
+  bracketMatchId?: number | null;
   sport?: string | null;
   cfbdId?: string | null;
   espnId?: string | null;
@@ -453,7 +575,7 @@ export interface StraightTicketDTO {
   id: number;
   betId: number;
   description: string;
-  option: 1 | 2;
+  option: number;
   optionName: string;
   odds: number;
   spread?: number | null;
@@ -473,11 +595,12 @@ export interface MyBetsResponse {
 
 export interface SlipLeg {
   betId: number;
-  option: 1 | 2;
+  option: number;
   optionName: string;
   odds: number;
   description: string;
   betType: BetCategory;
+  isMultiOption?: boolean;
 }
 
 export interface SportsGameOption {
@@ -703,10 +826,77 @@ export interface GuildCardsConfig {
   poolDrainActive?: boolean;
 }
 
+export interface GuildCustomCardDTO {
+  id: number;
+  guildId?: string;
+  name: string;
+  description: string;
+  flavorText: string;
+  rarity: string;
+  rarityColor: string;
+  rarityIcon: string;
+  effectType:
+    | 'gain_points'
+    | 'lose_points_pool'
+    | 'steal_random'
+    | 'gift_random'
+    | 'pool_slice'
+    | 'flavor_only'
+    | string;
+  effectValue: number;
+  weight: number;
+  enabled: boolean;
+  createdByDiscordId?: string;
+  createdAt?: string;
+}
+
+export interface TradableCardDTO {
+  inventoryId: number;
+  cardId: number;
+  code: string;
+  name: string;
+  description: string;
+  flavorText: string;
+  rarity: string;
+  rarityColor: string;
+  rarityIcon: string;
+  expansion: string;
+}
+
+export interface CardMarketListingDTO {
+  id: number;
+  guildId: string;
+  sellerDiscordId: string;
+  sellerUsername: string;
+  cardId: number;
+  cardCode: string;
+  cardName: string;
+  description: string;
+  flavorText: string;
+  rarity: string;
+  rarityColor: string;
+  rarityIcon: string;
+  expansion: string;
+  price: number;
+  poolFee: number;
+  sellerNet: number;
+  isMine: boolean;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface MarketplacePayload {
+  listings: CardMarketListingDTO[];
+  myTradableCards: TradableCardDTO[];
+  feeRate: number;
+  pool: number;
+}
+
 export interface GuildCardsPayload {
   inventory: CardInventoryItem[];
   drawStatus: CardDrawStatus;
   store: StoreCatalog;
+  customCards?: GuildCustomCardDTO[];
   recentDraws: RecentCardDrawItem[];
   history: CardHistoryItem[];
   config: GuildCardsConfig;
@@ -1042,4 +1232,434 @@ export interface PublicStats {
   users: number;
   liveDiscord: boolean;
   updatedAt: string;
+}
+
+export interface AssignableRoleDTO {
+  id: string;
+  name: string;
+  color: number;
+  position: number;
+  assignable: boolean;
+  reason?: string;
+}
+
+export interface GuildRolesResponse {
+  botHasManageRoles: boolean;
+  botHighestPosition: number;
+  botRoleName?: string;
+  setupInstructions?: string;
+  roles: AssignableRoleDTO[];
+  channels: Array<{ id: string; name: string }>;
+}
+
+export interface CompetitionStandingDTO {
+  rank: number;
+  discordId: string;
+  username: string;
+  points: number;
+  competitionBetsWon: number;
+  isWinner: boolean;
+}
+
+export interface CompetitionAwardDTO {
+  key: string;
+  emoji: string;
+  title: string;
+  winnerDiscordId: string;
+  winnerName: string;
+  detail: string;
+}
+
+export interface CompetitionLeaderDTO {
+  discordId: string;
+  username: string;
+  points: number;
+}
+
+export interface PointsCompetitionDTO {
+  id: number;
+  guildId: string;
+  name: string;
+  channelId: string;
+  startsAt: string;
+  endsAt: string;
+  tiebreakMode: 'co_winners' | 'bets_won' | string;
+  resetOnStart: boolean;
+  resetOnEnd: boolean;
+  winnerRoleId?: string | null;
+  winnerRoleName: string;
+  removeRoleFromPrevWinner: boolean;
+  status: 'active' | 'completing' | 'completed' | 'cancelled' | string;
+  isLegacy: boolean;
+  periodLabel: string;
+  winnerDiscordId?: string | null;
+  winnerDiscordIds: string[];
+  winnerNames: string[];
+  winnerNameFallback: string;
+  winnerPoints: number;
+  notes: string;
+  finalStandings: CompetitionStandingDTO[];
+  awards: CompetitionAwardDTO[];
+  completedAt?: string | null;
+  currentLeader?: CompetitionLeaderDTO | null;
+}
+
+export interface HallOfFameEntryDTO {
+  key: string;
+  discordId?: string;
+  username: string;
+  wins: number;
+  legacyWins: number;
+  bestPoints: number;
+}
+
+export interface GuildCompetitionsResponse {
+  active: PointsCompetitionDTO | null;
+  history: PointsCompetitionDTO[];
+  hallOfFame: HallOfFameEntryDTO[];
+  openBetsCount: number;
+  startingPoints: number;
+  defaultChannelId: string;
+}
+
+export interface StoreItemView {
+  id: number;
+  itemType: 'utility' | 'discord_role' | 'custom_voucher' | string;
+  refKey?: string;
+  name: string;
+  description: string;
+  emoji: string;
+  price: number;
+  enabled: boolean;
+  stockRemaining: number | null;
+  maxPerUser: number;
+  cooldownHours: number;
+  roleId?: string | null;
+  roleName?: string;
+  roleDurationHours: number;
+  sendPointsToPool: boolean;
+  consumable: boolean;
+  ownedQuantity?: number;
+  moduleHidden?: boolean;
+  moduleHiddenReason?: string;
+}
+
+export interface MyStoreItemView {
+  key: string;
+  kind: 'consumable' | 'active_boost' | 'timed_role' | string;
+  name: string;
+  description: string;
+  emoji: string;
+  quantity?: number;
+  expiresAt?: string | null;
+  roleId?: string | null;
+}
+
+export interface AdminCardCatalogEntry {
+  cardId: number;
+  code: string;
+  name: string;
+  rarity: string;
+  expansion: string;
+  defaultCost: number;
+  enabled: boolean;
+  overrideCost: number;
+}
+
+export interface GuildStoreCatalogDTO {
+  utilities: StoreItemView[];
+  roles: StoreItemView[];
+  vouchers: StoreItemView[];
+  adminItems: StoreItemView[];
+  cardStore: StoreCatalog | null;
+  allCards: AdminCardCatalogEntry[];
+  myItems: MyStoreItemView[];
+  userPoints: number;
+  freeVoucherCount: number;
+  freeVoucherLimit: number;
+}
+
+export interface StorePayload {
+  catalog: GuildStoreCatalogDTO;
+  isAdmin: boolean;
+  premiumEnabled: boolean;
+  premiumTrialAvailable: boolean;
+  cardDrawingEnabled: boolean;
+  currencyName?: string;
+  currencyEmoji?: string;
+  cardStorePriceMultiplier: number;
+  storeFulfillmentChannelId: string;
+  concreteShoesActive: boolean;
+  hoochActive: boolean;
+  roles?: GuildRoleOption[];
+}
+
+export interface StorePurchaseDTO {
+  ID: number;
+  CreatedAt: string;
+  GuildID: string;
+  DiscordID: string;
+  Username: string;
+  StoreItemID: number;
+  RefKey: string;
+  ItemType: string;
+  ItemNameSnapshot: string;
+  PricePaid: number;
+  Status: 'auto_fulfilled' | 'pending' | 'fulfilled' | 'refunded' | string;
+  SendPointsToPool: boolean;
+  RoleID?: string | null;
+  ExpiresAt?: string | null;
+  FulfilledByDiscordID?: string | null;
+  FulfilledAt?: string | null;
+}
+
+export interface DailyStatusDTO {
+  baseReward: number;
+  currentStreak: number;
+  effectiveStreak: number;
+  nextStreak: number;
+  nextReward: number;
+  nextBaseReward: number;
+  nextMilestone: number;
+  canClaim: boolean;
+  lastClaimDate: string;
+  nextResetAtUtc: string;
+  streakFreezeCount: number;
+  willPreserveWithFreeze: boolean;
+  alreadyClaimedToday: boolean;
+}
+
+export interface DailyClaimResponse {
+  claim: {
+    reward: number;
+    basePart: number;
+    milestoneBonus: number;
+    newStreak: number;
+    newBalance: number;
+    claimDate: string;
+    freezeConsumed: boolean;
+    streakReset: boolean;
+  };
+  status: DailyStatusDTO;
+}
+
+export interface WeeklyQuestDTO {
+  id: number;
+  slot: number;
+  questKey: string;
+  title: string;
+  description: string;
+  target: number;
+  progress: number;
+  reward: number;
+  completed: boolean;
+  claimed: boolean;
+  claimable: boolean;
+  completedAt?: string | null;
+  claimedAt?: string | null;
+}
+
+export interface WeeklyQuestsPayload {
+  enabled: boolean;
+  weekStart: string;
+  resetsAt: string;
+  quests: WeeklyQuestDTO[];
+  bonusQuest?: WeeklyQuestDTO | null;
+  claimableCount: number;
+  rerollsRemaining: number;
+  userBalance: number;
+}
+
+export interface WeeklyQuestClaimResponse {
+  quests: WeeklyQuestsPayload;
+  rewardPaid: number;
+  claimedCount: number;
+}
+
+export interface BracketBetSummaryDTO {
+  id: number;
+  active: boolean;
+  paid: boolean;
+  option1: string;
+  option2: string;
+  odds1: number;
+  odds2: number;
+  spread?: number | null;
+  isMultiOption: boolean;
+}
+
+export interface BracketEntrantDTO {
+  id: number;
+  seed: number;
+  name: string;
+  discordId?: string | null;
+  watchlistItemId?: number | null;
+  imageUrl?: string;
+  eliminatedRound?: number | null;
+  region?: string;
+  conferenceSeed?: number;
+  externalTeamId?: string;
+}
+
+export interface BracketMatchDTO {
+  id: number;
+  round: number;
+  roundLabel: string;
+  matchNumber: number;
+  entrant1Id?: number | null;
+  entrant2Id?: number | null;
+  winnerId?: number | null;
+  status: 'pending' | 'open' | 'completed' | 'bye' | string;
+  betId?: number | null;
+  bet?: BracketBetSummaryDTO | null;
+  spreadBetId?: number | null;
+  spreadBet?: BracketBetSummaryDTO | null;
+  externalGameId?: string;
+  suggestedOdds1: number;
+  suggestedOdds2: number;
+  votes1: number;
+  votes2: number;
+  myVote?: number;
+  closedAt?: string | null;
+  region?: string;
+  seriesBestOf?: number;
+  seriesWins1?: number;
+  seriesWins2?: number;
+}
+
+export interface BracketChallengeEntryDTO {
+  userDiscordId: string;
+  username: string;
+  picks?: Record<string, number>;
+  score: number;
+  correctPicks: number;
+  maxPossible: number;
+  entryFeePaid: number;
+  payoutAwarded: number;
+  won: boolean;
+}
+
+export interface BracketSummaryDTO {
+  id: number;
+  title: string;
+  description: string;
+  mode: 'player' | 'showdown' | 'sports' | string;
+  status: 'open' | 'active' | 'completed' | 'cancelled' | string;
+  bracketSize: number;
+  totalRounds: number;
+  currentRound: number;
+  entrantCount: number;
+  channelId: string;
+  roundDurationMinutes: number;
+  currentRoundEndsAt?: string | null;
+  tiebreakMode: 'higher_seed' | 'coin_flip' | string;
+  futuresBetId?: number | null;
+  challengeEnabled: boolean;
+  challengeEntryFee: number;
+  challengePrize: number;
+  winnerEntrantId?: number | null;
+  winnerName?: string;
+  createdAt: string;
+  completedAt?: string | null;
+  sportsTemplateId?: number | null;
+  sportKey?: string;
+  autoLockAt?: string | null;
+  reseedDivisional?: boolean;
+  hasRegions?: boolean;
+}
+
+export interface SportsBracketSpecDTO {
+  sportKey: string;
+  displayName: string;
+  defaultTitle: string;
+  bracketSize: number;
+  totalRounds: number;
+  hasRegions: boolean;
+  reseedDivisional: boolean;
+  defaultBestOf: number;
+  formatSummary: string;
+}
+
+export interface SportsTemplateEntrantDTO {
+  slotSeed: number;
+  displaySeed: number;
+  region?: string;
+  name: string;
+  shortName?: string;
+  externalTeamId?: string;
+  playInTeamIds?: string[];
+  imageUrl?: string;
+  eliminatedRound?: number | null;
+}
+
+export interface SportsTemplateMatchDTO {
+  round: number;
+  matchNumber: number;
+  region?: string;
+  entrant1Slot?: number | null;
+  entrant2Slot?: number | null;
+  winnerSlot?: number | null;
+  status: string;
+  seriesBestOf: number;
+  seriesWins1: number;
+  seriesWins2: number;
+  externalGameId?: string;
+  startsAt?: string | null;
+}
+
+export interface SportsBracketTemplateDTO {
+  id: number;
+  templateKey: string;
+  sportKey: string;
+  seasonYear: number;
+  title: string;
+  description: string;
+  status: string;
+  bracketSize: number;
+  totalRounds: number;
+  hasRegions: boolean;
+  reseedDivisional: boolean;
+  locksAt?: string | null;
+  lastSyncedAt?: string | null;
+  syncNotes?: string;
+  linkedGuildCount: number;
+  entrants?: SportsTemplateEntrantDTO[];
+  matches?: SportsTemplateMatchDTO[];
+}
+
+export interface SportsBracketMatchLinePreview {
+  available: boolean;
+  reason?: string;
+  sport: string;
+  gameId: string;
+  homeTeam?: string;
+  awayTeam?: string;
+  startTime?: string | null;
+  provider?: string;
+  hasSpread: boolean;
+  spread?: number | null;
+  formattedSpread?: string;
+  homeSpreadOption?: string;
+  awaySpreadOption?: string;
+  homeSpreadOdds?: number;
+  awaySpreadOdds?: number;
+  hasMoneyline: boolean;
+  homeMoneyline?: number | null;
+  awayMoneyline?: number | null;
+  existingAtsBetId?: number | null;
+  existingMlBetId?: number | null;
+}
+
+export interface BracketDetailDTO {
+  bracket: BracketSummaryDTO;
+  entrants: BracketEntrantDTO[];
+  matches: BracketMatchDTO[];
+  futuresBet?: BracketBetSummaryDTO | null;
+  aliveCount: number;
+  canOpenFutures: boolean;
+  suggestedEqualOdds: Record<string, number>;
+  suggestedSeedOdds: Record<string, number>;
+  challengeEntries: BracketChallengeEntryDTO[];
+  myChallengeEntry?: BracketChallengeEntryDTO | null;
+  challengeLocked: boolean;
 }

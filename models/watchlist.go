@@ -11,7 +11,11 @@ import (
 const (
 	MediaTypeMovie = "movie"
 	MediaTypeTV    = "tv"
+	MediaTypeBook  = "book"
 	MediaTypeGame  = "game"
+
+	MilestoneKindEpisode           = "episode"
+	MilestoneKindReadingCheckpoint = "reading_checkpoint"
 
 	WatchlistStatusUnwatched = "unwatched"
 	WatchlistStatusWatching  = "watching"
@@ -53,6 +57,31 @@ type WatchlistList struct {
 	SpinCount          int        `gorm:"default:0"`
 	LastSpunAt         *time.Time
 	NextSpinAt         *time.Time `gorm:"index"`
+	SpinRiggingEnabled bool       `gorm:"default:false"`
+	WeightPerTicket    float64    `gorm:"default:1"`
+	MaxWeightPerItem   float64    `gorm:"default:5"`
+	MaxBoostsPerUser   int        `gorm:"default:3"`
+}
+
+func (l *WatchlistList) EffectiveWeightPerTicket() float64 {
+	if l == nil || l.WeightPerTicket <= 0 {
+		return 1.0
+	}
+	return l.WeightPerTicket
+}
+
+func (l *WatchlistList) EffectiveMaxWeightPerItem() float64 {
+	if l == nil || l.MaxWeightPerItem < 1.0 {
+		return 5.0
+	}
+	return l.MaxWeightPerItem
+}
+
+func (l *WatchlistList) EffectiveMaxBoostsPerUser() int {
+	if l == nil || l.MaxBoostsPerUser <= 0 {
+		return 3
+	}
+	return l.MaxBoostsPerUser
 }
 
 func (l *WatchlistList) normalize() {
@@ -70,6 +99,15 @@ func (l *WatchlistList) normalize() {
 	}
 	if strings.TrimSpace(l.ThreadNameTemplate) == "" {
 		l.ThreadNameTemplate = "{list} #{num} -- {title}"
+	}
+	if l.WeightPerTicket <= 0 {
+		l.WeightPerTicket = 1.0
+	}
+	if l.MaxWeightPerItem < 1.0 {
+		l.MaxWeightPerItem = 5.0
+	}
+	if l.MaxBoostsPerUser <= 0 {
+		l.MaxBoostsPerUser = 3
 	}
 }
 
@@ -130,14 +168,21 @@ type WatchlistItem struct {
 	ExternalRating       float64
 	ExternalRatingSource string     `gorm:"size:32;default:'tmdb'"`
 	GenresJSON           string     `gorm:"type:json"`
-	ProvidersJSON     string     `gorm:"type:json"`
-	Status            string     `gorm:"size:16;default:'unwatched';index"`
-	AddedByDiscordID  string     `gorm:"index;size:64"`
-	AddedByUsername   string     `gorm:"size:128"`
-	SelectedAt        *time.Time
-	WatchedAt         *time.Time
-	MetadataUpdatedAt *time.Time
-	Tags              []WatchlistTag `gorm:"many2many:watchlist_item_tags;"`
+	ProvidersJSON        string     `gorm:"type:json"`
+	MetadataJSON         string     `gorm:"type:json"`
+	Status               string     `gorm:"size:16;default:'unwatched';index"`
+	AddedByDiscordID     string     `gorm:"index;size:64"`
+	AddedByUsername      string     `gorm:"size:128"`
+	SelectedAt           *time.Time
+	WatchedAt            *time.Time
+	MetadataUpdatedAt    *time.Time
+	ClubScheduleType     string     `gorm:"size:16;default:'none'"`
+	ClubScheduleDay      int        `gorm:"default:3"`
+	ClubScheduleHour     int        `gorm:"default:19"`
+	ClubScheduleTimezone string     `gorm:"size:64;default:'America/New_York'"`
+	ClubItemsPerDrop     int        `gorm:"default:1"`
+	ClubNextDropAt       *time.Time `gorm:"index"`
+	Tags                 []WatchlistTag `gorm:"many2many:watchlist_item_tags;"`
 }
 
 func (i *WatchlistItem) normalizeJSONFields() {
@@ -149,6 +194,18 @@ func (i *WatchlistItem) normalizeJSONFields() {
 	}
 	if strings.TrimSpace(i.ProvidersJSON) == "" {
 		i.ProvidersJSON = "{}"
+	}
+	if strings.TrimSpace(i.MetadataJSON) == "" {
+		i.MetadataJSON = "{}"
+	}
+	if strings.TrimSpace(i.ClubScheduleType) == "" {
+		i.ClubScheduleType = ScheduleTypeNone
+	}
+	if strings.TrimSpace(i.ClubScheduleTimezone) == "" {
+		i.ClubScheduleTimezone = "America/New_York"
+	}
+	if i.ClubItemsPerDrop <= 0 {
+		i.ClubItemsPerDrop = 1
 	}
 	if strings.TrimSpace(i.Status) == "" {
 		i.Status = WatchlistStatusUnwatched
@@ -176,6 +233,10 @@ func (i *WatchlistItem) ExternalRatingLabel() string {
 	switch src {
 	case "imdb":
 		return "IMDb"
+	case "openlibrary":
+		return "Open Library"
+	case "googlebooks":
+		return "Google Books"
 	case "tmdb", "":
 		return "TMDB"
 	default:
@@ -202,6 +263,17 @@ func (i *WatchlistItem) GenresSlice() []string {
 		return []string{}
 	}
 	return genres
+}
+
+func (i *WatchlistItem) MetadataMap() map[string]interface{} {
+	if i == nil || strings.TrimSpace(i.MetadataJSON) == "" {
+		return map[string]interface{}{}
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(i.MetadataJSON), &m); err != nil || m == nil {
+		return map[string]interface{}{}
+	}
+	return m
 }
 
 func (i *WatchlistItem) ProvidersMap() map[string][]string {
@@ -308,4 +380,67 @@ type WatchlistActivity struct {
 	Action         string `gorm:"size:64;not null"`
 	TargetTitle    string `gorm:"size:255"`
 	Details        string `gorm:"type:text"`
+}
+
+type WatchlistSpinBoost struct {
+	gorm.Model
+	ID            uint       `gorm:"primaryKey"`
+	ListID        uint       `gorm:"index;not null"`
+	ItemID        uint       `gorm:"index;not null"`
+	GuildID       string     `gorm:"size:64;index;not null"`
+	UserDiscordID string     `gorm:"size:64;index;not null"`
+	Username      string     `gorm:"size:128"`
+	WeightDelta   float64    `gorm:"not null"`
+	SpinCycleNum  int        `gorm:"default:0"`
+	ConsumedAt    *time.Time `gorm:"index"`
+}
+
+type WatchlistMilestone struct {
+	gorm.Model
+	ID              uint       `gorm:"primaryKey"`
+	WatchlistItemID uint       `gorm:"index;not null"`
+	GuildID         string     `gorm:"size:64;index;not null"`
+	Kind            string     `gorm:"size:24;index;not null"`
+	SortOrder       int        `gorm:"index;not null"`
+	SeasonNumber    int
+	EpisodeNumber   int
+	Title           string     `gorm:"size:255;not null"`
+	Overview        string     `gorm:"type:text"`
+	StillURL        string     `gorm:"size:512"`
+	AirDate         string     `gorm:"size:32"`
+	RuntimeMinutes  int
+	ExternalRating  float64
+	PageStart       int
+	PageEnd         int
+	ChapterRange    string     `gorm:"size:64"`
+	DroppedAt       *time.Time `gorm:"index"`
+	ThreadID        string     `gorm:"size:64"`
+	MessageID       string     `gorm:"size:64"`
+}
+
+type WatchlistMilestoneProgress struct {
+	gorm.Model
+	ID              uint       `gorm:"primaryKey"`
+	MilestoneID     uint       `gorm:"uniqueIndex:idx_milestone_user;not null"`
+	WatchlistItemID uint       `gorm:"index;not null"`
+	GuildID         string     `gorm:"size:64;index;not null"`
+	UserDiscordID   string     `gorm:"uniqueIndex:idx_milestone_user;size:64;not null"`
+	Username        string     `gorm:"size:128"`
+	Completed       bool       `gorm:"default:false"`
+	CompletedAt     *time.Time
+	Rating          *float64
+	Review          string     `gorm:"type:text"`
+}
+
+type WatchlistReadingProgress struct {
+	gorm.Model
+	ID              uint    `gorm:"primaryKey"`
+	WatchlistItemID uint    `gorm:"uniqueIndex:idx_reading_item_user;not null"`
+	GuildID         string  `gorm:"size:64;index;not null"`
+	UserDiscordID   string  `gorm:"uniqueIndex:idx_reading_item_user;size:64;not null"`
+	Username        string  `gorm:"size:128"`
+	Unit            string  `gorm:"size:16;default:'percent'"`
+	CurrentPage     int
+	CurrentChapter  int
+	ProgressPct     float64
 }

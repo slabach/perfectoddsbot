@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -15,6 +16,8 @@ import {
 import { apiFetch } from '../api';
 import { handleExternalLinkClick, isDiscordActivity, resolveImageUrl } from '../discordActivity';
 import { CommunityReviewsResponse, WatchlistItem } from '../types';
+import { CurrencyConfig } from '../utils/currency';
+import { ClubPanel } from './ClubPanel';
 
 interface Props {
   guildId?: string;
@@ -22,6 +25,7 @@ interface Props {
   listName?: string;
   isAdmin: boolean;
   readOnly?: boolean;
+  currency?: CurrencyConfig;
   onClose: () => void;
   onRate?: (item: WatchlistItem) => void;
   onEdit?: (item: WatchlistItem) => void;
@@ -79,6 +83,7 @@ export const WatchlistDetailModal: React.FC<Props> = ({
   listName,
   isAdmin,
   readOnly = false,
+  currency,
   onClose,
   onRate,
   onEdit,
@@ -192,7 +197,7 @@ export const WatchlistDetailModal: React.FC<Props> = ({
         <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-[var(--pf-border)] bg-[var(--pf-card)]">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="pf-micro text-primary-500 dark:text-primary-400 truncate">
-              {item.MediaType === 'tv' ? 'TV Show' : 'Movie'}
+              {item.MediaType === 'tv' ? 'TV Show' : item.MediaType === 'book' ? 'Book' : 'Movie'}
               {listName ? ` • ${listName}` : ''}
             </span>
             <span className={`shrink-0 text-[10px] uppercase font-bold px-2 py-0.5 rounded ${statusBadgeCls}`}>
@@ -221,7 +226,7 @@ export const WatchlistDetailModal: React.FC<Props> = ({
               />
             ) : (
               <div className="w-24 h-36 sm:w-36 sm:h-54 rounded-lg shrink-0 bg-tertiary-950 flex items-center justify-center text-[var(--pf-muted)]">
-                {item.MediaType === 'tv' ? <Tv className="w-7 h-7" /> : <Film className="w-7 h-7" />}
+                {item.MediaType === 'tv' ? <Tv className="w-7 h-7" /> : item.MediaType === 'book' ? <BookOpen className="w-7 h-7" /> : <Film className="w-7 h-7" />}
               </div>
             )}
 
@@ -301,7 +306,14 @@ export const WatchlistDetailModal: React.FC<Props> = ({
                 )}
                 {hasStandaloneScore && (
                   <span className="inline-flex items-center gap-1 rounded-md bg-[var(--pf-card-alt)] border border-[var(--pf-border)] px-2.5 py-1.5 text-xs font-semibold">
-                    {ratingSource === 'imdb' ? 'IMDb' : 'TMDB'} ★ {item.ExternalRating.toFixed(1)}
+                    {ratingSource === 'imdb'
+                      ? 'IMDb'
+                      : ratingSource === 'openlibrary'
+                      ? 'Open Library'
+                      : ratingSource === 'googlebooks'
+                      ? 'Google Books'
+                      : 'TMDB'}{' '}
+                    ★ {item.ExternalRating.toFixed(1)}
                   </span>
                 )}
                 {item.ratingCount > 0 ? (
@@ -320,6 +332,18 @@ export const WatchlistDetailModal: React.FC<Props> = ({
             <p className="sm:hidden text-sm text-[var(--pf-text)] leading-relaxed whitespace-pre-line">
               {item.Overview}
             </p>
+          )}
+
+          {/* TV Watchalong / Book Club Panel */}
+          {guildId && (item.MediaType === 'tv' || item.MediaType === 'book') && (
+            <ClubPanel
+              key={item.ID}
+              guildId={guildId}
+              item={item}
+              isAdmin={isAdmin}
+              readOnly={readOnly}
+              currency={currency}
+            />
           )}
 
           {/* Embedded Trailer */}

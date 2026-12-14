@@ -157,16 +157,28 @@ func normalizeAllowedTypes(allowedTypes []string) map[string]bool {
 	return allowed
 }
 
-func searchCacheKey(query string, allowed map[string]bool) string {
+func normalizeTMDBLanguage(language string) string {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(language, "_", "-"))
+	if trimmed == "" {
+		return "en-US"
+	}
+	return trimmed
+}
+
+func searchCacheKey(query string, allowed map[string]bool, language string) string {
 	types := make([]string, 0, len(allowed))
 	for k := range allowed {
 		types = append(types, k)
 	}
 	sort.Strings(types)
-	return strings.ToLower(strings.TrimSpace(query)) + "|" + strings.Join(types, ",")
+	return strings.ToLower(strings.TrimSpace(query)) + "|" + strings.Join(types, ",") + "|" + strings.ToLower(normalizeTMDBLanguage(language))
 }
 
 func (c *TMDBClient) Search(query string, allowedTypes []string) ([]MediaSearchResult, error) {
+	return c.SearchWithLanguage(query, allowedTypes, "en-US")
+}
+
+func (c *TMDBClient) SearchWithLanguage(query string, allowedTypes []string, language string) ([]MediaSearchResult, error) {
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
 		return []MediaSearchResult{}, nil
@@ -177,7 +189,8 @@ func (c *TMDBClient) Search(query string, allowedTypes []string) ([]MediaSearchR
 		return []MediaSearchResult{}, nil
 	}
 
-	cacheKey := searchCacheKey(trimmed, allowed)
+	lang := normalizeTMDBLanguage(language)
+	cacheKey := searchCacheKey(trimmed, allowed, lang)
 	c.cacheMu.RLock()
 	if entry, ok := c.cache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
 		c.cacheMu.RUnlock()
@@ -191,10 +204,10 @@ func (c *TMDBClient) Search(query string, allowedTypes []string) ([]MediaSearchR
 
 	switch ref.Kind {
 	case "imdb":
-		results, err = c.FindByIMDbID(ref.IMDbID, allowedTypes)
+		results, err = c.findByIMDbIDWithLanguage(ref.IMDbID, allowedTypes, lang)
 	case "tmdb_url", "token":
 		if ref.Source == MediaSourceTMDB && allowed[ref.MediaType] {
-			details, dErr := c.GetDetails(ref.MediaType, ref.ExternalID, "US")
+			details, dErr := c.GetDetailsWithLanguage(ref.MediaType, ref.ExternalID, "US", lang)
 			if dErr != nil {
 				return nil, dErr
 			}
@@ -204,7 +217,7 @@ func (c *TMDBClient) Search(query string, allowedTypes []string) ([]MediaSearchR
 		params := url.Values{}
 		params.Set("query", trimmed)
 		params.Set("include_adult", "false")
-		params.Set("language", "en-US")
+		params.Set("language", lang)
 		params.Set("page", "1")
 
 		var resp external.TMDBSearchResponse
@@ -238,6 +251,10 @@ func (c *TMDBClient) Search(query string, allowedTypes []string) ([]MediaSearchR
 }
 
 func (c *TMDBClient) FindByIMDbID(imdbID string, allowedTypes []string) ([]MediaSearchResult, error) {
+	return c.findByIMDbIDWithLanguage(imdbID, allowedTypes, "en-US")
+}
+
+func (c *TMDBClient) findByIMDbIDWithLanguage(imdbID string, allowedTypes []string, language string) ([]MediaSearchResult, error) {
 	cleanID := strings.ToLower(strings.TrimSpace(imdbID))
 	if cleanID == "" {
 		return nil, errors.New("empty IMDb ID")
@@ -246,6 +263,7 @@ func (c *TMDBClient) FindByIMDbID(imdbID string, allowedTypes []string) ([]Media
 	allowed := normalizeAllowedTypes(allowedTypes)
 	params := url.Values{}
 	params.Set("external_source", "imdb_id")
+	params.Set("language", normalizeTMDBLanguage(language))
 
 	var resp external.TMDBFindResponse
 	if err := c.doGet("/find/"+url.PathEscape(cleanID), params, &resp); err != nil {
@@ -267,6 +285,10 @@ func (c *TMDBClient) FindByIMDbID(imdbID string, allowedTypes []string) ([]Media
 }
 
 func (c *TMDBClient) GetDetails(mediaType string, externalID string, region string) (*MediaDetails, error) {
+	return c.GetDetailsWithLanguage(mediaType, externalID, region, "en-US")
+}
+
+func (c *TMDBClient) GetDetailsWithLanguage(mediaType string, externalID string, region string, language string) (*MediaDetails, error) {
 	cleanType := strings.ToLower(strings.TrimSpace(mediaType))
 	cleanID := strings.TrimSpace(externalID)
 	if cleanID == "" {
@@ -277,9 +299,20 @@ func (c *TMDBClient) GetDetails(mediaType string, externalID string, region stri
 		region = "US"
 	}
 
+	lang := normalizeTMDBLanguage(language)
+	shortLang := strings.ToLower(strings.SplitN(lang, "-", 2)[0])
+	if shortLang == "" {
+		shortLang = "en"
+	}
+	videoLangs := shortLang + ",en,null"
+	if shortLang == "en" {
+		videoLangs = "en,null"
+	}
+
 	params := url.Values{}
 	params.Set("append_to_response", "videos,external_ids,watch/providers")
-	params.Set("language", "en-US")
+	params.Set("language", lang)
+	params.Set("include_video_language", videoLangs)
 
 	switch cleanType {
 	case models.MediaTypeMovie:
@@ -334,11 +367,70 @@ func (c *TMDBClient) GetDetails(mediaType string, externalID string, region stri
 			ExternalRating: tv.VoteAverage,
 			Genres:         extractGenres(tv.Genres),
 			Providers:      extractRegionProviders(tv.WatchProviders, region),
+			Metadata: map[string]interface{}{
+				"numberOfSeasons":  tv.NumberOfSeasons,
+				"numberOfEpisodes": tv.NumberOfEpisodes,
+			},
 		}, nil
 
 	default:
 		return nil, fmt.Errorf("unsupported TMDB media type: %s", mediaType)
 	}
+}
+
+type TMDBEpisodeDTO struct {
+	SeasonNumber   int     `json:"seasonNumber"`
+	EpisodeNumber  int     `json:"episodeNumber"`
+	Title          string  `json:"title"`
+	Overview       string  `json:"overview"`
+	StillURL       string  `json:"stillUrl"`
+	AirDate        string  `json:"airDate"`
+	RuntimeMinutes int     `json:"runtimeMinutes"`
+	ExternalRating float64 `json:"externalRating"`
+}
+
+type TMDBSeasonDetails struct {
+	SeasonNumber int              `json:"seasonNumber"`
+	Name         string           `json:"name"`
+	Episodes     []TMDBEpisodeDTO `json:"episodes"`
+}
+
+func (c *TMDBClient) GetTVSeasonDetails(tmdbID string, seasonNumber int, language string) (*TMDBSeasonDetails, error) {
+	cleanID := strings.TrimSpace(tmdbID)
+	if cleanID == "" {
+		return nil, errors.New("tmdb tv id is required")
+	}
+	if seasonNumber < 0 {
+		seasonNumber = 1
+	}
+	lang := normalizeTMDBLanguage(language)
+	params := url.Values{}
+	params.Set("language", lang)
+
+	var resp external.TMDBSeasonResponse
+	endpoint := fmt.Sprintf("/tv/%s/season/%d", url.PathEscape(cleanID), seasonNumber)
+	if err := c.doGet(endpoint, params, &resp); err != nil {
+		return nil, err
+	}
+
+	eps := make([]TMDBEpisodeDTO, 0, len(resp.Episodes))
+	for _, ep := range resp.Episodes {
+		eps = append(eps, TMDBEpisodeDTO{
+			SeasonNumber:   ep.SeasonNumber,
+			EpisodeNumber:  ep.EpisodeNumber,
+			Title:          strings.TrimSpace(ep.Name),
+			Overview:       strings.TrimSpace(ep.Overview),
+			StillURL:       buildPosterURL(ep.StillPath),
+			AirDate:        strings.TrimSpace(ep.AirDate),
+			RuntimeMinutes: ep.Runtime,
+			ExternalRating: ep.VoteAverage,
+		})
+	}
+	return &TMDBSeasonDetails{
+		SeasonNumber: resp.SeasonNumber,
+		Name:         resp.Name,
+		Episodes:     eps,
+	}, nil
 }
 
 func tmdbSearchItemToResult(item external.TMDBSearchResult, mediaType string) MediaSearchResult {

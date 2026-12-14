@@ -144,14 +144,31 @@ func FormatOdds(odds float64) string {
 	return response
 }
 
-func CalculatePayout(amount int, option int, bet models.Bet) float64 {
-	var odds int
-	if option == 1 {
-		odds = bet.Odds1
-	} else {
-		odds = bet.Odds2
+// EqualOddsForOptionCount returns house-vigged (~5% edge) American odds for an N-option equal-odds market.
+// 2 options -> -110; 3..10 options -> +185, +280, +375, +470, +565, +660, +755, +850.
+func EqualOddsForOptionCount(n int) int {
+	if n <= 2 {
+		return -110
 	}
-	return CalculatePayoutWithOdds(amount, odds)
+	raw := ((float64(n) / 1.05) - 1.0) * 100.0
+	rounded := int(math.Floor(raw/5.0)) * 5
+	if rounded < 100 {
+		return 100
+	}
+	return rounded
+}
+
+// OptionNumberEmoji returns the Discord number keycap emoji for 1..10 (or "#N" fallback).
+func OptionNumberEmoji(option int) string {
+	emojis := []string{"1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"}
+	if option >= 1 && option <= len(emojis) {
+		return emojis[option-1]
+	}
+	return fmt.Sprintf("#%d", option)
+}
+
+func CalculatePayout(amount int, option int, bet models.Bet) float64 {
+	return CalculatePayoutWithOdds(amount, bet.OptionOdds(option))
 }
 
 func CalculatePayoutWithOdds(amount int, odds int) float64 {
@@ -312,17 +329,31 @@ func ResolveWebPortalURL() string {
 // PortalLaunchButtons returns an ActionsRow containing a Launch Discord App
 // (LAUNCH_ACTIVITY) button alongside an Open Web Portal link button.
 func PortalLaunchButtons(portalURL string) []discordgo.MessageComponent {
+	return PortalLaunchButtonsLocalized(portalURL, "Launch Discord App", "Open Web Portal")
+}
+
+// PortalLaunchButtonsLocalized returns an ActionsRow containing localized
+// Launch Discord App and Open Web Portal buttons, falling back to English when blank.
+func PortalLaunchButtonsLocalized(portalURL, launchLabel, portalLabel string) []discordgo.MessageComponent {
+	launch := strings.TrimSpace(launchLabel)
+	if launch == "" || launch == "portal.launch_app" {
+		launch = "Launch Discord App"
+	}
+	portal := strings.TrimSpace(portalLabel)
+	if portal == "" || portal == "portal.open_web" {
+		portal = "Open Web Portal"
+	}
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
 				discordgo.Button{
-					Label:    "Launch Discord App",
+					Label:    launch,
 					Style:    discordgo.PrimaryButton,
 					CustomID: LaunchActivityCustomID,
 					Emoji:    &discordgo.ComponentEmoji{Name: "🚀"},
 				},
 				discordgo.Button{
-					Label: "Open Web Portal",
+					Label: portal,
 					Style: discordgo.LinkButton,
 					URL:   portalURL,
 					Emoji: &discordgo.ComponentEmoji{Name: "🌐"},
@@ -333,10 +364,52 @@ func PortalLaunchButtons(portalURL string) []discordgo.MessageComponent {
 }
 
 func GetOddsFromBet(bet models.Bet, option int) int {
+	return bet.OptionOdds(option)
+}
+
+// ResolveBetOptionLabel returns the label for option (1..10), querying bet_options only when option > 2.
+func ResolveBetOptionLabel(db *gorm.DB, betID uint, option int, opt1, opt2 string) string {
 	if option == 1 {
-		return bet.Odds1
+		return opt1
 	}
-	return bet.Odds2
+	if option == 2 {
+		return opt2
+	}
+	if db != nil && betID > 0 {
+		var row models.BetOption
+		if err := db.Where("bet_id = ? AND option_number = ?", betID, option).First(&row).Error; err == nil && row.Label != "" {
+			return row.Label
+		}
+	}
+	return fmt.Sprintf("Option %d", option)
+}
+
+// CountUserStoreItem returns the user's current quantity of a Store 2.0 consumable in a guild.
+func CountUserStoreItem(db *gorm.DB, guildID, discordID, refKey string) int {
+	if db == nil || strings.TrimSpace(guildID) == "" || strings.TrimSpace(discordID) == "" || strings.TrimSpace(refKey) == "" {
+		return 0
+	}
+	var item models.UserStoreItem
+	if err := db.Where("guild_id = ? AND user_discord_id = ? AND ref_key = ? AND deleted_at IS NULL",
+		guildID, discordID, refKey).First(&item).Error; err != nil {
+		return 0
+	}
+	if item.Quantity < 0 {
+		return 0
+	}
+	return item.Quantity
+}
+
+// ConsumeUserStoreItem atomically decrements 1 unit of a Store 2.0 consumable if available.
+func ConsumeUserStoreItem(db *gorm.DB, guildID, discordID, refKey string) bool {
+	if db == nil || strings.TrimSpace(guildID) == "" || strings.TrimSpace(discordID) == "" || strings.TrimSpace(refKey) == "" {
+		return false
+	}
+	res := db.Model(&models.UserStoreItem{}).
+		Where("guild_id = ? AND user_discord_id = ? AND ref_key = ? AND quantity > 0 AND deleted_at IS NULL",
+			guildID, discordID, refKey).
+		Update("quantity", gorm.Expr("quantity - 1"))
+	return res.Error == nil && res.RowsAffected > 0
 }
 
 func GetUsernameFromUser(user *discordgo.User) string {

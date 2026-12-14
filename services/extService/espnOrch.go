@@ -484,6 +484,9 @@ func GetESPNGame(sportKey, eventID string) (external.ESPN_Event, error) {
 			}
 		}
 	}
+	if summaryEv, sErr := GetESPNEventSummary(cfg.Key, eventID); sErr == nil {
+		return summaryEv, nil
+	}
 	return external.ESPN_Event{}, errors.New("unable to find game")
 }
 

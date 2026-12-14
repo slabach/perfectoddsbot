@@ -48,9 +48,15 @@ func ShowBetSelectMenuForPlayCard(s *discordgo.Session, i *discordgo.Interaction
 		return
 	}
 
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if err := db.Where("guild_id = ?", guildID).First(&guild).Error; err == nil {
+		guildPtr = &guild
+	}
+
 	options := []discordgo.SelectMenuOption{}
 	for _, res := range results {
-		label := fmt.Sprintf("%s (%d pts)", res.Description, res.TotalAmount)
+		label := fmt.Sprintf("%s (%s)", res.Description, common.FormatCurrency(guildPtr, float64(res.TotalAmount)))
 		if len(label) > 100 {
 			label = label[:97] + "..."
 		}
@@ -110,7 +116,7 @@ func HandleEmperorPlay(s *discordgo.Session, i *discordgo.InteractionCreate, db 
 		return fmt.Errorf("guild not found: %v", err)
 	}
 
-	embed := BuildCardResultEmbed(card, &models.CardResult{
+	embed := BuildCardResultEmbedForGuild(&guild, card, &models.CardResult{
 		Message:     "You gained Authority for 1 hour! 10% of all points won by other players will be diverted to the pool.",
 		PointsDelta: 0,
 		PoolDelta:   0,
@@ -193,7 +199,7 @@ func HandlePoolBoyPlay(s *discordgo.Session, i *discordgo.InteractionCreate, db 
 		return nil
 	}
 
-	embed := BuildCardResultEmbed(card, &models.CardResult{
+	embed := BuildCardResultEmbedForGuild(&guild, card, &models.CardResult{
 		Message:     "You cleaned the algae from the pool! The algae bloom effect has been stopped.",
 		PointsDelta: 0,
 		PoolDelta:   0,

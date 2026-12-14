@@ -3,11 +3,13 @@ package scheduler_jobs
 import (
 	"fmt"
 	"log"
+	"math"
 	"perfectOddsBot/models"
 	"perfectOddsBot/models/external"
 	"perfectOddsBot/services/betService"
 	cardService "perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/guildService"
 	"perfectOddsBot/services/messageService"
@@ -44,8 +46,9 @@ func PushAndRefundSportsBet(s *discordgo.Session, db *gorm.DB, bet models.Bet, r
 		claim := tx.Model(&models.Bet{}).
 			Where("id = ? AND paid = ?", bet.ID, false).
 			Updates(map[string]interface{}{
-				"paid":   true,
-				"active": false,
+				"paid":        true,
+				"active":      false,
+				"resolved_at": time.Now().UTC(),
 			})
 		if claim.Error != nil {
 			return claim.Error
@@ -64,6 +67,7 @@ func PushAndRefundSportsBet(s *discordgo.Session, db *gorm.DB, bet models.Bet, r
 				UpdateColumn("points", gorm.Expr("points + ?", float64(entry.Amount))).Error; err != nil {
 				return err
 			}
+			_ = tx.Model(&models.BetEntry{}).Where("id = ?", entry.ID).Update("final_payout", float64(entry.Amount)).Error
 		}
 		return nil
 	})
@@ -449,8 +453,14 @@ func CheckGameEnd(s *discordgo.Session, db *gorm.DB) (err error) {
 							log.Printf("Error updating parlays for bet %d: %v\n", bet.ID, updateErr)
 						}
 					}
+					now := time.Now().UTC()
 					bet.Paid = true
 					bet.Active = false
+					bet.ResolvedAt = &now
+					if winningOption > 0 {
+						wo := winningOption
+						bet.WinningOption = &wo
+					}
 					db.Save(&bet)
 					continue
 				}
@@ -507,6 +517,24 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 	totalWinningPayouts := 0.0
 	lostPoolAmount := 0.0
 	winnerDiscordIDs := make(map[string]float64)
+	type sportsWinnerEntryTrack struct {
+		entryID uint
+		payout  float64
+	}
+	winnerEntriesByUser := make(map[string][]sportsWinnerEntryTrack)
+	recordSportsEntry := func(entryID uint, won *bool, finalPayout float64) {
+		if entryID == 0 {
+			return
+		}
+		updates := map[string]interface{}{
+			"final_payout": finalPayout,
+		}
+		if won != nil {
+			updates["won"] = *won
+		}
+		_ = db.Model(&models.BetEntry{}).Where("id = ?", entryID).Updates(updates).Error
+	}
+	boolPtr := func(b bool) *bool { return &b }
 	for _, entry := range entries {
 		var user models.User
 		db.First(&user, "id = ?", entry.UserID)
@@ -551,12 +579,13 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 				user.TotalPointsLost += float64(entry.Amount)
 				db.Save(&user)
 				lostPoolAmount += float64(entry.Amount)
+				recordSportsEntry(entry.ID, boolPtr(false), 0)
 				cardService.FinishSyndicateLoss(db, user, entry, float64(entry.Amount))
 
 				if spreadDisplay != "" {
-					loserList += fmt.Sprintf("%s - Bet: %s %s - **Lost $%d** (Uno Reverse!)\n", username, betOption, spreadDisplay, entry.Amount)
+					loserList += fmt.Sprintf("%s - Bet: %s %s - **Lost %s** (Uno Reverse!)\n", username, betOption, spreadDisplay, common.FormatCurrency(guild, float64(entry.Amount)))
 				} else {
-					loserList += fmt.Sprintf("%s - Bet: %s - **Lost $%d** (Uno Reverse!)\n", username, betOption, entry.Amount)
+					loserList += fmt.Sprintf("%s - Bet: %s - **Lost %s** (Uno Reverse!)\n", username, betOption, common.FormatCurrency(guild, float64(entry.Amount)))
 				}
 				continue
 			}
@@ -569,7 +598,7 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 				if len(antiAntiBetLosers) > 0 {
 					for _, loser := range antiAntiBetLosers {
 						cardHolderUsername := common.GetUsernameWithDB(db, s, user.GuildID, loser.DiscordID)
-						loserList += fmt.Sprintf("%s - **Lost $%.1f** (Anti-Anti-Bet!)\n", cardHolderUsername, loser.Payout)
+						loserList += fmt.Sprintf("%s - **Lost %s** (Anti-Anti-Bet!)\n", cardHolderUsername, common.FormatCurrency(guild, loser.Payout))
 					}
 				}
 			}
@@ -628,9 +657,12 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			}
 
 			db.Save(&user)
-			totalPayout += modifiedPayout + hedgeRefund
-			totalWinningPayouts += modifiedPayout + hedgeRefund
-			winnerDiscordIDs[user.DiscordID] += modifiedPayout + hedgeRefund
+			entryWonAmt := modifiedPayout + hedgeRefund
+			recordSportsEntry(entry.ID, boolPtr(true), entryWonAmt)
+			totalPayout += entryWonAmt
+			totalWinningPayouts += entryWonAmt
+			winnerDiscordIDs[user.DiscordID] += entryWonAmt
+			winnerEntriesByUser[user.DiscordID] = append(winnerEntriesByUser[user.DiscordID], sportsWinnerEntryTrack{entryID: entry.ID, payout: entryWonAmt})
 
 			if modifiedPayout > 0 {
 				doubleDownMsg := ""
@@ -659,7 +691,7 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 				}
 				hedgeMsg := ""
 				if hedgeApplied && hedgeRefund > 0 {
-					hedgeMsg = fmt.Sprintf(" (Emotional Hedge: Refunding $%.1f)", hedgeRefund)
+					hedgeMsg = fmt.Sprintf(" (Emotional Hedge: Refunding %s)", common.FormatCurrency(guild, hedgeRefund))
 				} else if hedgeApplied {
 					hedgeMsg = " (Emotional Hedge: consumed)"
 				}
@@ -669,9 +701,9 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 				}
 
 				if spreadDisplay != "" {
-					winnersList += fmt.Sprintf("%s - Bet: %s %s - **Won $%.1f**%s%s%s%s%s%s%s\n", username, betOption, spreadDisplay, modifiedPayout, doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
+					winnersList += fmt.Sprintf("%s - Bet: %s %s - **Won %s**%s%s%s%s%s%s%s\n", username, betOption, spreadDisplay, common.FormatCurrency(guild, modifiedPayout), doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
 				} else {
-					winnersList += fmt.Sprintf("%s - Bet: %s - **Won $%.1f**%s%s%s%s%s%s%s\n", username, betOption, modifiedPayout, doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
+					winnersList += fmt.Sprintf("%s - Bet: %s - **Won %s**%s%s%s%s%s%s%s\n", username, betOption, common.FormatCurrency(guild, modifiedPayout), doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
 				}
 			}
 		} else {
@@ -680,11 +712,12 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 				if fixErr == nil && push {
 					user.Points += float64(entry.Amount)
 					db.Save(&user)
+					recordSportsEntry(entry.ID, nil, float64(entry.Amount))
 					_, _ = cardService.ApplyBrassKnuckles(db, user, entry, false)
 					if spreadDisplay != "" {
-						loserList += fmt.Sprintf("%s - Bet: %s %s - **Push** (The Fix Is In refunded $%d)\n", username, betOption, spreadDisplay, entry.Amount)
+						loserList += fmt.Sprintf("%s - Bet: %s %s - **Push** (The Fix Is In refunded %s)\n", username, betOption, spreadDisplay, common.FormatCurrency(guild, float64(entry.Amount)))
 					} else {
-						loserList += fmt.Sprintf("%s - Bet: %s - **Push** (The Fix Is In refunded $%d)\n", username, betOption, entry.Amount)
+						loserList += fmt.Sprintf("%s - Bet: %s - **Push** (The Fix Is In refunded %s)\n", username, betOption, common.FormatCurrency(guild, float64(entry.Amount)))
 					}
 					continue
 				}
@@ -754,9 +787,12 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 				}
 
 				db.Save(&user)
-				totalPayout += modifiedPayout + hedgeRefund
-				totalWinningPayouts += modifiedPayout + hedgeRefund
-				winnerDiscordIDs[user.DiscordID] += modifiedPayout + hedgeRefund
+				entryWonAmt := modifiedPayout + hedgeRefund
+				recordSportsEntry(entry.ID, boolPtr(true), entryWonAmt)
+				totalPayout += entryWonAmt
+				totalWinningPayouts += entryWonAmt
+				winnerDiscordIDs[user.DiscordID] += entryWonAmt
+				winnerEntriesByUser[user.DiscordID] = append(winnerEntriesByUser[user.DiscordID], sportsWinnerEntryTrack{entryID: entry.ID, payout: entryWonAmt})
 
 				if modifiedPayout > 0 {
 					doubleDownMsg := ""
@@ -785,7 +821,7 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 					}
 					hedgeMsg := ""
 					if hedgeApplied && hedgeRefund > 0 {
-						hedgeMsg = fmt.Sprintf(" (Emotional Hedge: Refunding $%.1f)", hedgeRefund)
+						hedgeMsg = fmt.Sprintf(" (Emotional Hedge: Refunding %s)", common.FormatCurrency(guild, hedgeRefund))
 					} else if hedgeApplied {
 						hedgeMsg = " (Emotional Hedge: consumed)"
 					}
@@ -795,9 +831,9 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 					}
 
 					if spreadDisplay != "" {
-						winnersList += fmt.Sprintf("%s - Bet: %s %s - **Won $%.1f** (Uno Reverse!)%s%s%s%s%s%s%s\n", username, betOption, spreadDisplay, modifiedPayout, doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
+						winnersList += fmt.Sprintf("%s - Bet: %s %s - **Won %s** (Uno Reverse!)%s%s%s%s%s%s%s\n", username, betOption, spreadDisplay, common.FormatCurrency(guild, modifiedPayout), doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
 					} else {
-						winnersList += fmt.Sprintf("%s - Bet: %s - **Won $%.1f** (Uno Reverse!)%s%s%s%s%s%s%s\n", username, betOption, modifiedPayout, doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
+						winnersList += fmt.Sprintf("%s - Bet: %s - **Won %s** (Uno Reverse!)%s%s%s%s%s%s%s\n", username, betOption, common.FormatCurrency(guild, modifiedPayout), doubleDownMsg, gamblerMsg, hfaMsg, rtkMsg, heismanMsg, hedgeMsg, insuranceMsg)
 					}
 				}
 				continue
@@ -811,7 +847,7 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 				totalPayout += antiAntiBetPayout
 				for _, winner := range antiAntiBetWinners {
 					cardHolderUsername := common.GetUsernameWithDB(db, s, user.GuildID, winner.DiscordID)
-					winnersList += fmt.Sprintf("%s - **Won $%.1f** (Anti-Anti-Bet!)\n", cardHolderUsername, winner.Payout)
+					winnersList += fmt.Sprintf("%s - **Won %s** (Anti-Anti-Bet!)\n", cardHolderUsername, common.FormatCurrency(guild, winner.Payout))
 				}
 			}
 
@@ -827,11 +863,12 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			if jailApplied && jailRefund > 0 {
 				user.Points += jailRefund
 				db.Save(&user)
+				recordSportsEntry(entry.ID, boolPtr(false), jailRefund)
 				cardService.FinishSyndicateLoss(db, user, entry, 0)
 				if spreadDisplay != "" {
-					loserList += fmt.Sprintf("%s - Bet: %s %s - **Lost $%.0f** (Get Out of Jail Free: Full refund!)\n", username, betOption, spreadDisplay, float64(entry.Amount))
+					loserList += fmt.Sprintf("%s - Bet: %s %s - **Lost %s** (Get Out of Jail Free: Full refund!)\n", username, betOption, spreadDisplay, common.FormatCurrency(guild, float64(entry.Amount)))
 				} else {
-					loserList += fmt.Sprintf("%s - Bet: %s - **Lost $%.0f** (Get Out of Jail Free: Full refund!)\n", username, betOption, float64(entry.Amount))
+					loserList += fmt.Sprintf("%s - Bet: %s - **Lost %s** (Get Out of Jail Free: Full refund!)\n", username, betOption, common.FormatCurrency(guild, float64(entry.Amount)))
 				}
 				continue
 			}
@@ -879,6 +916,7 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			if insuranceApplied && insuranceRefund > 0 {
 				refunded += insuranceRefund
 			}
+			recordSportsEntry(entry.ID, boolPtr(false), refunded)
 			unreimbursed := lossAmount - refunded
 			if unreimbursed < 0 {
 				unreimbursed = 0
@@ -887,14 +925,14 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 
 			hedgeMsg := ""
 			if hedgeApplied && hedgeRefund > 0 {
-				hedgeMsg = fmt.Sprintf(" (Emotional Hedge: Refunding $%.1f)", hedgeRefund)
+				hedgeMsg = fmt.Sprintf(" (Emotional Hedge: Refunding %s)", common.FormatCurrency(guild, hedgeRefund))
 			} else if hedgeApplied {
 				hedgeMsg = " (Emotional Hedge: consumed)"
 			}
 
 			insuranceMsg := ""
 			if insuranceApplied && insuranceRefund > 0 {
-				insuranceMsg = fmt.Sprintf(" (Bet Insurance: Refunding $%.1f)", insuranceRefund)
+				insuranceMsg = fmt.Sprintf(" (Bet Insurance: Refunding %s)", common.FormatCurrency(guild, insuranceRefund))
 			} else if insuranceApplied {
 				insuranceMsg = " (Bet Insurance: consumed)"
 			}
@@ -909,9 +947,9 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			}
 
 			if spreadDisplay != "" {
-				loserList += fmt.Sprintf("%s - Bet: %s %s - **Lost $%.0f**%s%s%s\n", username, betOption, spreadDisplay, actualLoss, hedgeMsg, insuranceMsg, gamblerMsg)
+				loserList += fmt.Sprintf("%s - Bet: %s %s - **Lost %s**%s%s%s\n", username, betOption, spreadDisplay, common.FormatCurrency(guild, actualLoss), hedgeMsg, insuranceMsg, gamblerMsg)
 			} else {
-				loserList += fmt.Sprintf("%s - Bet: %s - **Lost $%.0f**%s%s%s\n", username, betOption, actualLoss, hedgeMsg, insuranceMsg, gamblerMsg)
+				loserList += fmt.Sprintf("%s - Bet: %s - **Lost %s**%s%s%s\n", username, betOption, common.FormatCurrency(guild, actualLoss), hedgeMsg, insuranceMsg, gamblerMsg)
 			}
 		}
 	}
@@ -925,7 +963,7 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			if len(vampireWinners) > 0 {
 				for _, winner := range vampireWinners {
 					cardHolderUsername := common.GetUsernameWithDB(db, s, bet.GuildID, winner.DiscordID)
-					winnersList += fmt.Sprintf("%s - **Won $%.1f** (Vampire)\n", cardHolderUsername, winner.Payout)
+					winnersList += fmt.Sprintf("%s - **Won %s** (Vampire)\n", cardHolderUsername, common.FormatCurrency(guild, winner.Payout))
 				}
 			}
 		}
@@ -938,9 +976,30 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			if len(loversWinners) > 0 {
 				for _, winner := range loversWinners {
 					cardHolderUsername := common.GetUsernameWithDB(db, s, bet.GuildID, winner.DiscordID)
-					winnersList += fmt.Sprintf("%s - **Won $%.1f** (The Lovers)\n", cardHolderUsername, winner.Payout)
+					winnersList += fmt.Sprintf("%s - **Won %s** (The Lovers)\n", cardHolderUsername, common.FormatCurrency(guild, winner.Payout))
 				}
 			}
+		}
+
+		applySportsDiversionToEntries := func(discordID string, divertedAmt float64) {
+			tracks := winnerEntriesByUser[discordID]
+			if len(tracks) == 0 || divertedAmt <= 0 {
+				return
+			}
+			rem := divertedAmt
+			for idx := range tracks {
+				if rem <= 0 {
+					break
+				}
+				sub := rem
+				if sub > tracks[idx].payout {
+					sub = tracks[idx].payout
+				}
+				tracks[idx].payout = math.Round((tracks[idx].payout-sub)*100) / 100
+				rem = math.Round((rem-sub)*100) / 100
+				recordSportsEntry(tracks[idx].entryID, boolPtr(true), tracks[idx].payout)
+			}
+			winnerEntriesByUser[discordID] = tracks
 		}
 
 		devilDiverted, devilDivertedList, devilApplied, err := cardService.ApplyTheDevilIfApplicable(db, bet.GuildID, winnerDiscordIDs)
@@ -950,11 +1009,12 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			totalPayout -= devilDiverted
 			if len(devilDivertedList) > 0 {
 				for _, diverted := range devilDivertedList {
+					applySportsDiversionToEntries(diverted.DiscordID, diverted.Diverted)
 					cardHolderUsername := common.GetUsernameWithDB(db, s, bet.GuildID, diverted.DiscordID)
 					netAmount := winnerDiscordIDs[diverted.DiscordID]
 					grossAmount := netAmount + diverted.Diverted
-					oldStr := fmt.Sprintf("**Won $%.1f**", grossAmount)
-					newStr := fmt.Sprintf("**Won $%.1f** ($%.1f diverted to pool via The Devil)", netAmount, diverted.Diverted)
+					oldStr := fmt.Sprintf("**Won %s**", common.FormatCurrency(guild, grossAmount))
+					newStr := fmt.Sprintf("**Won %s** (%s diverted to pool via The Devil)", common.FormatCurrency(guild, netAmount), common.FormatCurrency(guild, diverted.Diverted))
 					winnersList = replaceWonAmountInUserLine(winnersList, cardHolderUsername, oldStr, newStr)
 				}
 			}
@@ -967,11 +1027,12 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 			totalPayout -= emperorDiverted
 			if len(emperorDivertedList) > 0 {
 				for _, diverted := range emperorDivertedList {
+					applySportsDiversionToEntries(diverted.DiscordID, diverted.Diverted)
 					cardHolderUsername := common.GetUsernameWithDB(db, s, bet.GuildID, diverted.DiscordID)
 					netAmount := winnerDiscordIDs[diverted.DiscordID]
 					grossAmount := netAmount + diverted.Diverted
-					oldStr := fmt.Sprintf("**Won $%.1f**", grossAmount)
-					newStr := fmt.Sprintf("**Won $%.1f** ($%.1f diverted to pool via The Emperor)", netAmount, diverted.Diverted)
+					oldStr := fmt.Sprintf("**Won %s**", common.FormatCurrency(guild, grossAmount))
+					newStr := fmt.Sprintf("**Won %s** (%s diverted to pool via The Emperor)", common.FormatCurrency(guild, netAmount), common.FormatCurrency(guild, diverted.Diverted))
 					winnersList = replaceWonAmountInUserLine(winnersList, cardHolderUsername, oldStr, newStr)
 				}
 			}
@@ -982,15 +1043,41 @@ func ResolveCFBBBet(s *discordgo.Session, bet models.Bet, db *gorm.DB, winningOp
 		db.Model(&models.Guild{}).Where("id = ?", guild.ID).UpdateColumn("pool", gorm.Expr("pool + ?", lostPoolAmount))
 	}
 
+	resolvedAt := time.Now().UTC()
 	bet.Active = false
+	bet.Paid = true
+	bet.ResolvedAt = &resolvedAt
+	if winningOption > 0 {
+		wo := winningOption
+		bet.WinningOption = &wo
+	}
 	db.Save(&bet)
 	_ = cardService.ClearBetAttachments(db, bet.ID)
-	db.Model(&bet).UpdateColumn("paid", true).UpdateColumn("active", false)
+	betUpdates := map[string]interface{}{
+		"paid":        true,
+		"active":      false,
+		"resolved_at": resolvedAt,
+	}
+	if winningOption > 0 {
+		betUpdates["winning_option"] = winningOption
+	}
+	db.Model(&bet).Updates(betUpdates)
 
 	if winningOption > 0 {
 		updateErr := betService.UpdateParlaysOnBetResolution(s, db, bet.ID, winningOption, scoreDiff)
 		if updateErr != nil {
 			log.Printf("Error updating parlays for bet %d: %v\n", bet.ID, updateErr)
+		}
+	}
+
+	winningOdds := bet.OptionOdds(winningOption)
+	for winnerDiscordID, wonPayout := range winnerDiscordIDs {
+		economyService.RecordQuestEvent(db, bet.GuildID, winnerDiscordID, models.QuestEventBetWon, 1)
+		if pts := int(math.Round(wonPayout)); pts >= 1 {
+			economyService.RecordQuestEvent(db, bet.GuildID, winnerDiscordID, models.QuestEventBetWonPoints, pts)
+		}
+		if winningOdds >= 150 {
+			economyService.RecordQuestEvent(db, bet.GuildID, winnerDiscordID, models.QuestEventUnderdogBetWon, 1)
 		}
 	}
 

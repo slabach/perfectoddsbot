@@ -227,11 +227,29 @@ func TestHandleGuildCreate_SendsOnceWithEmptyBetChannelAndNoPings(t *testing.T) 
 			5.0,   // watchlist_reward_add
 			2.0,   // watchlist_reward_vote
 			10.0,  // watchlist_reward_rate
+			5.0,   // watchlist_reward_episode
 			nil,   // watchlist_share_token
+			"",    // watchlist_club_name
 			true,  // broadcast_announcements_enabled
 			"admins",
 			"[]",
-			nil, // welcome_sent_at initially nil
+			nil,     // welcome_sent_at initially nil
+			"en-US", // language
+			"",      // currency_name
+			"",      // currency_emoji
+			25.0,    // daily_base_reward
+			"",      // store_fulfillment_channel_id
+			1.0,     // card_store_price_multiplier
+			false,   // chat_drops_enabled
+			"[]",    // chat_drop_channel_ids
+			"quick_claim", // chat_drop_mode
+			60,      // chat_drop_cooldown_minutes
+			15,      // chat_drop_message_threshold
+			15.0,    // chat_drop_reward_min
+			50.0,    // chat_drop_reward_max
+			1,       // chat_drop_max_claims
+			true,    // weekly_quests_enabled
+			1.0,     // weekly_quest_reward_multiplier
 		).
 		WillReturnResult(sqlmock.NewResult(55, 1))
 
@@ -344,6 +362,128 @@ func TestHandleGuildCreate_ResetsWelcomeSentAtOnSendError(t *testing.T) {
 		},
 	})
 
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet SQL expectations: %v", err)
+	}
+}
+
+func TestHandleGuildCreate_DetectsPreferredLocale(t *testing.T) {
+	resetWelcomeTestHooks(t)
+	db, mock, cleanup := openGuildMockDB(t)
+	defer cleanup()
+
+	now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+
+	channelPermChecker = func(_ *discordgo.Session, _ string, _ *discordgo.Channel) bool { return true }
+	fetchDiscordGuild = func(_ *discordgo.Session, guildID string) (*discordgo.Guild, error) {
+		return &discordgo.Guild{ID: guildID, Name: "Tokyo Server", PreferredLocale: "ja"}, nil
+	}
+
+	var gotMsg *discordgo.MessageSend
+	sendWelcomeMessage = func(_ *discordgo.Session, _ string, msg *discordgo.MessageSend) (*discordgo.Message, error) {
+		gotMsg = msg
+		return &discordgo.Message{ID: "msg-welcome-ja"}, nil
+	}
+
+	mock.ExpectQuery("SELECT \\* FROM `guilds` WHERE guild_id = \\? AND `guilds`\\.`deleted_at` IS NULL ORDER BY `guilds`\\.`id` LIMIT \\?").
+		WithArgs("g-ja", 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+
+	mock.ExpectExec("INSERT INTO `guilds`").
+		WithArgs(
+			sqlmock.AnyArg(), // created_at
+			sqlmock.AnyArg(), // updated_at
+			nil,              // deleted_at
+			"g-ja",           // guild_id
+			"Tokyo Server",
+			"",    // bet_channel_id
+			"",    // card_channel_id
+			"",    // card_thread_id
+			0.5,   // points_per_message
+			1000.0,
+			false, // premium_enabled
+			false, // manual_premium_override
+			nil,   // premium_trial_ends_at
+			nil,   // premium_trial_used_at
+			nil,   // premium_trial_notified_at
+			nil,   // subscribed_team
+			0.0,   // pool
+			10.0,  // card_draw_cost
+			60,    // card_draw_cooldown_minutes
+			true,  // card_drawing_enabled
+			false, // restricted_draw_enabled
+			"[]",  // restricted_draw_user_ids
+			"[]",  // restricted_draw_card_ids
+			nil,   // pool_drain_until
+			nil,   // emperor_active_until
+			nil,   // emperor_holder_discord_id
+			nil,   // bagman_active_until
+			nil,   // bagman_holder_discord_id
+			0,     // total_card_draws
+			0,     // last_epic_draw_at
+			0,     // last_mythic_draw_at
+			true,  // tarot_expansion
+			true,  // collegiate_expansion
+			true,  // syndicate_expansion
+			true,  // watchlist_expansion
+			"",    // watchlist_channel_id
+			"US",  // watchlist_region
+			5.0,   // watchlist_reward_add
+			2.0,   // watchlist_reward_vote
+			10.0,  // watchlist_reward_rate
+			5.0,   // watchlist_reward_episode
+			nil,   // watchlist_share_token
+			"",    // watchlist_club_name
+			true,  // broadcast_announcements_enabled
+			"admins",
+			"[]",
+			nil,  // welcome_sent_at
+			"ja", // detected from PreferredLocale
+			"",   // currency_name
+			"",   // currency_emoji
+			25.0, // daily_base_reward
+			"",   // store_fulfillment_channel_id
+			1.0,  // card_store_price_multiplier
+			false,         // chat_drops_enabled
+			"[]",          // chat_drop_channel_ids
+			"quick_claim", // chat_drop_mode
+			60,            // chat_drop_cooldown_minutes
+			15,            // chat_drop_message_threshold
+			15.0,          // chat_drop_reward_min
+			50.0,          // chat_drop_reward_max
+			1,             // chat_drop_max_claims
+			true,          // weekly_quests_enabled
+			1.0,           // weekly_quest_reward_multiplier
+		).
+		WillReturnResult(sqlmock.NewResult(56, 1))
+
+	mock.ExpectExec("UPDATE `guilds` SET `welcome_sent_at`=\\?,`updated_at`=\\? WHERE \\(id = \\? AND welcome_sent_at IS NULL\\) AND `guilds`\\.`deleted_at` IS NULL").
+		WithArgs(now.UTC(), sqlmock.AnyArg(), uint(56)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	HandleGuildCreate(&discordgo.Session{}, db, &discordgo.GuildCreate{
+		Guild: &discordgo.Guild{
+			ID:              "g-ja",
+			Name:            "Tokyo Server",
+			PreferredLocale: "ja",
+			JoinedAt:        now.Add(-5 * time.Second),
+			SystemChannelID: "ch-system",
+			Channels: []*discordgo.Channel{
+				{ID: "ch-system", GuildID: "g-ja", Name: "welcome", Type: discordgo.ChannelTypeGuildText, Position: 0},
+			},
+		},
+	})
+
+	if gotMsg == nil || len(gotMsg.Embeds) != 1 {
+		t.Fatalf("expected localized welcome message")
+	}
+	if !strings.Contains(gotMsg.Embeds[0].Title, "ようこそ") {
+		t.Errorf("expected Japanese welcome title, got %q", gotMsg.Embeds[0].Title)
+	}
+	if len(gotMsg.Embeds[0].Fields) != 5 {
+		t.Errorf("expected 5 expanded welcome fields, got %d", len(gotMsg.Embeds[0].Fields))
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet SQL expectations: %v", err)
 	}

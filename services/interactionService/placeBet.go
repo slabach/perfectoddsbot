@@ -5,6 +5,7 @@ import (
 	"math"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/i18n"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -18,6 +19,30 @@ func PlaceBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB,
 	if err != nil {
 		return err
 	}
+	return openBetWagerModal(s, i, db, betID, option)
+}
+
+func PlaceBetSelect(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, customID string) error {
+	var betID uint
+	if _, err := fmt.Sscanf(customID, "bet_select_%d", &betID); err != nil {
+		return err
+	}
+	values := i.MessageComponentData().Values
+	if len(values) == 0 {
+		return fmt.Errorf("no option selected")
+	}
+	return openBetWagerModal(s, i, db, betID, values[0])
+}
+
+func openBetWagerModal(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, betID uint, option string) error {
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if db != nil && i != nil && i.GuildID != "" {
+		if gErr := db.Where("guild_id = ?", i.GuildID).First(&guild).Error; gErr == nil {
+			guildPtr = &guild
+		}
+	}
+	loc := i18n.InteractionLocale(i, guildPtr)
 
 	var bet models.Bet
 	betRes := db.First(&bet, "id = ? AND guild_id = ?", betID, i.GuildID)
@@ -25,7 +50,7 @@ func PlaceBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB,
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "🔒 Betting is closed for this bet.",
+				Content: i18n.T(loc, "bet.err_closed"),
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -45,25 +70,25 @@ func PlaceBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB,
 		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: fmt.Sprintf("❄️ You are frozen from betting! You can bet again in %s.", timeLeft),
+				Content: i18n.T(loc, "bet.err_frozen", map[string]any{"time": timeLeft.String()}),
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
 	}
 
-	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseModal,
 		Data: &discordgo.InteractionResponseData{
-			Title:    "Enter Bet Amount",
+			Title:    i18n.T(loc, "bet.modal_title"),
 			CustomID: fmt.Sprintf("submit_bet_%d_%s", betID, option),
 			Components: []discordgo.MessageComponent{
 				discordgo.ActionsRow{
 					Components: []discordgo.MessageComponent{
 						discordgo.TextInput{
 							CustomID:    "bet_amount",
-							Label:       fmt.Sprintf("Bet Amount (Max: %.0f)", math.Floor(user.Points)),
+							Label:       i18n.T(loc, "bet.modal_label", map[string]any{"max": fmt.Sprintf("%.0f", math.Floor(user.Points))}),
 							Style:       discordgo.TextInputShort,
-							Placeholder: "Enter amount",
+							Placeholder: i18n.T(loc, "bet.modal_placeholder"),
 							Required:    true,
 						},
 					},

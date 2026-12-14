@@ -23,4 +23,7 @@ type User struct {
 	BetLockoutUntil      *time.Time
 	LastActiveAt         *time.Time
 	TotalCardsDrawn      int `gorm:"default:0"`
+	DailyStreak          int `gorm:"default:0"`
+	LastDailyClaimDate   string `gorm:"size:16;default:''"`
+	DoublePointsUntil    *time.Time
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/cardService/cards"
 	"perfectOddsBot/services/common"
 	"strings"
 
@@ -46,6 +47,12 @@ func ShowPointRangeUserSelectMenu(s *discordgo.Session, i *discordgo.Interaction
 		return
 	}
 
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if err := db.Where("guild_id = ?", guildID).First(&guild).Error; err == nil {
+		guildPtr = &guild
+	}
+
 	var allUsers []models.User
 	if err := db.Where("guild_id = ? AND discord_id != ?", guildID, userID).Find(&allUsers).Error; err != nil {
 		common.SendError(s, i, err, db)
@@ -64,7 +71,7 @@ func ShowPointRangeUserSelectMenu(s *discordgo.Session, i *discordgo.Interaction
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: fmt.Sprintf("🎴 <@%s> drew **%s**!\n%s\n\nNo users found within %.0f points of you (you have %.1f points). This card fizzles out.", userID, cardName, cardDescription, maxPointDifference, drawer.Points),
+				Content: fmt.Sprintf("🎴 <@%s> drew **%s**!\n%s\n\nNo users found within %s of you (you have %s). This card fizzles out.", userID, cardName, cardDescription, common.FormatCurrency(guildPtr, maxPointDifference), common.FormatCurrency(guildPtr, drawer.Points)),
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -91,7 +98,7 @@ func ShowPointRangeUserSelectMenu(s *discordgo.Session, i *discordgo.Interaction
 			displayName = displayName[:22] + "..."
 		}
 
-		description := fmt.Sprintf("%.1f points", u.Points)
+		description := common.FormatCurrency(guildPtr, u.Points)
 		if len(description) > 100 {
 			description = description[:97] + "..."
 		}
@@ -118,7 +125,7 @@ func ShowPointRangeUserSelectMenu(s *discordgo.Session, i *discordgo.Interaction
 	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Content: fmt.Sprintf("🎴 <@%s> drew **%s**!\n%s\n\nSelect a user within %.0f points of you (you have %.1f points):", userID, cardName, cardDescription, maxPointDifference, drawer.Points),
+			Content: fmt.Sprintf("🎴 <@%s> drew **%s**!\n%s\n\nSelect a user within %s of you (you have %s):", userID, cardName, cardDescription, common.FormatCurrency(guildPtr, maxPointDifference), common.FormatCurrency(guildPtr, drawer.Points)),
 			Components: []discordgo.MessageComponent{
 				discordgo.ActionsRow{
 					Components: []discordgo.MessageComponent{
@@ -178,6 +185,12 @@ func ShowTransferPortalUserSelectMenu(s *discordgo.Session, i *discordgo.Interac
 		return
 	}
 
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if err := db.Where("guild_id = ?", guildID).First(&guild).Error; err == nil {
+		guildPtr = &guild
+	}
+
 	var selectOptions []discordgo.SelectMenuOption
 	for _, u := range eligibleUsers {
 		displayName := ""
@@ -192,7 +205,7 @@ func ShowTransferPortalUserSelectMenu(s *discordgo.Session, i *discordgo.Interac
 		if len(displayName) > 25 {
 			displayName = displayName[:22] + "..."
 		}
-		description := fmt.Sprintf("%.1f points", u.Points)
+		description := common.FormatCurrency(guildPtr, u.Points)
 		if len(description) > 100 {
 			description = description[:97] + "..."
 		}
@@ -246,12 +259,14 @@ func ShowBetSelectMenu(s *discordgo.Session, i *discordgo.InteractionCreate, car
 		Option2     string
 	}
 
-	err := db.Table("bet_entries").
+	q := db.Table("bet_entries").
 		Select("bets.id as bet_id, bets.description, bet_entries.option, bets.option1, bets.option2").
 		Joins("JOIN bets ON bets.id = bet_entries.bet_id").
-		Where("bet_entries.user_id = (SELECT id FROM users WHERE discord_id = ? AND guild_id = ?) AND bets.active = ? AND bets.paid = ? AND bet_entries.deleted_at IS NULL AND bets.deleted_at IS NULL", userID, guildID, true, false).
-		Limit(25).
-		Scan(&results).Error
+		Where("bet_entries.user_id = (SELECT id FROM users WHERE discord_id = ? AND guild_id = ?) AND bets.active = ? AND bets.paid = ? AND bet_entries.deleted_at IS NULL AND bets.deleted_at IS NULL", userID, guildID, true, false)
+	if cardID == cards.UnoReverseCardID {
+		q = q.Where(TwoOptionBetWhereSQL)
+	}
+	err := q.Limit(25).Scan(&results).Error
 
 	if err != nil {
 		common.SendError(s, i, fmt.Errorf("error fetching bets: %v", err), db)
@@ -259,10 +274,14 @@ func ShowBetSelectMenu(s *discordgo.Session, i *discordgo.InteractionCreate, car
 	}
 
 	if len(results) == 0 {
+		emptyMsg := fmt.Sprintf("🎴 <@%s> drew **%s**!\n%s\n\nYou have no active bets to use this card on! The card fizzles out.", userID, cardName, cardDescription)
+		if cardID == cards.UnoReverseCardID {
+			emptyMsg = fmt.Sprintf("🎴 <@%s> drew **%s**!\n%s\n\nYou have no active 2-option bets to use this card on! The card fizzles out.", userID, cardName, cardDescription)
+		}
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: fmt.Sprintf("🎴 <@%s> drew **%s**!\n%s\n\nYou have no active bets to use this card on! The card fizzles out.", userID, cardName, cardDescription),
+				Content: emptyMsg,
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -274,10 +293,7 @@ func ShowBetSelectMenu(s *discordgo.Session, i *discordgo.InteractionCreate, car
 
 	options := []discordgo.SelectMenuOption{}
 	for _, res := range results {
-		pickedTeam := res.Option1
-		if res.Option == 2 {
-			pickedTeam = res.Option2
-		}
+		pickedTeam := common.ResolveBetOptionLabel(db, res.BetID, res.Option, res.Option1, res.Option2)
 
 		label := fmt.Sprintf("%s (Pick: %s)", res.Description, pickedTeam)
 		if len(label) == 0 {

@@ -5,46 +5,11 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
-
-func ShowPoints(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
-	userID := i.Member.User.ID
-	guildID := i.GuildID
-
-	guild, err := guildService.GetGuildInfo(s, db, guildID, i.ChannelID)
-	if err != nil {
-		common.SendError(s, i, fmt.Errorf("error getting guild info: %v", err), db)
-		return
-	}
-
-	var user models.User
-	result := db.FirstOrCreate(&user, models.User{DiscordID: userID, GuildID: guildID})
-	if result.RowsAffected == 1 {
-		user.Points = guild.StartingPoints
-	}
-
-	username := common.GetUsernameFromUser(i.Member.User)
-	common.UpdateUserUsername(db, &user, username)
-
-	if result.RowsAffected == 1 {
-		db.Save(&user)
-	}
-
-	response := fmt.Sprintf("You have **%.1f** points.", user.Points)
-	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: response,
-			Flags:   discordgo.MessageFlagsEphemeral,
-		},
-	})
-	if err != nil {
-		return
-	}
-}
 
 func ShowStats(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
 	userID := i.Member.User.ID
@@ -71,56 +36,58 @@ func ShowStats(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 		winRate = float64(user.TotalBetsWon) / float64(totalBets) * 100
 	}
 
+	locale := i18n.InteractionLocale(i, guild)
+	userMention := fmt.Sprintf("<@%s>", userID)
 	embed := &discordgo.MessageEmbed{
-		Title:       "📊 Your Betting Statistics",
-		Description: fmt.Sprintf("Statistics for <@%s>", userID),
+		Title:       i18n.T(locale, "points.stats_title"),
+		Description: i18n.T(locale, "points.stats_desc", map[string]any{"user": userMention}),
 		Color:       0xe67e22,
 		Fields: []*discordgo.MessageEmbedField{
 			{
-				Name:   "Bets Won",
+				Name:   i18n.T(locale, "points.bets_won"),
 				Value:  fmt.Sprintf("%d", user.TotalBetsWon),
 				Inline: true,
 			},
 			{
-				Name:   "Bets Lost",
+				Name:   i18n.T(locale, "points.bets_lost"),
 				Value:  fmt.Sprintf("%d", user.TotalBetsLost),
 				Inline: true,
 			},
 			{
-				Name:   "Total Bets",
+				Name:   i18n.T(locale, "points.total_bets"),
 				Value:  fmt.Sprintf("%d", totalBets),
 				Inline: true,
 			},
 			{
-				Name:   "Win Rate",
+				Name:   i18n.T(locale, "points.win_rate"),
 				Value:  fmt.Sprintf("%.1f%%", winRate),
 				Inline: true,
 			},
 			{
-				Name:   "Points Won",
-				Value:  fmt.Sprintf("%.1f", user.TotalPointsWon),
+				Name:   i18n.T(locale, "points.points_won"),
+				Value:  common.FormatCurrency(guild, user.TotalPointsWon),
 				Inline: true,
 			},
 			{
-				Name:   "Points Lost",
-				Value:  fmt.Sprintf("%.1f", user.TotalPointsLost),
+				Name:   i18n.T(locale, "points.points_lost"),
+				Value:  common.FormatCurrency(guild, user.TotalPointsLost),
 				Inline: true,
 			},
 			{
-				Name:   "Net Points",
-				Value:  fmt.Sprintf("%.1f", netPoints),
+				Name:   i18n.T(locale, "points.net_points"),
+				Value:  common.FormatCurrency(guild, netPoints),
 				Inline: true,
 			},
 			{
-				Name:   "Current Points",
-				Value:  fmt.Sprintf("%.1f", user.Points),
+				Name:   i18n.T(locale, "points.current_points"),
+				Value:  common.FormatCurrency(guild, user.Points),
 				Inline: true,
 			},
 		},
 	}
 
 	if totalBets == 0 {
-		embed.Description = fmt.Sprintf("Statistics for <@%s>\n\nYou haven't placed any bets yet!", userID)
+		embed.Description = i18n.T(locale, "points.stats_no_bets", map[string]any{"user": userMention})
 	}
 
 	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{

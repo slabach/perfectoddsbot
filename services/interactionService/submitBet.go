@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/betService"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
 	"strconv"
 	"time"
 
@@ -22,6 +25,7 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	if err != nil {
 		return err
 	}
+	loc := i18n.InteractionLocale(i, guild)
 
 	_, err = fmt.Sscanf(customID, "submit_bet_%d_%s", &betID, &option)
 	if err != nil {
@@ -33,7 +37,7 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	amountStr := i.ModalSubmitData().Components[0].(*discordgo.ActionsRow).Components[0].(*discordgo.TextInput).Value
 	amount, err := strconv.Atoi(amountStr)
 	if err != nil || amount <= 0 {
-		response := "Invalid bet amount. Please enter a positive number."
+		response := i18n.T(loc, "bet.err_invalid_amount")
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -64,7 +68,7 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	}
 
 	if user.Points < float64(amount) {
-		response := "You do not have enough points to place this bet."
+		response := i18n.T(loc, "bet.err_insufficient")
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -81,7 +85,7 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	var bet models.Bet
 	result = db.First(&bet, "id = ? AND guild_id = ? AND active = ?", betID, guildID, true)
 	if result.Error != nil || bet.ID == 0 || (bet.GameStartDate != nil && time.Now().UTC().After(*bet.GameStartDate)) {
-		response := "This bet is closed."
+		response := i18n.T(loc, "bet.err_bet_closed_short")
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
@@ -93,6 +97,16 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 			return errors.New(fmt.Sprintf("Error sending message: %v", err))
 		}
 		return nil
+	}
+	betService.LoadBetOptions(db, &bet)
+	if !bet.HasOption(optionVal) {
+		return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Content: i18n.T(loc, "bet.err_invalid_option"),
+				Flags:   discordgo.MessageFlagsEphemeral,
+			},
+		})
 	}
 
 	betEntry := models.BetEntry{
@@ -110,36 +124,45 @@ func SubmitBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	}
 	db.Create(&betEntry)
 
-	col := "bets_option1"
-	if optionVal == 2 {
-		col = "bets_option2"
+	if optionVal == 1 || optionVal == 2 {
+		col := "bets_option1"
+		if optionVal == 2 {
+			col = "bets_option2"
+		}
+		db.Model(&models.Bet{}).Where("id = ?", betID).UpdateColumn(col, gorm.Expr(col+" + 1"))
 	}
-	db.Model(&models.Bet{}).Where("id = ?", betID).UpdateColumn(col, gorm.Expr(col+" + 1"))
+	if bet.IsMultiOption() {
+		db.Model(&models.BetOption{}).
+			Where("bet_id = ? AND option_number = ?", betID, optionVal).
+			UpdateColumn("bet_count", gorm.Expr("bet_count + 1"))
+	}
 
 	now := time.Now()
 	user.LastActiveAt = &now
 	user.Points -= float64(amount)
 	db.Save(&user)
+	economyService.RecordQuestEvent(db, guild.GuildID, user.DiscordID, models.QuestEventBetPlaced, 1)
+	economyService.RecordQuestEvent(db, guild.GuildID, user.DiscordID, models.QuestEventBetWagered, amount)
 
-	optionName := bet.Option1
-	if optionVal == 2 {
-		optionName = bet.Option2
-	}
+	optionName := bet.OptionLabel(optionVal)
 
 	potentialPayout := common.CalculatePayout(amount, optionVal, bet)
 
 	embed := &discordgo.MessageEmbed{
-		Title:       "✅ Bet Placed Successfully",
-		Description: fmt.Sprintf("You've placed **%d** points on **%s**", amount, optionName),
+		Title: i18n.T(loc, "bet.placed_title"),
+		Description: i18n.T(loc, "bet.placed_desc", map[string]any{
+			"amount": common.FormatCurrency(guild, float64(amount)),
+			"option": optionName,
+		}),
 		Fields: []*discordgo.MessageEmbedField{
 			{
-				Name:   "Remaining Points",
-				Value:  fmt.Sprintf("%.1f", user.Points),
+				Name:   i18n.T(loc, "bet.placed_remaining"),
+				Value:  common.FormatCurrency(guild, user.Points),
 				Inline: true,
 			},
 			{
-				Name:   "Potential Payout",
-				Value:  fmt.Sprintf("%.1f", potentialPayout),
+				Name:   i18n.T(loc, "bet.placed_payout"),
+				Value:  common.FormatCurrency(guild, potentialPayout),
 				Inline: true,
 			},
 		},

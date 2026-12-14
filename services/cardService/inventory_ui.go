@@ -29,12 +29,21 @@ func MyInventory(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.
 		common.SendError(s, i, fmt.Errorf("error fetching user: %v", result.Error), db)
 		return
 	}
+	if i.Member != nil && i.Member.User != nil {
+		username := common.GetUsernameFromUser(i.Member.User)
+		common.UpdateUserUsername(db, &user, username)
+	}
+	if result.RowsAffected == 1 {
+		db.Save(&user)
+	}
 
 	inventory, err := getUserInventory(db, user.ID, guildID)
 	if err != nil {
 		common.SendError(s, i, fmt.Errorf("error fetching inventory: %v", err), db)
 		return
 	}
+
+	storeLines := buildInventoryStoreLines(db, guildID, userID, &user, time.Now())
 
 	cardCounts := make(map[uint]int)
 	for _, item := range inventory {
@@ -148,31 +157,51 @@ func MyInventory(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.
 		}
 	}
 
+	balanceField := &discordgo.MessageEmbedField{
+		Name:   "💰 Balance",
+		Value:  common.FormatCurrency(guild, user.Points),
+		Inline: true,
+	}
+
 	if len(cardCounts) == 0 {
-		fields := []*discordgo.MessageEmbedField{
-			{
-				Name:   "⏱️ Timer Reset",
-				Value:  countdownText,
-				Inline: true,
-			},
-			{
-				Name:   "💰 Next Draw Cost",
-				Value:  fmt.Sprintf("%.0f points", nextDrawCost),
-				Inline: true,
-			},
+		fields := []*discordgo.MessageEmbedField{balanceField}
+		if len(storeLines) > 0 {
+			fields = append(fields, &discordgo.MessageEmbedField{
+				Name:   "🛍️ Store Items",
+				Value:  strings.Join(storeLines, "\n"),
+				Inline: false,
+			})
+		}
+		if guild.CardDrawingEnabled {
+			fields = append(fields,
+				&discordgo.MessageEmbedField{
+					Name:   "⏱️ Timer Reset",
+					Value:  countdownText,
+					Inline: true,
+				},
+				&discordgo.MessageEmbedField{
+					Name:   "🎴 Next Draw Cost",
+					Value:  common.FormatCurrency(guild, nextDrawCost),
+					Inline: true,
+				},
+			)
+			if lockoutText != "" {
+				fields = append(fields, &discordgo.MessageEmbedField{
+					Name:   "🚫 Draw Lockout",
+					Value:  lockoutText,
+					Inline: true,
+				})
+			}
 		}
 
-		if lockoutText != "" {
-			fields = append(fields, &discordgo.MessageEmbedField{
-				Name:   "🚫 Draw Lockout",
-				Value:  lockoutText,
-				Inline: true,
-			})
+		desc := "No cards in your hand yet."
+		if guild.CardDrawingEnabled {
+			desc = "No cards in your hand yet — use `/draw-card` or `/store` to pick up cards!"
 		}
 
 		embed := &discordgo.MessageEmbed{
-			Title:       "🎴 Your Inventory",
-			Description: "Your inventory is empty. Draw some cards to add them to your hand!",
+			Title:       "🎒 Your Inventory",
+			Description: desc,
 			Color:       0x3498DB,
 			Fields:      fields,
 		}
@@ -218,10 +247,17 @@ func MyInventory(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.
 	}
 
 	embed := &discordgo.MessageEmbed{
-		Title:       "🎴 Your Inventory",
-		Description: "Cards currently in your hand",
+		Title:       "🎒 Your Inventory",
+		Description: "Your balance, store items, and cards",
 		Color:       0x3498DB,
-		Fields:      []*discordgo.MessageEmbedField{},
+		Fields:      []*discordgo.MessageEmbedField{balanceField},
+	}
+	if len(storeLines) > 0 {
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "🛍️ Store Items",
+			Value:  strings.Join(storeLines, "\n"),
+			Inline: false,
+		})
 	}
 
 	for _, rarity := range rarityOrder {
@@ -265,7 +301,7 @@ func MyInventory(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.
 		Inline: true,
 	})
 
-	costText := fmt.Sprintf("%.0f points", nextDrawCost)
+	costText := common.FormatCurrency(guild, nextDrawCost)
 	if nextDrawCost == 0 {
 		if hasFullRide {
 			costText = "Free (Full Ride)"
@@ -293,11 +329,11 @@ func MyInventory(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.
 			modifiers = append(modifiers, "Coupon: 25%% off")
 		}
 		if len(modifiers) > 0 {
-			costText = fmt.Sprintf("%.0f points (%s)", nextDrawCost, strings.Join(modifiers, ", "))
+			costText = fmt.Sprintf("%s (%s)", common.FormatCurrency(guild, nextDrawCost), strings.Join(modifiers, ", "))
 		}
 	}
 	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
-		Name:   "💰 Next Draw Cost",
+		Name:   "🎴 Next Draw Cost",
 		Value:  costText,
 		Inline: true,
 	})
@@ -321,4 +357,66 @@ func MyInventory(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.
 		common.SendError(s, i, err, db)
 		return
 	}
+}
+
+func defaultUtilityLabel(refKey string) string {
+	switch refKey {
+	case models.UtilityStreakFreeze:
+		return "Streak Freeze"
+	case models.UtilityDoubleTimeBoost:
+		return "Double-Time Boost (24h)"
+	case models.UtilityDrawCooldownReset:
+		return "Draw Cooldown Reset"
+	case models.UtilityExtraNominationSlot:
+		return "Extra Nomination Slot"
+	case models.UtilityCustomBetPass:
+		return "Custom Bet Pass"
+	case models.UtilityWheelBoostTicket:
+		return "Wheel Boost Ticket"
+	default:
+		return refKey
+	}
+}
+
+func buildInventoryStoreLines(db *gorm.DB, guildID, userID string, user *models.User, now time.Time) []string {
+	var lines []string
+	if user != nil && user.DoublePointsUntil != nil && now.Before(*user.DoublePointsUntil) {
+		lines = append(lines, fmt.Sprintf("⚡ **2x Chat Points Boost** — active until <t:%d:R>", user.DoublePointsUntil.Unix()))
+	}
+
+	var owned []models.UserStoreItem
+	db.Where("guild_id = ? AND user_discord_id = ? AND quantity > 0", guildID, userID).
+		Order("ref_key ASC").Find(&owned)
+
+	if len(owned) > 0 {
+		var customRows []models.GuildStoreItem
+		db.Where("guild_id = ? AND item_type = ?", guildID, models.StoreItemTypeUtility).Find(&customRows)
+		customByRef := make(map[string]models.GuildStoreItem, len(customRows))
+		for _, r := range customRows {
+			customByRef[r.RefKey] = r
+		}
+		for _, item := range owned {
+			label := defaultUtilityLabel(item.RefKey)
+			prefix := ""
+			if c, ok := customByRef[item.RefKey]; ok {
+				if strings.TrimSpace(c.Name) != "" {
+					label = strings.TrimSpace(c.Name)
+				}
+				if strings.TrimSpace(c.Emoji) != "" {
+					prefix = strings.TrimSpace(c.Emoji) + " "
+				}
+			}
+			lines = append(lines, fmt.Sprintf("• %s**%s** ×%d", prefix, label, item.Quantity))
+		}
+	}
+
+	var pendingVouchers []models.StorePurchase
+	db.Where("guild_id = ? AND discord_id = ? AND item_type = ? AND status = ?",
+		guildID, userID, models.StoreItemTypeCustomVoucher, models.StorePurchasePending).
+		Order("id DESC").Limit(5).Find(&pendingVouchers)
+	for _, v := range pendingVouchers {
+		lines = append(lines, fmt.Sprintf("• 🎟️ **%s** _(pending fulfillment)_", v.ItemNameSnapshot))
+	}
+
+	return lines
 }

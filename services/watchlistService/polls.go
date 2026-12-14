@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"strconv"
 	"strings"
 	"time"
@@ -187,6 +188,9 @@ func TogglePollVote(db *gorm.DB, guild *models.Guild, poll *models.WatchlistPoll
 	}
 	res.Added = true
 	res.PointsAwarded = AwardPollVotePoints(db, guild, poll.ID, poll.ListID, userID, username)
+	if !res.Switched && guild != nil {
+		economyService.RecordQuestEvent(db, guild.GuildID, userID, models.QuestEventWatchlistPollVoted, 1)
+	}
 	return res, nil
 }
 

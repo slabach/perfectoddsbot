@@ -80,16 +80,39 @@ type TMDBMovieDetails struct {
 }
 
 type TMDBTVDetails struct {
-	ID              int                        `json:"id"`
-	Name            string                     `json:"name"`
-	Overview        string                     `json:"overview"`
-	PosterPath      string                     `json:"poster_path"`
-	FirstAirDate    string                     `json:"first_air_date"`
-	EpisodeRunTime  []int                      `json:"episode_run_time"`
-	NumberOfSeasons int                        `json:"number_of_seasons"`
-	VoteAverage     float64                    `json:"vote_average"`
-	Genres          []TMDBGenre                `json:"genres"`
-	Videos          TMDBVideosResponse         `json:"videos"`
-	ExternalIDs     TMDBExternalIDs            `json:"external_ids"`
-	WatchProviders  TMDBWatchProvidersResponse `json:"watch/providers"`
+	ID               int                        `json:"id"`
+	Name             string                     `json:"name"`
+	Overview         string                     `json:"overview"`
+	PosterPath       string                     `json:"poster_path"`
+	FirstAirDate     string                     `json:"first_air_date"`
+	EpisodeRunTime   []int                      `json:"episode_run_time"`
+	NumberOfSeasons  int                        `json:"number_of_seasons"`
+	NumberOfEpisodes int                        `json:"number_of_episodes"`
+	VoteAverage      float64                    `json:"vote_average"`
+	Genres           []TMDBGenre                `json:"genres"`
+	Videos           TMDBVideosResponse         `json:"videos"`
+	ExternalIDs      TMDBExternalIDs            `json:"external_ids"`
+	WatchProviders   TMDBWatchProvidersResponse `json:"watch/providers"`
+}
+
+type TMDBEpisode struct {
+	ID            int     `json:"id"`
+	EpisodeNumber int     `json:"episode_number"`
+	SeasonNumber  int     `json:"season_number"`
+	Name          string  `json:"name"`
+	Overview      string  `json:"overview"`
+	StillPath     string  `json:"still_path"`
+	AirDate       string  `json:"air_date"`
+	Runtime       int     `json:"runtime"`
+	VoteAverage   float64 `json:"vote_average"`
+}
+
+type TMDBSeasonResponse struct {
+	ID           int           `json:"id"`
+	Name         string        `json:"name"`
+	Overview     string        `json:"overview"`
+	SeasonNumber int           `json:"season_number"`
+	PosterPath   string        `json:"poster_path"`
+	AirDate      string        `json:"air_date"`
+	Episodes     []TMDBEpisode `json:"episodes"`
 }

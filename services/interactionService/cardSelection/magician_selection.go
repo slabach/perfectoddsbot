@@ -315,8 +315,8 @@ func HandleMagicianCardSelection(s *discordgo.Session, i *discordgo.InteractionC
 		}
 
 		targetUsername := common.GetUsernameWithDB(tx, s, guildID, targetUserID)
-		embed := BuildCardResultEmbed(card, cardResult, drawerUser, targetUsername, guild.Pool)
-		embed.Description = fmt.Sprintf("🎴 The Magician (**<@%s>**) borrowed **%s** from <@%s>!\n\n%s", drawerUser.DiscordID, card.Name, targetUserID, cardResult.Message)
+		embed := BuildCardResultEmbedForGuild(&guild, card, cardResult, drawerUser, targetUsername, guild.Pool)
+		embed.Description = fmt.Sprintf("🎴 The Magician (**<@%s>**) borrowed **%s** from <@%s>!\n\n%s", drawerUser.DiscordID, card.Name, targetUserID, common.FormatCardCurrencyText(&guild, cardResult.Message))
 
 		if cardResult.RequiresSelection {
 			if cardResult.SelectionType == "user" {

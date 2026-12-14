@@ -355,6 +355,8 @@ func TestHandlePlaceWebBetWager_LocksSnapshotsAndCutoffs(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "guild_id", "active", "paid", "game_start_date", "spread",
 			}).AddRow(51, "g1", true, false, future, -3.5))
+		mock.ExpectQuery("SELECT \\* FROM `bet_options` WHERE").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "bet_id", "option_number", "label", "odds", "bet_count"}))
 		// FirstOrCreate lookup finds existing user
 		mock.ExpectQuery("SELECT \\* FROM `users` WHERE").
 			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_id", "guild_id", "points"}).
@@ -369,7 +371,7 @@ func TestHandlePlaceWebBetWager_LocksSnapshotsAndCutoffs(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		// Insert BetEntry with snapshotted spread (-3.5) and odds
 		mock.ExpectExec("INSERT INTO `bet_entries`").
-			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), uint(10), uint(51), 1, 100, float64(-3.5), sqlmock.AnyArg(), false).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), uint(10), uint(51), 1, 100, float64(-3.5), sqlmock.AnyArg(), false, nil, nil).
 			WillReturnResult(sqlmock.NewResult(99, 1))
 		// Atomic bets_option1 increment
 		mock.ExpectExec("UPDATE `bets` SET `bets_option1`=bets_option1 \\+ 1").
@@ -657,6 +659,10 @@ func TestHandleDangerWipeServer(t *testing.T) {
 			"watchlist_poll_options",
 			"watchlist_spin_wagers",
 			"watchlist_item_tags",
+			"watchlist_spin_boosts",
+			"watchlist_milestone_progresses",
+			"watchlist_milestones",
+			"watchlist_reading_progresses",
 			"watchlist_ratings",
 			"watchlist_polls",
 			"watchlist_spin_pools",
@@ -672,14 +678,28 @@ func TestHandleDangerWipeServer(t *testing.T) {
 			"parlay_entries",
 			"parlays",
 			"bet_entries",
+			"bet_options",
 			"bet_messages",
 			"bet_integrity_alerts",
 			"bets",
 		} {
 			mock.ExpectExec("DELETE FROM `" + tbl + "`").WillReturnResult(sqlmock.NewResult(0, 1))
 		}
-		// 3. Cards, Users, Error Logs & Sport Subscriptions
+		// 3. Brackets, Competitions, Store, Economy, Cards, Users, Error Logs & Sport Subscriptions
 		for _, tbl := range []string{
+			"bracket_votes",
+			"bracket_challenge_entries",
+			"bracket_matches",
+			"bracket_entrants",
+			"brackets",
+			"points_competitions",
+			"store_purchases",
+			"user_store_items",
+			"guild_store_items",
+			"duel_challenges",
+			"user_weekly_quests",
+			"card_market_listings",
+			"guild_custom_cards",
 			"user_inventories",
 			"card_play_histories",
 			"card_draw_histories",
@@ -2400,4 +2420,27 @@ func TestBotAdminWelcomeTestAuthorizationAndValidation(t *testing.T) {
 			t.Fatalf("expected channels to be writable: %+v", resp.Channels)
 		}
 	})
+}
+
+func TestHandleCreateWebBet_MultiOptionRequiresPro(t *testing.T) {
+	db, _, cleanup := openAPITestMockDB(t)
+	defer cleanup()
+
+	h := handlers.New(nil, db, nil, "https://bot.perfectfall.com")
+	payload := `{"description":"Who wins Best Picture?","options":[{"label":"Film A","odds":185},{"label":"Film B","odds":185},{"label":"Film C","odds":280}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/guilds/g1/bets", bytes.NewBufferString(payload))
+	req = auth.WithGuildCtx(req, &auth.GuildRequestContext{
+		Session: &auth.SessionData{UserID: "u1", DisplayName: "AdminUser"},
+		Mutual:  auth.MutualGuild{ID: "g1", IsAdmin: true},
+		Guild:   &models.Guild{GuildID: "g1", PremiumEnabled: false, CustomBetsMode: models.CustomBetsModeAdmins},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleCreateWebBet(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for non-Pro 3-option bet, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "PerfectOdds Pro") {
+		t.Fatalf("expected PerfectOdds Pro message in body, got %s", rec.Body.String())
+	}
 }

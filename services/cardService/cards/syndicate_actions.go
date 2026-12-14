@@ -74,15 +74,23 @@ func IsHeldCopy(item models.UserInventory) bool {
 
 func ConsumeHeldCopy(tx *gorm.DB, userDBID uint, guildID string, cardID uint) error {
 	var item models.UserInventory
-	err := tx.Where(`user_id = ? AND guild_id = ? AND card_id = ? AND deleted_at IS NULL
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where(`user_id = ? AND guild_id = ? AND card_id = ? AND deleted_at IS NULL
 		AND target_bet_id IS NULL AND target_entry_id IS NULL AND target_parlay_id IS NULL
 		AND target_user_id IS NULL AND expires_at IS NULL AND bet_amount = 0 AND times_applied = 0`,
-		userDBID, guildID, cardID).
+			userDBID, guildID, cardID).
 		First(&item).Error
 	if err != nil {
 		return err
 	}
-	return tx.Delete(&item).Error
+	delRes := tx.Delete(&item)
+	if delRes.Error != nil {
+		return delRes.Error
+	}
+	if delRes.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func ProtectedByCookedBooks(db *gorm.DB, userDBID uint, guildID string) (bool, error) {

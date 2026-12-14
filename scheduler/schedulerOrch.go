@@ -5,7 +5,13 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/scheduler/scheduler_jobs"
 	scheduled_cards "perfectOddsBot/scheduler/scheduler_jobs/scheduled_cards"
+	"perfectOddsBot/services/bracketService"
+	cardService "perfectOddsBot/services/cardService"
+	"perfectOddsBot/services/competitionService"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/storeService"
+	"perfectOddsBot/services/watchlistService"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/robfig/cron/v3"
@@ -28,11 +34,12 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		}
 	}
 
-	// Year-round auto-lock for all sports (every 5 minutes; 0 external API calls if no open UFC bets).
+	// Year-round auto-lock for all sports & active playoff bracket ESPN sync (every 5 minutes).
 	addJob("0 */5 * * * *", func() {
 		if err := scheduler_jobs.CheckGameStart(s, db); err != nil {
 			fmt.Println(err)
 		}
+		bracketService.SyncActiveSportsBrackets(s, db)
 	})
 
 	// Year-round auto-resolution for all sports (every 30 minutes; only queries providers for sports with locked unpaid bets).
@@ -168,6 +175,9 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		if err := scheduler_jobs.CheckExpiredTrials(s, db); err != nil {
 			fmt.Println(err)
 		}
+		if err := storeService.ExpireTimedRoles(s, db); err != nil {
+			fmt.Println(err)
+		}
 	})
 
 	// Watchlist scheduled wheel spins, poll expirations, Rating O/U auto-close, and custom bet auto-locks (every minute)
@@ -184,7 +194,27 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 		if customErr := scheduler_jobs.CheckCustomBetAutoLocks(s, db); customErr != nil {
 			fmt.Println(customErr)
 		}
+		if compErr := competitionService.CheckExpiredCompetitions(s, db); compErr != nil {
+			fmt.Println(compErr)
+		}
+		if clubErr := watchlistService.CheckWatchlistMilestones(s, db); clubErr != nil {
+			fmt.Println(clubErr)
+		}
+		if bracketErr := bracketService.CheckExpiredShowdownRounds(s, db); bracketErr != nil {
+			fmt.Println(bracketErr)
+		}
+		bracketService.CheckAutoLockSportsBrackets(s, db)
+		economyService.ExpireStaleChatDrops(s)
+		if mktErr := cardService.ExpireStaleMarketListings(db); mktErr != nil {
+			fmt.Println(mktErr)
+		}
 	})
+
+	// Discover upcoming official sports postseason brackets (every 6 hours + once on startup)
+	addJob("0 0 */6 * * *", func() {
+		bracketService.DiscoverUpcomingSportsBrackets(s, db, true)
+	})
+	go bracketService.DiscoverUpcomingSportsBrackets(s, db, false)
 
 	cronService.Start()
 }

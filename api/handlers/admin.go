@@ -274,6 +274,7 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"settings": map[string]interface{}{
 			"watchlistExpansion":            g.WatchlistExpansion,
 			"watchlistChannelId":            g.WatchlistChannelID,
+			"watchlistClubName":             g.WatchlistClubName,
 			"watchlistRegion":               g.WatchlistRegion,
 			"watchlistRewardAdd":            g.WatchlistRewardAdd,
 			"watchlistRewardVote":           g.WatchlistRewardVote,
@@ -295,6 +296,22 @@ func (h *Handler) HandleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"broadcastAnnouncementsEnabled": g.BroadcastAnnouncementsEnabled,
 			"customBetsMode":                g.NormalizedCustomBetsMode(),
 			"customBetRoleIds":              g.CustomBetRoleIDsSlice(),
+			"language":                      models.NormalizeGuildLanguage(g.Language),
+			"currencyName":                  g.CurrencyName,
+			"currencyEmoji":                 g.CurrencyEmoji,
+			"dailyBaseReward":               g.EffectiveDailyBaseReward(),
+			"storeFulfillmentChannelId":     g.StoreFulfillmentChannelID,
+			"cardStorePriceMultiplier":      g.EffectiveCardStoreMultiplier(),
+			"chatDropsEnabled":              g.ChatDropsEnabled,
+			"chatDropChannelIds":            g.ChatDropChannelIDsSlice(),
+			"chatDropMode":                  g.EffectiveChatDropMode(),
+			"chatDropCooldownMinutes":       int(g.EffectiveChatDropCooldown().Minutes()),
+			"chatDropMessageThreshold":      g.EffectiveChatDropThreshold(),
+			"chatDropRewardMin":             func() float64 { minR, _ := g.EffectiveChatDropRewardRange(); return minR }(),
+			"chatDropRewardMax":             func() float64 { _, maxR := g.EffectiveChatDropRewardRange(); return maxR }(),
+			"chatDropMaxClaims":             g.EffectiveChatDropMaxClaims(),
+			"weeklyQuestsEnabled":           g.WeeklyQuestsEnabled,
+			"weeklyQuestRewardMultiplier":   g.EffectiveWeeklyQuestMultiplier(),
 		},
 		"sportSubscriptions": h.loadGuildSportSubscriptions(g.GuildID),
 		"channels":           h.fetchGuildTextChannels(g.GuildID),
@@ -323,6 +340,23 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		BroadcastAnnouncementsEnabled *bool     `json:"broadcastAnnouncementsEnabled"`
 		CustomBetsMode                *string   `json:"customBetsMode"`
 		CustomBetRoleIDs              *[]string `json:"customBetRoleIds"`
+		Language                      *string   `json:"language"`
+		CurrencyName                  *string   `json:"currencyName"`
+		CurrencyEmoji                 *string   `json:"currencyEmoji"`
+		DailyBaseReward               *float64  `json:"dailyBaseReward"`
+		StoreFulfillmentChannelID     *string   `json:"storeFulfillmentChannelId"`
+		CardStorePriceMultiplier      *float64  `json:"cardStorePriceMultiplier"`
+		WatchlistClubName             *string   `json:"watchlistClubName"`
+		ChatDropsEnabled              *bool     `json:"chatDropsEnabled"`
+		ChatDropChannelIDs            *[]string `json:"chatDropChannelIds"`
+		ChatDropMode                  *string   `json:"chatDropMode"`
+		ChatDropCooldownMinutes       *int      `json:"chatDropCooldownMinutes"`
+		ChatDropMessageThreshold      *int      `json:"chatDropMessageThreshold"`
+		ChatDropRewardMin             *float64  `json:"chatDropRewardMin"`
+		ChatDropRewardMax             *float64  `json:"chatDropRewardMax"`
+		ChatDropMaxClaims             *int      `json:"chatDropMaxClaims"`
+		WeeklyQuestsEnabled           *bool     `json:"weeklyQuestsEnabled"`
+		WeeklyQuestRewardMultiplier   *float64  `json:"weeklyQuestRewardMultiplier"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
@@ -359,6 +393,14 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if body.WatchlistRewardRate != nil && *body.WatchlistRewardRate >= 0 {
 		g.WatchlistRewardRate = *body.WatchlistRewardRate
 	}
+	if body.WatchlistClubName != nil {
+		trimmed := strings.TrimSpace(*body.WatchlistClubName)
+		if len([]rune(trimmed)) > 48 {
+			writeError(w, http.StatusBadRequest, "watchlistClubName must be 48 characters or fewer")
+			return
+		}
+		g.WatchlistClubName = trimmed
+	}
 	if body.BetChannelID != nil {
 		chID := strings.TrimSpace(*body.BetChannelID)
 		if err := h.validateGuildChannel(g.GuildID, chID); err != nil {
@@ -389,6 +431,9 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.BroadcastAnnouncementsEnabled != nil {
 		g.BroadcastAnnouncementsEnabled = *body.BroadcastAnnouncementsEnabled
+	}
+	if body.Language != nil {
+		g.Language = models.NormalizeGuildLanguage(*body.Language)
 	}
 	if body.CustomBetsMode != nil {
 		mode := strings.ToLower(strings.TrimSpace(*body.CustomBetsMode))
@@ -425,6 +470,129 @@ func (h *Handler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			g.SubscribedTeam = &trimmed
 		}
+	}
+	if body.DailyBaseReward != nil {
+		if *body.DailyBaseReward < 1 || *body.DailyBaseReward > 1000000 {
+			writeError(w, http.StatusBadRequest, "dailyBaseReward must be between 1 and 1,000,000")
+			return
+		}
+		g.DailyBaseReward = *body.DailyBaseReward
+	}
+	if body.StoreFulfillmentChannelID != nil {
+		chID := strings.TrimSpace(*body.StoreFulfillmentChannelID)
+		if chID != "" {
+			if err := h.validateGuildChannel(g.GuildID, chID); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		g.StoreFulfillmentChannelID = chID
+	}
+	if body.CardStorePriceMultiplier != nil {
+		if *body.CardStorePriceMultiplier < 0.25 || *body.CardStorePriceMultiplier > 5.0 {
+			writeError(w, http.StatusBadRequest, "cardStorePriceMultiplier must be between 0.25 and 5.0")
+			return
+		}
+		g.CardStorePriceMultiplier = *body.CardStorePriceMultiplier
+	}
+	if body.CurrencyName != nil || body.CurrencyEmoji != nil {
+		newName := g.CurrencyName
+		if body.CurrencyName != nil {
+			newName = strings.TrimSpace(*body.CurrencyName)
+			if len([]rune(newName)) > 32 {
+				writeError(w, http.StatusBadRequest, "currencyName must be 32 characters or fewer")
+				return
+			}
+		}
+		newEmoji := g.CurrencyEmoji
+		if body.CurrencyEmoji != nil {
+			newEmoji = strings.TrimSpace(*body.CurrencyEmoji)
+			if len([]rune(newEmoji)) > 16 {
+				writeError(w, http.StatusBadRequest, "currencyEmoji must be 16 characters or fewer")
+				return
+			}
+		}
+		changedCustom := newName != g.CurrencyName || newEmoji != g.CurrencyEmoji
+		if changedCustom && (newName != "" || newEmoji != "") && !g.HasPremiumAccess() {
+			writeError(w, http.StatusPaymentRequired, "Custom currency branding requires PerfectOdds Pro (or an active 14-day free trial)")
+			return
+		}
+		g.CurrencyName = newName
+		g.CurrencyEmoji = newEmoji
+	}
+	if body.ChatDropsEnabled != nil {
+		g.ChatDropsEnabled = *body.ChatDropsEnabled
+	}
+	if body.ChatDropChannelIDs != nil {
+		cleaned := make([]string, 0, len(*body.ChatDropChannelIDs))
+		for _, chID := range *body.ChatDropChannelIDs {
+			trimmed := strings.TrimSpace(chID)
+			if trimmed == "" {
+				continue
+			}
+			if err := h.validateGuildChannel(g.GuildID, trimmed); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			cleaned = append(cleaned, trimmed)
+		}
+		g.SetChatDropChannelIDs(cleaned)
+	}
+	if body.ChatDropMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*body.ChatDropMode))
+		if mode != models.ChatDropModeQuickClaim && mode != models.ChatDropModeFlashChallenge && mode != models.ChatDropModeMixed {
+			writeError(w, http.StatusBadRequest, "chatDropMode must be quick_claim, flash_challenge, or mixed")
+			return
+		}
+		g.ChatDropMode = mode
+	}
+	if body.ChatDropCooldownMinutes != nil {
+		if *body.ChatDropCooldownMinutes < 5 || *body.ChatDropCooldownMinutes > 1440 {
+			writeError(w, http.StatusBadRequest, "chatDropCooldownMinutes must be between 5 and 1440")
+			return
+		}
+		g.ChatDropCooldownMinutes = *body.ChatDropCooldownMinutes
+	}
+	if body.ChatDropMessageThreshold != nil {
+		if *body.ChatDropMessageThreshold < 3 || *body.ChatDropMessageThreshold > 200 {
+			writeError(w, http.StatusBadRequest, "chatDropMessageThreshold must be between 3 and 200")
+			return
+		}
+		g.ChatDropMessageThreshold = *body.ChatDropMessageThreshold
+	}
+	if body.ChatDropRewardMin != nil {
+		if *body.ChatDropRewardMin < 1 || *body.ChatDropRewardMin > 1000000 {
+			writeError(w, http.StatusBadRequest, "chatDropRewardMin must be between 1 and 1,000,000")
+			return
+		}
+		g.ChatDropRewardMin = math.Round(*body.ChatDropRewardMin)
+	}
+	if body.ChatDropRewardMax != nil {
+		if *body.ChatDropRewardMax < 1 || *body.ChatDropRewardMax > 1000000 {
+			writeError(w, http.StatusBadRequest, "chatDropRewardMax must be between 1 and 1,000,000")
+			return
+		}
+		g.ChatDropRewardMax = math.Round(*body.ChatDropRewardMax)
+	}
+	if g.ChatDropRewardMax > 0 && g.ChatDropRewardMin > 0 && g.ChatDropRewardMax < g.ChatDropRewardMin {
+		g.ChatDropRewardMax = g.ChatDropRewardMin
+	}
+	if body.ChatDropMaxClaims != nil {
+		if *body.ChatDropMaxClaims < 1 || *body.ChatDropMaxClaims > 3 {
+			writeError(w, http.StatusBadRequest, "chatDropMaxClaims must be between 1 and 3")
+			return
+		}
+		g.ChatDropMaxClaims = *body.ChatDropMaxClaims
+	}
+	if body.WeeklyQuestsEnabled != nil {
+		g.WeeklyQuestsEnabled = *body.WeeklyQuestsEnabled
+	}
+	if body.WeeklyQuestRewardMultiplier != nil {
+		if *body.WeeklyQuestRewardMultiplier < 0.25 || *body.WeeklyQuestRewardMultiplier > 5.0 {
+			writeError(w, http.StatusBadRequest, "weeklyQuestRewardMultiplier must be between 0.25 and 5.0")
+			return
+		}
+		g.WeeklyQuestRewardMultiplier = *body.WeeklyQuestRewardMultiplier
 	}
 
 	if err := h.DB.Save(g).Error; err != nil {
@@ -840,6 +1008,18 @@ func (h *Handler) HandleDangerWipeWatchlist(w http.ResponseWriter, r *http.Reque
 			if err := tx.Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistItemTag{}).Error; err != nil {
 				return err
 			}
+			if err := tx.Unscoped().Where("item_id IN (?)", itemIDsSub).Delete(&models.WatchlistSpinBoost{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Unscoped().Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistMilestoneProgress{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Unscoped().Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistMilestone{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Unscoped().Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistReadingProgress{}).Error; err != nil {
+				return err
+			}
 			if err := tx.Unscoped().Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistRating{}).Error; err != nil {
 				return err
 			}
@@ -869,6 +1049,18 @@ func (h *Handler) HandleDangerWipeWatchlist(w http.ResponseWriter, r *http.Reque
 			return err
 		}
 		if err := tx.Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistItemTag{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistSpinBoost{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistMilestoneProgress{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistMilestone{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistReadingProgress{}).Error; err != nil {
 			return err
 		}
 		// Hard-delete ratings & tags so unique indexes (idx_tag_guild_slug, idx_rating_item_user)
@@ -937,6 +1129,18 @@ func (h *Handler) HandleDangerWipeServer(w http.ResponseWriter, r *http.Request)
 		if err := tx.Unscoped().Where("watchlist_item_id IN (?)", itemIDsSub).Delete(&models.WatchlistItemTag{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistSpinBoost{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistMilestoneProgress{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistMilestone{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistReadingProgress{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.WatchlistRating{}).Error; err != nil {
 			return err
 		}
@@ -973,6 +1177,9 @@ func (h *Handler) HandleDangerWipeServer(w http.ResponseWriter, r *http.Request)
 		if err := tx.Unscoped().Where("bet_id IN (?) OR user_id IN (?)", betIDsSub, userIDsSub).Delete(&models.BetEntry{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Unscoped().Where("bet_id IN (?)", betIDsSub).Delete(&models.BetOption{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Unscoped().Where("bet_id IN (?)", betIDsSub).Delete(&models.BetMessage{}).Error; err != nil {
 			return err
 		}
@@ -983,7 +1190,47 @@ func (h *Handler) HandleDangerWipeServer(w http.ResponseWriter, r *http.Request)
 			return err
 		}
 
-		// 3. Cards, Users & Error Logs (Unscoped delete on users avoids user_guild_idx unique collision)
+		// 3. Brackets, Competitions, Store, Economy, Cards, Users & Error Logs
+		bracketIDsSub := tx.Unscoped().Model(&models.Bracket{}).Select("id").Where("guild_id = ?", guildID)
+		if err := tx.Unscoped().Where("bracket_id IN (?)", bracketIDsSub).Delete(&models.BracketVote{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.BracketChallengeEntry{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("bracket_id IN (?)", bracketIDsSub).Delete(&models.BracketMatch{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("bracket_id IN (?)", bracketIDsSub).Delete(&models.BracketEntrant{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.Bracket{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.PointsCompetition{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.StorePurchase{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.UserStoreItem{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.GuildStoreItem{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.DuelChallenge{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.UserWeeklyQuest{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.CardMarketListing{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.GuildCustomCard{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Unscoped().Where("guild_id = ?", guildID).Delete(&models.UserInventory{}).Error; err != nil {
 			return err
 		}
@@ -1005,22 +1252,43 @@ func (h *Handler) HandleDangerWipeServer(w http.ResponseWriter, r *http.Request)
 
 		// 4. Reset guild runtime state, pool, channels, and share token while preserving paid entitlements
 		return tx.Model(&models.Guild{}).Where("guild_id = ?", guildID).Updates(map[string]interface{}{
-			"bet_channel_id":            "",
-			"watchlist_channel_id":      "",
-			"subscribed_team":           nil,
-			"pool":                      0,
-			"total_card_draws":          0,
-			"last_epic_draw_at":         0,
-			"last_mythic_draw_at":       0,
-			"pool_drain_until":          nil,
-			"emperor_active_until":      nil,
-			"emperor_holder_discord_id": nil,
-			"bagman_active_until":       nil,
-			"bagman_holder_discord_id":  nil,
-			"restricted_draw_enabled":   false,
-			"restricted_draw_user_ids":  "[]",
-			"restricted_draw_card_ids":  "[]",
-			"watchlist_share_token":     nil,
+			"bet_channel_id":                 "",
+			"card_channel_id":                "",
+			"card_thread_id":                 "",
+			"watchlist_channel_id":           "",
+			"store_fulfillment_channel_id":   "",
+			"watchlist_club_name":            "",
+			"custom_bets_mode":               models.CustomBetsModeAdmins,
+			"custom_bet_role_ids":            "[]",
+			"language":                       models.DefaultGuildLanguage,
+			"currency_name":                  "",
+			"currency_emoji":                 "",
+			"daily_base_reward":              25,
+			"card_store_price_multiplier":    1,
+			"chat_drops_enabled":             false,
+			"chat_drop_channel_ids":          "[]",
+			"chat_drop_mode":                 models.ChatDropModeQuickClaim,
+			"chat_drop_cooldown_minutes":     60,
+			"chat_drop_message_threshold":    15,
+			"chat_drop_reward_min":           15,
+			"chat_drop_reward_max":           50,
+			"chat_drop_max_claims":           1,
+			"weekly_quests_enabled":          true,
+			"weekly_quest_reward_multiplier": 1,
+			"subscribed_team":                nil,
+			"pool":                           0,
+			"total_card_draws":               0,
+			"last_epic_draw_at":              0,
+			"last_mythic_draw_at":            0,
+			"pool_drain_until":               nil,
+			"emperor_active_until":           nil,
+			"emperor_holder_discord_id":      nil,
+			"bagman_active_until":            nil,
+			"bagman_holder_discord_id":       nil,
+			"restricted_draw_enabled":        false,
+			"restricted_draw_user_ids":       "[]",
+			"restricted_draw_card_ids":       "[]",
+			"watchlist_share_token":          nil,
 		}).Error
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to delete server data")

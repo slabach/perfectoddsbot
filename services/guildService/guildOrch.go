@@ -47,6 +47,10 @@ func shouldSyncGuildName(guildID string, now time.Time) bool {
 }
 
 func GetGuildInfo(s *discordgo.Session, db *gorm.DB, guildID string, channelId string) (*models.Guild, error) {
+	return GetGuildInfoWithPreferredLocale(s, db, guildID, channelId, "")
+}
+
+func GetGuildInfoWithPreferredLocale(s *discordgo.Session, db *gorm.DB, guildID string, channelId string, preferredLocale string) (*models.Guild, error) {
 	if strings.TrimSpace(guildID) == "" {
 		return nil, errors.New("missing guild ID")
 	}
@@ -63,27 +67,45 @@ func GetGuildInfo(s *discordgo.Session, db *gorm.DB, guildID string, channelId s
 		if err != nil {
 			return nil, err
 		}
+		rawLocale := strings.TrimSpace(preferredLocale)
+		if rawLocale == "" && guildInfo != nil {
+			rawLocale = strings.TrimSpace(guildInfo.PreferredLocale)
+		}
 		newGuild := &models.Guild{
-			GuildID:                 guildID,
-			BetChannelID:            channelId,
-			GuildName:               guildInfo.Name,
-			PointsPerMessage:        0.5,
-			StartingPoints:          1000,
-			Pool:                    0,
-			CardDrawCost:            10,
-			CardDrawCooldownMinutes: 60,
-			CardDrawingEnabled:      true,
-			RestrictedDrawEnabled:   false,
-			RestrictedDrawUserIDs:   "[]",
-			RestrictedDrawCardIDs:   "[]",
-			WatchlistExpansion:      true,
-			WatchlistRegion:         "US",
+			GuildID:                       guildID,
+			BetChannelID:                  channelId,
+			GuildName:                     guildInfo.Name,
+			Language:                      models.NormalizeGuildLanguage(rawLocale),
+			PointsPerMessage:              0.5,
+			StartingPoints:                1000,
+			Pool:                          0,
+			CardDrawCost:                  10,
+			CardDrawCooldownMinutes:       60,
+			CardDrawingEnabled:            true,
+			RestrictedDrawEnabled:         false,
+			RestrictedDrawUserIDs:         "[]",
+			RestrictedDrawCardIDs:         "[]",
+			WatchlistExpansion:            true,
+			WatchlistRegion:               "US",
 			WatchlistRewardAdd:            5,
 			WatchlistRewardVote:           2,
 			WatchlistRewardRate:           10,
+			WatchlistRewardEpisode:        5,
 			BroadcastAnnouncementsEnabled: true,
 			CustomBetsMode:                models.CustomBetsModeAdmins,
 			CustomBetRoleIDs:              "[]",
+			DailyBaseReward:               25,
+			CardStorePriceMultiplier:      1,
+			ChatDropsEnabled:              false,
+			ChatDropChannelIDs:            "[]",
+			ChatDropMode:                  models.ChatDropModeQuickClaim,
+			ChatDropCooldownMinutes:       60,
+			ChatDropMessageThreshold:      15,
+			ChatDropRewardMin:             15,
+			ChatDropRewardMax:             50,
+			ChatDropMaxClaims:             1,
+			WeeklyQuestsEnabled:           true,
+			WeeklyQuestRewardMultiplier:   1,
 		}
 		if createErr := db.Create(newGuild).Error; createErr != nil {
 			if isDuplicateKeyError(createErr) {

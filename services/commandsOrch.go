@@ -3,28 +3,24 @@ package services
 import (
 	"fmt"
 	"perfectOddsBot/services/betService"
+	"perfectOddsBot/services/bracketService"
 	cardService "perfectOddsBot/services/cardService"
+	"perfectOddsBot/services/competitionService"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/extService"
+	"perfectOddsBot/services/i18n"
 	"perfectOddsBot/services/interactionService"
+	"perfectOddsBot/services/storeService"
 	"perfectOddsBot/services/watchlistService"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
 
-type commandInfo struct {
-	name        string
-	description string
-	isAdmin     bool
-	isPremium   bool
-}
-
 func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
 	switch i.ApplicationCommandData().Name {
 	case "help":
 		ShowHelp(s, i, db)
-	case "my-points":
-		ShowPoints(s, i, db)
 	case "my-stats":
 		ShowStats(s, i, db)
 	case "leaderboard":
@@ -33,14 +29,6 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 		betService.CreateCustomBet(s, i, db)
 	case "my-bets":
 		betService.MyOpenBets(s, i, db)
-	case "list-cfb-games":
-		extService.ListCFBGames(s, i, db)
-	case "create-cfb-bet":
-		betService.CreateCFBBetSelector(s, i, db)
-	case "list-cbb-games":
-		extService.ListCBBGames(s, i, db)
-	case "create-cbb-bet":
-		betService.CreateCBBBetSelector(s, i, db)
 	case "sports-lines":
 		sport := ""
 		if opts := i.ApplicationCommandData().Options; len(opts) > 0 {
@@ -53,12 +41,8 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 			sport = opts[0].StringValue()
 		}
 		betService.CreateSportsBetSelector(s, i, db, sport)
-	case "subscribe-to-team":
-		interactionService.TeamSubscriptionMessage(s, i, db)
 	case "create-parlay":
 		betService.CreateParlaySelector(s, i, db)
-	case "my-parlays":
-		betService.MyParlays(s, i, db)
 	case "draw-card":
 		cardService.DrawCard(s, i, db)
 	case "my-inventory":
@@ -66,83 +50,30 @@ func HandleSlashCommand(s *discordgo.Session, i *discordgo.InteractionCreate, db
 	case "play-card":
 		cardService.PlayCard(s, i, db)
 	case "store":
-		cardService.ShowStore(s, i, db)
+		storeService.ShowStore2(s, i, db)
+	case "daily":
+		economyService.HandleDailyCommand(s, i, db)
+	case "tip":
+		economyService.HandleTipCommand(s, i, db)
+	case "duel":
+		economyService.HandleDuelCommand(s, i, db)
+	case "quests":
+		economyService.HandleQuestsCommand(s, i, db)
 	case "recap":
 		cardService.ShowRecap(s, i, db)
 	case "watchlist":
 		watchlistService.HandleWatchlistCommand(s, i, db)
+	case "competition":
+		competitionService.HandleCompetitionCommand(s, i, db)
+	case "bracket":
+		bracketService.HandleBracketCommand(s, i, db)
 	case "config":
-		watchlistService.HandleConfigPortalLink(s, i)
+		watchlistService.HandleConfigPortalLinkWithDB(s, i, db)
 	}
 }
 
 func ShowHelp(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
-	commands := []commandInfo{
-		{"help", "Show this help message with all available commands", false, false},
-		{"config", "Launch the Discord App or open the Web Portal for server settings, points & team subscriptions", false, false},
-		{"my-points", "Show your current points", false, false},
-		{"my-stats", "Show your betting statistics", false, false},
-		{"leaderboard", "Show the top users by points", false, false},
-		{"my-bets", "Show your current open, active bets", false, false},
-		{"my-parlays", "Show your active parlays", false, false},
-		{"create-parlay", "Create a parlay by combining multiple open bets", false, false},
-		{"draw-card", "Draw a random card from the deck (Costs X points, adds to pool)", false, false},
-		{"store", "Purchase specific cards directly from the store", false, false},
-		{"my-inventory", "View the cards currently in your hand", false, false},
-		{"play-card", "Play a card from your inventory", false, false},
-		{"recap", "View your card play history (last X days)", false, false},
-		{"create-bet", "Create a custom bet (admin-only by default; configurable in web portal)", false, false},
-		{"sports-bet", "Create an automated bet for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB", false, true},
-		{"sports-lines", "List upcoming games & live lines for NFL, NBA, MLB, NHL, EPL, UFC, CFB, or CBB", false, true},
-		{"list-cfb-games", "List this week's CFB games and their current lines", false, true},
-		{"list-cbb-games", "List the currently open CBB games", false, true},
-		{"create-cfb-bet", "Create a new College Football bet", false, true},
-		{"create-cbb-bet", "Create a new College Basketball bet", false, true},
-		{"subscribe-to-team", "Subscribe to auto-bet teams or UFC Main Events (manage/remove in /config)", true, true},
-		{"watchlist", "Manage server and cross-server personal movie/TV watchlists", false, false},
-	}
-
-	var fields []*discordgo.MessageEmbedField
-	for _, cmd := range commands {
-		description := cmd.description
-		badges := ""
-		if cmd.isAdmin {
-			badges += "🛡 Admin "
-		}
-		if cmd.isPremium {
-			badges += "★ Premium"
-		}
-		if badges != "" {
-			description += " | " + badges
-		}
-
-		fields = append(fields, &discordgo.MessageEmbedField{
-			Name:   fmt.Sprintf("/%s", cmd.name),
-			Value:  description,
-			Inline: false,
-		})
-	}
-
-	embed := &discordgo.MessageEmbed{
-		Title:       "📚 Available Commands",
-		Description: "Use `/config` to open the web portal, or launch **PerfectOddsBot** directly inside Discord from the **Activities (App Launcher)** button to view bets, watchlists, leaderboards, and cards. You can also browse slash commands below:",
-		Fields:      fields,
-		Color:       0x3498db,
-		Footer: &discordgo.MessageEmbedFooter{
-			Text: "Support: admin@perfectfall.com • https://bot.perfectfall.com",
-		},
-	}
-
-	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Embeds: []*discordgo.MessageEmbed{embed},
-			Flags:  discordgo.MessageFlagsEphemeral,
-		},
-	})
-	if err != nil {
-		return
-	}
+	interactionService.ShowHelp(s, i, db)
 }
 
 func RegisterCommands(s *discordgo.Session) error {
@@ -157,24 +88,16 @@ func RegisterCommands(s *discordgo.Session) error {
 		{Name: "College Basketball (CBB)", Value: "cbb"},
 	}
 
-	subSportChoices := []*discordgo.ApplicationCommandOptionChoice{
-		{Name: "NFL", Value: "nfl"},
-		{Name: "NBA", Value: "nba"},
-		{Name: "MLB", Value: "mlb"},
-		{Name: "NHL", Value: "nhl"},
-		{Name: "Premier League (EPL)", Value: "epl"},
-		{Name: "College (CFB & CBB)", Value: "college"},
-		{Name: "UFC (Main Event Only)", Value: "mma"},
-	}
-
 	commands := []*discordgo.ApplicationCommand{
 		{
-			Name:        "help",
-			Description: "Show all available commands and their descriptions",
+			Name:                     "help",
+			Description:              "Browse PerfectOddsBot commands by category",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.help.desc"),
 		},
 		{
-			Name:        "sports-bet",
-			Description: "★ Create an automated sports bet (NFL, NBA, MLB, NHL, EPL, UFC, CFB, CBB) (PREMIUM)",
+			Name:                     "sports-bet",
+			Description:              "★ Create an automated sports bet (NFL, NBA, MLB, NHL, EPL, UFC, CFB, CBB) (PREMIUM)",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.sports_bet.desc"),
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Name:        "sport",
@@ -186,8 +109,9 @@ func RegisterCommands(s *discordgo.Session) error {
 			},
 		},
 		{
-			Name:        "sports-lines",
-			Description: "★ List upcoming games & live lines for any supported sport (PREMIUM)",
+			Name:                     "sports-lines",
+			Description:              "★ List upcoming games & live lines for any supported sport (PREMIUM)",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.sports_lines.desc"),
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Name:        "sport",
@@ -199,28 +123,14 @@ func RegisterCommands(s *discordgo.Session) error {
 			},
 		},
 		{
-			Name:        "list-cfb-games",
-			Description: "★ List this weeks CFB games and their current lines (PREMIUM)",
+			Name:                     "leaderboard",
+			Description:              "Show the top users by points",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.leaderboard.desc"),
 		},
 		{
-			Name:        "list-cbb-games",
-			Description: "★ List the currently open CBB games (PREMIUM)",
-		},
-		{
-			Name:        "create-cfb-bet",
-			Description: "★ Create a new College Football bet (PREMIUM)",
-		},
-		{
-			Name:        "create-cbb-bet",
-			Description: "★ Create a new College Basketball bet (PREMIUM)",
-		},
-		{
-			Name:        "leaderboard",
-			Description: "Show the top users by points",
-		},
-		{
-			Name:        "create-bet",
-			Description: "Create a custom bet (admin-only by default; configurable in web portal)",
+			Name:                     "create-bet",
+			Description:              "Create a custom bet (admin-only by default; configurable in web portal)",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.create_bet.desc"),
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Name:        "description",
@@ -262,64 +172,105 @@ func RegisterCommands(s *discordgo.Session) error {
 			},
 		},
 		{
-			Name:        "my-points",
-			Description: "Show your current points",
+			Name:                     "my-stats",
+			Description:              "Show your betting statistics",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.my_stats.desc"),
 		},
 		{
-			Name:        "my-stats",
-			Description: "Show your betting statistics",
+			Name:                     "my-bets",
+			Description:              "Show your active open bets and parlays",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.my_bets.desc"),
 		},
 		{
-			Name:        "my-bets",
-			Description: "Show your current open, active bets",
+			Name:                     "create-parlay",
+			Description:              "Create a parlay by combining multiple open bets",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.create_parlay.desc"),
 		},
 		{
-			Name:        "subscribe-to-team",
-			Description: "★ Subscribe to a team or toggle UFC Main Events (manage/remove in /config) (PREMIUM)",
+			Name:                     "draw-card",
+			Description:              "Draw a random card from the deck (cost increases per draw, adds to pool)",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.draw_card.desc"),
+		},
+		{
+			Name:                     "my-inventory",
+			Description:              "View your points balance, store items, and cards",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.my_inventory.desc"),
+		},
+		{
+			Name:                     "play-card",
+			Description:              "Play a card from your inventory",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.play_card.desc"),
+		},
+		{
+			Name:                     "store",
+			Description:              "Browse the Server Store (utilities, roles, vouchers & cards)",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.store.desc"),
+		},
+		{
+			Name:                     "daily",
+			Description:              "Claim your daily check-in reward and build your streak",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.daily.desc"),
+		},
+		{
+			Name:                     "tip",
+			Description:              "Send points to another server member (0% tax)",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.tip.desc"),
 			Options: []*discordgo.ApplicationCommandOption{
 				{
-					Name:        "sport",
-					Description: "Sport to subscribe to",
-					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "user",
+					Description: "Member to tip",
+					Type:        discordgo.ApplicationCommandOptionUser,
 					Required:    true,
-					Choices:     subSportChoices,
 				},
 				{
-					Name:         "team",
-					Description:  "Search & pick a team (or UFC Main Event)",
-					Type:         discordgo.ApplicationCommandOptionString,
-					Required:     true,
-					Autocomplete: true,
+					Name:        "amount",
+					Description: "Amount of points to send (min 1)",
+					Type:        discordgo.ApplicationCommandOptionInteger,
+					Required:    true,
+					MinValue:    float64Ptr(1),
 				},
 			},
 		},
 		{
-			Name:        "create-parlay",
-			Description: "Create a parlay by combining multiple open bets",
+			Name:                     "duel",
+			Description:              "Challenge another member to a head-to-head wager duel (0% house rake)",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.duel.desc"),
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Name:        "user",
+					Description: "Member to challenge",
+					Type:        discordgo.ApplicationCommandOptionUser,
+					Required:    true,
+				},
+				{
+					Name:        "amount",
+					Description: "Points wagered by each player (min 10)",
+					Type:        discordgo.ApplicationCommandOptionInteger,
+					Required:    true,
+					MinValue:    float64Ptr(10),
+				},
+				{
+					Name:        "game",
+					Description: "Game to play",
+					Type:        discordgo.ApplicationCommandOptionString,
+					Required:    true,
+					Choices: []*discordgo.ApplicationCommandOptionChoice{
+						{Name: "🪙 Coin Flip", Value: "coin_flip"},
+						{Name: "🎲 Dice High Roll (1–100)", Value: "dice_roll"},
+						{Name: "✊✋✌️ Rock-Paper-Scissors", Value: "rps"},
+					},
+				},
+			},
 		},
 		{
-			Name:        "my-parlays",
-			Description: "Show your active parlays",
+			Name:                     "quests",
+			Description:              "View your weekly quests and claim completed rewards",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.quests.desc"),
 		},
 		{
-			Name:        "draw-card",
-			Description: "Draw a random card from the deck (cost increases per draw, adds to pool)",
-		},
-		{
-			Name:        "my-inventory",
-			Description: "View the cards currently in your hand",
-		},
-		{
-			Name:        "play-card",
-			Description: "Play a card from your inventory",
-		},
-		{
-			Name:        "store",
-			Description: "Purchase specific cards directly from the store",
-		},
-		{
-			Name:        "recap",
-			Description: "View your card play history",
+			Name:                     "recap",
+			Description:              "View your card play history",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.recap.desc"),
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Name:        "days",
@@ -330,10 +281,13 @@ func RegisterCommands(s *discordgo.Session) error {
 			},
 		},
 		{
-			Name:        "config",
-			Description: "⚙️ Launch the Discord App or Web Portal for server settings, points, team subscriptions & watchlists",
+			Name:                     "config",
+			Description:              "⚙️ Launch the Discord App or Web Portal for server settings, points, team subscriptions & watchlists",
+			DescriptionLocalizations: i18n.CommandDescriptionLocalizations("cmd.config.desc"),
 		},
 		buildWatchlistApplicationCommand(),
+		buildCompetitionApplicationCommand(),
+		buildBracketApplicationCommand(),
 	}
 
 	// map of commands to keep
@@ -374,4 +328,8 @@ func RegisterCommands(s *discordgo.Session) error {
 	}
 
 	return nil
+}
+
+func float64Ptr(v float64) *float64 {
+	return &v
 }

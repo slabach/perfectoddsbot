@@ -11,6 +11,7 @@ import (
 	"perfectOddsBot/services/betService"
 	"perfectOddsBot/services/cardService/cards"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/messageService"
 	"perfectOddsBot/services/watchlistService"
@@ -81,6 +82,76 @@ func (h *Handler) HandleGuildLeaderboard(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+type betOptionDTO struct {
+	OptionNumber int    `json:"optionNumber"`
+	Label        string `json:"label"`
+	Odds         int    `json:"odds"`
+	BetCount     int    `json:"betCount"`
+}
+
+func loadBetOptionsAndCounts(db *gorm.DB, bets []models.Bet) (map[uint][]models.BetOption, map[uint]map[int]int) {
+	optsByBet := make(map[uint][]models.BetOption, len(bets))
+	countsByBetOpt := make(map[uint]map[int]int, len(bets))
+	if db == nil || len(bets) == 0 {
+		return optsByBet, countsByBetOpt
+	}
+	betIDs := make([]uint, 0, len(bets))
+	for _, b := range bets {
+		betIDs = append(betIDs, b.ID)
+	}
+	var optRows []models.BetOption
+	if err := db.Where("bet_id IN ?", betIDs).Order("option_number ASC").Find(&optRows).Error; err == nil {
+		for _, o := range optRows {
+			optsByBet[o.BetID] = append(optsByBet[o.BetID], o)
+		}
+	}
+	type optCntRow struct {
+		BetID  uint
+		Option int
+		Cnt    int
+	}
+	var rows []optCntRow
+	db.Model(&models.BetEntry{}).
+		Select("bet_id, `option`, COUNT(*) AS cnt").
+		Where("bet_id IN ?", betIDs).
+		Group("bet_id, `option`").
+		Scan(&rows)
+	for _, r := range rows {
+		if countsByBetOpt[r.BetID] == nil {
+			countsByBetOpt[r.BetID] = make(map[int]int)
+		}
+		countsByBetOpt[r.BetID][r.Option] = r.Cnt
+	}
+	return optsByBet, countsByBetOpt
+}
+
+func buildBetOptionDTOs(b models.Bet, loadedOpts []models.BetOption, counts map[int]int) ([]betOptionDTO, bool) {
+	if len(loadedOpts) >= 2 {
+		b.Options = loadedOpts
+	}
+	norm := b.NormalizedOptions()
+	out := make([]betOptionDTO, 0, len(norm))
+	for _, o := range norm {
+		cnt := counts[o.OptionNumber]
+		if cnt == 0 {
+			if o.OptionNumber == 1 {
+				cnt = b.BetsOption1
+			} else if o.OptionNumber == 2 {
+				cnt = b.BetsOption2
+			} else {
+				cnt = o.BetCount
+			}
+		}
+		out = append(out, betOptionDTO{
+			OptionNumber: o.OptionNumber,
+			Label:        o.Label,
+			Odds:         o.Odds,
+			BetCount:     cnt,
+		})
+	}
+	return out, len(out) >= 3
+}
+
 func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
 	guildID := gCtx.Guild.GuildID
@@ -117,57 +188,36 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 		Amount int  `json:"amount"`
 	}
 	type betDTO struct {
-		ID                 uint          `json:"id"`
-		Description        string        `json:"description"`
-		Option1            string        `json:"option1"`
-		Option2            string        `json:"option2"`
-		Odds1              int           `json:"odds1"`
-		Odds2              int           `json:"odds2"`
-		Active             bool          `json:"active"`
-		Paid               bool          `json:"paid"`
-		BetsOption1        int           `json:"betsOption1"`
-		BetsOption2        int           `json:"betsOption2"`
-		WatchlistItemID    *uint         `json:"watchlistItemId"`
-		RatingOverUnder    *float64      `json:"ratingOverUnder"`
-		Sport              string        `json:"sport,omitempty"`
-		CfbdID             *string       `json:"cfbdId"`
-		EspnID             *string       `json:"espnId"`
-		CreatedByDiscordID *string       `json:"createdByDiscordId"`
-		CanManage          bool          `json:"canManage"`
-		ClosesAt           *time.Time    `json:"closesAt"`
-		CreatedAt          time.Time     `json:"createdAt"`
-		MyEntries          []betEntryDTO `json:"myEntries"`
+		ID                 uint           `json:"id"`
+		Description        string         `json:"description"`
+		Option1            string         `json:"option1"`
+		Option2            string         `json:"option2"`
+		Odds1              int            `json:"odds1"`
+		Odds2              int            `json:"odds2"`
+		Options            []betOptionDTO `json:"options,omitempty"`
+		IsMultiOption      bool           `json:"isMultiOption"`
+		Active             bool           `json:"active"`
+		Paid               bool           `json:"paid"`
+		BetsOption1        int            `json:"betsOption1"`
+		BetsOption2        int            `json:"betsOption2"`
+		WatchlistItemID    *uint          `json:"watchlistItemId"`
+		RatingOverUnder    *float64       `json:"ratingOverUnder"`
+		BracketID          *uint          `json:"bracketId,omitempty"`
+		BracketMatchID     *uint          `json:"bracketMatchId,omitempty"`
+		Sport              string         `json:"sport,omitempty"`
+		CfbdID             *string        `json:"cfbdId"`
+		EspnID             *string        `json:"espnId"`
+		CreatedByDiscordID *string        `json:"createdByDiscordId"`
+		CanManage          bool           `json:"canManage"`
+		ClosesAt           *time.Time     `json:"closesAt"`
+		CreatedAt          time.Time      `json:"createdAt"`
+		MyEntries          []betEntryDTO  `json:"myEntries"`
 	}
 
 	memberRoles := h.resolveMemberRoles(guildID, gCtx.Session.UserID)
 
 	outBets := make([]betDTO, 0, len(bets))
-	betOpt1 := make(map[uint]int, len(bets))
-	betOpt2 := make(map[uint]int, len(bets))
-	if len(bets) > 0 {
-		betIDs := make([]uint, 0, len(bets))
-		for _, b := range bets {
-			betIDs = append(betIDs, b.ID)
-		}
-		type optCntRow struct {
-			BetID  uint
-			Option int
-			Cnt    int
-		}
-		var rows []optCntRow
-		h.DB.Model(&models.BetEntry{}).
-			Select("bet_id, `option`, COUNT(*) AS cnt").
-			Where("bet_id IN ?", betIDs).
-			Group("bet_id, `option`").
-			Scan(&rows)
-		for _, r := range rows {
-			if r.Option == 1 {
-				betOpt1[r.BetID] = r.Cnt
-			} else if r.Option == 2 {
-				betOpt2[r.BetID] = r.Cnt
-			}
-		}
-	}
+	optsByBet, countsByBetOpt := loadBetOptionsAndCounts(h.DB, bets)
 	for _, b := range bets {
 		var myEntries []betEntryDTO
 		if currentUser.ID > 0 {
@@ -180,12 +230,14 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 		if myEntries == nil {
 			myEntries = []betEntryDTO{}
 		}
-		opt1Count := betOpt1[b.ID]
-		opt2Count := betOpt2[b.ID]
+		counts := countsByBetOpt[b.ID]
+		opt1Count := counts[1]
+		opt2Count := counts[2]
 		if opt1Count == 0 && opt2Count == 0 && (b.BetsOption1 > 0 || b.BetsOption2 > 0) {
 			opt1Count = b.BetsOption1
 			opt2Count = b.BetsOption2
 		}
+		optionDTOs, isMulti := buildBetOptionDTOs(b, optsByBet[b.ID], counts)
 		isCustomBet := b.CfbdID == nil && b.EspnID == nil && !(b.WatchlistItemID != nil && b.RatingOverUnder != nil)
 		canManage := false
 		if isCustomBet {
@@ -200,12 +252,16 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 			Option2:            b.Option2,
 			Odds1:              b.Odds1,
 			Odds2:              b.Odds2,
+			Options:            optionDTOs,
+			IsMultiOption:      isMulti,
 			Active:             b.Active,
 			Paid:               b.Paid,
 			BetsOption1:        opt1Count,
 			BetsOption2:        opt2Count,
 			WatchlistItemID:    b.WatchlistItemID,
 			RatingOverUnder:    b.RatingOverUnder,
+			BracketID:          b.BracketID,
+			BracketMatchID:     b.BracketMatchID,
 			Sport:              b.EffectiveSport(),
 			CfbdID:             b.CfbdID,
 			EspnID:             b.EspnID,
@@ -247,44 +303,95 @@ func (h *Handler) HandleGuildBets(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandleCreateWebBet(w http.ResponseWriter, r *http.Request) {
 	gCtx := auth.GetGuildCtx(r)
 	memberRoles := h.resolveMemberRoles(gCtx.Guild.GuildID, gCtx.Session.UserID)
-	if !gCtx.Guild.CanCreateCustomBet(gCtx.Mutual.IsAdmin, memberRoles) {
+	canCreateNaturally := gCtx.Guild.CanCreateCustomBet(gCtx.Mutual.IsAdmin, memberRoles)
+	usingCustomBetPass := false
+	if !canCreateNaturally && common.CountUserStoreItem(h.DB, gCtx.Guild.GuildID, gCtx.Session.UserID, models.UtilityCustomBetPass) > 0 {
+		usingCustomBetPass = true
+	}
+	if !canCreateNaturally && !usingCustomBetPass {
 		writeError(w, http.StatusForbidden, betService.CustomBetCreateDeniedMessage(gCtx.Guild))
 		return
 	}
 
+	type createBetOptionInput struct {
+		Label string `json:"label"`
+		Odds  int    `json:"odds"`
+	}
 	var body struct {
-		Description   string   `json:"description"`
-		Option1       string   `json:"option1"`
-		Option2       string   `json:"option2"`
-		Odds1         int      `json:"odds1"`
-		Odds2         int      `json:"odds2"`
-		AutoLockHours *float64 `json:"autoLockHours,omitempty"`
-		ClosesAt      *string  `json:"closesAt,omitempty"`
+		Description   string                 `json:"description"`
+		Option1       string                 `json:"option1"`
+		Option2       string                 `json:"option2"`
+		Odds1         int                    `json:"odds1"`
+		Odds2         int                    `json:"odds2"`
+		Options       []createBetOptionInput `json:"options,omitempty"`
+		AutoLockHours *float64               `json:"autoLockHours,omitempty"`
+		ClosesAt      *string                `json:"closesAt,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
 	body.Description = strings.TrimSpace(body.Description)
-	body.Option1 = strings.TrimSpace(body.Option1)
-	body.Option2 = strings.TrimSpace(body.Option2)
-	if body.Description == "" || body.Option1 == "" || body.Option2 == "" {
-		writeError(w, http.StatusBadRequest, "Description, option1, and option2 are required")
+	if body.Description == "" || len([]rune(body.Description)) > 250 {
+		writeError(w, http.StatusBadRequest, "Description is required (max 250 chars)")
 		return
 	}
-	if len([]rune(body.Description)) > 250 || len([]rune(body.Option1)) > 75 || len([]rune(body.Option2)) > 75 {
-		writeError(w, http.StatusBadRequest, "Description (max 250 chars) or options (max 75 chars) are too long")
-		return
-	}
-	if body.Odds1 == 0 {
-		body.Odds1 = -110
-	}
-	if body.Odds2 == 0 {
-		body.Odds2 = -110
-	}
-	if !ValidateAmericanOdds(body.Odds1) || !ValidateAmericanOdds(body.Odds2) {
-		writeError(w, http.StatusBadRequest, "Odds must be valid American odds (<= -100 or >= +100)")
-		return
+
+	var parsedOptions []createBetOptionInput
+	if len(body.Options) > 0 {
+		if len(body.Options) < 2 || len(body.Options) > 10 {
+			writeError(w, http.StatusBadRequest, "Custom bets must have between 2 and 10 options")
+			return
+		}
+		if len(body.Options) >= 3 && !gCtx.Guild.HasPremiumAccess() {
+			writeError(w, http.StatusForbidden, "Multi-option bets (3-10 outcomes) require PerfectOdds Pro. Start your free 14-day trial to unlock them!")
+			return
+		}
+		for idx, opt := range body.Options {
+			lbl := strings.TrimSpace(opt.Label)
+			if lbl == "" {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("Option %d label is required", idx+1))
+				return
+			}
+			if len([]rune(lbl)) > 75 {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("Option %d label cannot exceed 75 characters", idx+1))
+				return
+			}
+			oddsVal := opt.Odds
+			if oddsVal == 0 {
+				oddsVal = -110
+			}
+			if !ValidateAmericanOdds(oddsVal) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("Option %d odds must be valid American odds (<= -100 or >= +100)", idx+1))
+				return
+			}
+			parsedOptions = append(parsedOptions, createBetOptionInput{Label: lbl, Odds: oddsVal})
+		}
+		body.Option1 = parsedOptions[0].Label
+		body.Odds1 = parsedOptions[0].Odds
+		body.Option2 = parsedOptions[1].Label
+		body.Odds2 = parsedOptions[1].Odds
+	} else {
+		body.Option1 = strings.TrimSpace(body.Option1)
+		body.Option2 = strings.TrimSpace(body.Option2)
+		if body.Option1 == "" || body.Option2 == "" {
+			writeError(w, http.StatusBadRequest, "Description, option1, and option2 are required")
+			return
+		}
+		if len([]rune(body.Option1)) > 75 || len([]rune(body.Option2)) > 75 {
+			writeError(w, http.StatusBadRequest, "Options cannot exceed 75 characters")
+			return
+		}
+		if body.Odds1 == 0 {
+			body.Odds1 = -110
+		}
+		if body.Odds2 == 0 {
+			body.Odds2 = -110
+		}
+		if !ValidateAmericanOdds(body.Odds1) || !ValidateAmericanOdds(body.Odds2) {
+			writeError(w, http.StatusBadRequest, "Odds must be valid American odds (<= -100 or >= +100)")
+			return
+		}
 	}
 
 	var gameStartDate *time.Time
@@ -346,8 +453,44 @@ func (h *Handler) HandleCreateWebBet(w http.ResponseWriter, r *http.Request) {
 		CreatedByDiscordID: &creatorID,
 		GameStartDate:      gameStartDate,
 	}
-	if err := h.DB.Create(&bet).Error; err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	var errCustomBetPassUnavailable = errors.New("custom bet pass unavailable")
+	var createErr error
+	if usingCustomBetPass || len(parsedOptions) >= 3 {
+		createErr = h.DB.Transaction(func(tx *gorm.DB) error {
+			if usingCustomBetPass {
+				if !common.ConsumeUserStoreItem(tx, gCtx.Guild.GuildID, gCtx.Session.UserID, models.UtilityCustomBetPass) {
+					return errCustomBetPassUnavailable
+				}
+			}
+			if err := tx.Create(&bet).Error; err != nil {
+				return err
+			}
+			if len(parsedOptions) >= 3 {
+				optRows := make([]models.BetOption, 0, len(parsedOptions))
+				for idx, o := range parsedOptions {
+					optRows = append(optRows, models.BetOption{
+						BetID:        bet.ID,
+						OptionNumber: idx + 1,
+						Label:        o.Label,
+						Odds:         o.Odds,
+					})
+				}
+				if err := tx.Create(&optRows).Error; err != nil {
+					return err
+				}
+				bet.Options = optRows
+			}
+			return nil
+		})
+	} else {
+		createErr = h.DB.Create(&bet).Error
+	}
+	if createErr != nil {
+		if errors.Is(createErr, errCustomBetPassUnavailable) {
+			writeError(w, http.StatusForbidden, betService.CustomBetCreateDeniedMessage(gCtx.Guild))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, createErr.Error())
 		return
 	}
 
@@ -518,8 +661,8 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
 		return
 	}
-	if (body.Option != 1 && body.Option != 2) || body.Amount < 1 {
-		writeError(w, http.StatusBadRequest, "Valid option (1 or 2) and positive whole point amount required")
+	if body.Option < 1 || body.Option > 32 || body.Amount < 1 {
+		writeError(w, http.StatusBadRequest, "Valid option and positive whole point amount required")
 		return
 	}
 
@@ -537,6 +680,10 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 		}
 		if !bet.Active || bet.Paid || (bet.GameStartDate != nil && time.Now().UTC().After(*bet.GameStartDate)) {
 			return errors.New("This bet is closed")
+		}
+		betService.LoadBetOptions(tx, &bet)
+		if !bet.HasOption(body.Option) {
+			return errors.New("Invalid betting option")
 		}
 
 		var user models.User
@@ -595,13 +742,23 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 			return err
 		}
 
-		col := "bets_option1"
-		if body.Option == 2 {
-			col = "bets_option2"
+		if body.Option == 1 || body.Option == 2 {
+			col := "bets_option1"
+			if body.Option == 2 {
+				col = "bets_option2"
+			}
+			if err := tx.Model(&models.Bet{}).
+				Where("id = ?", bet.ID).
+				UpdateColumn(col, gorm.Expr(col+" + 1")).Error; err != nil {
+				return err
+			}
 		}
-		return tx.Model(&models.Bet{}).
-			Where("id = ?", bet.ID).
-			UpdateColumn(col, gorm.Expr(col+" + 1")).Error
+		if bet.IsMultiOption() {
+			return tx.Model(&models.BetOption{}).
+				Where("bet_id = ? AND option_number = ?", bet.ID, body.Option).
+				UpdateColumn("bet_count", gorm.Expr("bet_count + 1")).Error
+		}
+		return nil
 	})
 	if err != nil {
 		if notFound {
@@ -611,6 +768,9 @@ func (h *Handler) HandlePlaceWebBetWager(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	economyService.RecordQuestEvent(h.DB, gCtx.Guild.GuildID, gCtx.Session.UserID, models.QuestEventBetPlaced, 1)
+	economyService.RecordQuestEvent(h.DB, gCtx.Guild.GuildID, gCtx.Session.UserID, models.QuestEventBetWagered, body.Amount)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":         true,
@@ -714,8 +874,8 @@ func (h *Handler) HandleResolveWebBet(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		WinningOption int `json:"winningOption"`
 	}
-	if err := decodeJSON(r, &body); err != nil || (body.WinningOption != 1 && body.WinningOption != 2) {
-		writeError(w, http.StatusBadRequest, "winningOption must be 1 or 2")
+	if err := decodeJSON(r, &body); err != nil || body.WinningOption < 1 || body.WinningOption > 32 {
+		writeError(w, http.StatusBadRequest, "winningOption must be a valid option number")
 		return
 	}
 
@@ -736,6 +896,11 @@ func (h *Handler) HandleResolveWebBet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Sports bets resolve automatically when the game finishes")
 		return
 	}
+	betService.LoadBetOptions(h.DB, &bet)
+	if !bet.HasOption(body.WinningOption) {
+		writeError(w, http.StatusBadRequest, "Invalid winningOption for this bet")
+		return
+	}
 
 	memberRoles := h.resolveMemberRoles(gCtx.Guild.GuildID, gCtx.Session.UserID)
 	if !gCtx.Guild.CanManageCustomBet(gCtx.Mutual.IsAdmin, gCtx.Session.UserID, memberRoles, bet.CreatedByDiscordID) {
@@ -743,10 +908,7 @@ func (h *Handler) HandleResolveWebBet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	winLabelPreview := bet.Option1
-	if body.WinningOption == 2 {
-		winLabelPreview = bet.Option2
-	}
+	winLabelPreview := bet.OptionLabel(body.WinningOption)
 	winLabel, totalPayout, err := h.resolveBinaryBet(gCtx, &bet, body.WinningOption,
 		fmt.Sprintf("Winning option: **%s** (resolved via web console)", winLabelPreview))
 	if err != nil {
@@ -1077,14 +1239,14 @@ func (h *Handler) HandleMyBets(w http.ResponseWriter, r *http.Request) {
 
 	// Straight wagers: all open/locked + up to 50 recent resolved
 	var openEntries []models.BetEntry
-	h.DB.Preload("Bet").
+	h.DB.Preload("Bet").Preload("Bet.Options").
 		Joins("JOIN bets ON bets.id = bet_entries.bet_id AND bets.deleted_at IS NULL").
 		Where("bet_entries.user_id = ? AND bets.guild_id = ? AND bets.paid = ?", currentUser.ID, guildID, false).
 		Order("bet_entries.created_at DESC").
 		Find(&openEntries)
 
 	var settledEntries []models.BetEntry
-	h.DB.Preload("Bet").
+	h.DB.Preload("Bet").Preload("Bet.Options").
 		Joins("JOIN bets ON bets.id = bet_entries.bet_id AND bets.deleted_at IS NULL").
 		Where("bet_entries.user_id = ? AND bets.guild_id = ? AND bets.paid = ?", currentUser.ID, guildID, true).
 		Order("bet_entries.created_at DESC").
@@ -1098,10 +1260,7 @@ func (h *Handler) HandleMyBets(w http.ResponseWriter, r *http.Request) {
 	straightOut := make([]straightTicketDTO, 0, len(allEntries))
 	for _, entry := range allEntries {
 		bet := entry.Bet
-		optName := bet.Option1
-		if entry.Option == 2 {
-			optName = bet.Option2
-		}
+		optName := bet.OptionLabel(entry.Option)
 		odds := common.GetOddsFromBet(bet, entry.Option)
 		status := "resolved"
 		if !bet.Paid {

@@ -16,6 +16,7 @@ interface ActivityTokenResponse extends AuthState {
 export interface ActivityInitResult {
   guildId: string | null;
   channelId: string | null;
+  locale: string | null;
   authState: AuthState;
 }
 
@@ -24,6 +25,9 @@ const PROXIED_IMAGE_HOSTS = new Set([
   'media.discordapp.net',
   'image.tmdb.org',
   'media.themoviedb.org',
+  'covers.openlibrary.org',
+  'books.google.com',
+  'books.googleusercontent.com',
   'm.media-amazon.com',
   'ia.media-imdb.com',
   'images-na.ssl-images-amazon.com',
@@ -159,9 +163,24 @@ async function runActivityInit(): Promise<ActivityInitResult> {
     unreadContactCount: tokenRes.unreadContactCount,
   };
 
+  let activityLocale: string | null = null;
+  try {
+    const localeRes = await sdkInstance.commands.userSettingsGetLocale();
+    if (localeRes && typeof localeRes.locale === 'string' && localeRes.locale.trim()) {
+      activityLocale = localeRes.locale.trim();
+    }
+  } catch {
+    const params = new URLSearchParams(window.location.search);
+    const paramLocale = params.get('locale');
+    if (paramLocale && paramLocale.trim()) {
+      activityLocale = paramLocale.trim();
+    }
+  }
+
   return {
     guildId: sdkInstance.guildId ?? null,
     channelId: sdkInstance.channelId ?? null,
+    locale: activityLocale,
     authState,
   };
 }

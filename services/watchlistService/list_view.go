@@ -138,11 +138,17 @@ func handleView(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 	}
 
 	var serverRatings map[uint]ServerRatingSummary
+	var spinOdds map[uint]ItemSpinOdds
 	if !list.IsPersonal {
 		serverRatings = fetchServerRatingSummaries(db, items)
+		if list.SpinRiggingEnabled {
+			var candidates []models.WatchlistItem
+			db.Where("list_id = ? AND status = ?", list.ID, models.WatchlistStatusUnwatched).Find(&candidates)
+			spinOdds, _, _ = ComputeListSpinOdds(db, list, candidates, "")
+		}
 	}
 
-	embeds := BuildListViewEmbeds(list, items, total, page, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug), serverRatings)
+	embeds := BuildListViewEmbedsWithOdds(list, items, total, page, totalPages, buildFilterDescription(statusFilter, mediaTypeFilter, tagSlug), serverRatings, spinOdds)
 	components := BuildListViewComponents(list.ID, statusFilter, mediaTypeFilter, tagSlug, page, totalPages)
 	_ = respondWithEmbeds(s, i, embeds, components, list.IsPersonal)
 }

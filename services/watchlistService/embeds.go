@@ -399,6 +399,10 @@ func filterCycleLabelAndNext(statusFilter string) (string, string) {
 }
 
 func BuildListViewEmbeds(list *models.WatchlistList, items []models.WatchlistItem, totalCount int64, page int, totalPages int, filterDesc string, serverRatings map[uint]ServerRatingSummary) []*discordgo.MessageEmbed {
+	return BuildListViewEmbedsWithOdds(list, items, totalCount, page, totalPages, filterDesc, serverRatings, nil)
+}
+
+func BuildListViewEmbedsWithOdds(list *models.WatchlistList, items []models.WatchlistItem, totalCount int64, page int, totalPages int, filterDesc string, serverRatings map[uint]ServerRatingSummary, spinOdds map[uint]ItemSpinOdds) []*discordgo.MessageEmbed {
 	headerTitle := fmt.Sprintf("🎬 %s", list.Name)
 	if list.IsDefault && !list.IsPersonal {
 		headerTitle += " ★"
@@ -455,6 +459,13 @@ func BuildListViewEmbeds(list *models.WatchlistList, items []models.WatchlistIte
 		}
 		if srv, ok := serverRatings[it.ID]; ok && srv.Count > 0 {
 			line1 = append(line1, fmt.Sprintf("🏆 Server **%.1f** (%d)", srv.Avg, srv.Count))
+		}
+		if o, ok := spinOdds[it.ID]; ok && list.SpinRiggingEnabled && it.Status == models.WatchlistStatusUnwatched {
+			if o.BoostCount > 0 {
+				line1 = append(line1, fmt.Sprintf("⚡ **%.1f%%** *(%.2fx)*", o.OddsPct, o.Weight))
+			} else {
+				line1 = append(line1, fmt.Sprintf("🎲 **%.1f%%**", o.OddsPct))
+			}
 		}
 		if strings.TrimSpace(it.TrailerURL) != "" {
 			line1 = append(line1, fmt.Sprintf("[▶️ Trailer](%s)", strings.TrimSpace(it.TrailerURL)))

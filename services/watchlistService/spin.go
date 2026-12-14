@@ -10,6 +10,7 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
+	"perfectOddsBot/services/i18n"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Hooks for Phase 4 WatchlistSpinPool integration without coupling Phase 2 to bets.
@@ -74,25 +76,47 @@ func ApplySpinSelection(db *gorm.DB, list *models.WatchlistList, winner *models.
 	nextSpinCount := list.SpinCount + 1
 
 	err = db.Transaction(func(tx *gorm.DB) error {
+		var lockedList models.WatchlistList
+		if lockErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND deleted_at IS NULL", list.ID).
+			First(&lockedList).Error; lockErr != nil {
+			return lockErr
+		}
+		nextSpinCount = lockedList.SpinCount + 1
+
 		var priorWatching []models.WatchlistItem
-		if findErr := tx.Where("list_id = ? AND status = ? AND id <> ?",
-			list.ID, models.WatchlistStatusWatching, winner.ID).Find(&priorWatching).Error; findErr != nil {
+		findQ := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("list_id = ? AND status = ? AND id <> ?",
+				list.ID, models.WatchlistStatusWatching, winner.ID)
+		if mType := strings.TrimSpace(winner.MediaType); mType != "" {
+			findQ = findQ.Where("media_type = ?", mType)
+		}
+		if findErr := findQ.Find(&priorWatching).Error; findErr != nil {
 			return findErr
 		}
 		for _, prev := range priorWatching {
 			graduatedTitles = append(graduatedTitles, prev.Title)
 		}
 		if len(priorWatching) > 0 {
-			if updErr := tx.Model(&models.WatchlistItem{}).
-				Where("list_id = ? AND status = ? AND id <> ?", list.ID, models.WatchlistStatusWatching, winner.ID).
-				Updates(map[string]interface{}{
-					"status":     models.WatchlistStatusWatched,
-					"watched_at": now,
-				}).Error; updErr != nil {
+			gradQ := tx.Model(&models.WatchlistItem{}).
+				Where("list_id = ? AND status = ? AND id <> ?", list.ID, models.WatchlistStatusWatching, winner.ID)
+			if mType := strings.TrimSpace(winner.MediaType); mType != "" {
+				gradQ = gradQ.Where("media_type = ?", mType)
+			}
+			if updErr := gradQ.Updates(map[string]interface{}{
+				"status":     models.WatchlistStatusWatched,
+				"watched_at": now,
+			}).Error; updErr != nil {
 				return updErr
 			}
 		}
 
+		var lockedWinner models.WatchlistItem
+		if lockErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND list_id = ?", winner.ID, list.ID).
+			First(&lockedWinner).Error; lockErr != nil {
+			return lockErr
+		}
 		if updErr := tx.Model(&models.WatchlistItem{}).
 			Where("id = ?", winner.ID).
 			Updates(map[string]interface{}{
@@ -110,6 +134,15 @@ func ApplySpinSelection(db *gorm.DB, list *models.WatchlistList, winner *models.
 				"spin_count":   nextSpinCount,
 			}).Error; updErr != nil {
 			return updErr
+		}
+
+		// Decision A2: consume all unconsumed boosts on the list each spin cycle for fresh odds next spin.
+		if !lockedList.IsPersonal {
+			if updErr := tx.Model(&models.WatchlistSpinBoost{}).
+				Where("list_id = ? AND consumed_at IS NULL", list.ID).
+				Update("consumed_at", now).Error; updErr != nil {
+				return updErr
+			}
 		}
 		return nil
 	})
@@ -161,19 +194,27 @@ func BuildSpinFrameEmbed(list *models.WatchlistList, totalCandidates int, candid
 	spinners := []string{"🎡", "🎰", "🌀", "✨"}
 	icon := spinners[step%len(spinners)]
 	bar := strings.Repeat("🟧", step+1) + strings.Repeat("⬛", totalSteps-step-1)
+	oddsLine := fmt.Sprintf("Draw across **%d** queued entries (`1 in %d` odds each)...", totalCandidates, totalCandidates)
+	if list != nil && list.SpinRiggingEnabled {
+		oddsLine = fmt.Sprintf("Weighted draw across **%d** queued entries (Wheel Boosts active)...", totalCandidates)
+	}
 
 	return &discordgo.MessageEmbed{
 		Title: fmt.Sprintf("%s Spinning the Wheel — %s", icon, list.Name),
 		Description: fmt.Sprintf(
-			"Draw across **%d** queued entries (`1 in %d` odds each)...\n\n"+
+			"%s\n\n"+
 				"▸ **%s**\n\n%s",
-			totalCandidates, totalCandidates, candidateTitle, bar,
+			oddsLine, candidateTitle, bar,
 		),
 		Color: ColorPerfectFallOrange,
 	}
 }
 
 func BuildSpinWinnerEmbed(list *models.WatchlistList, winner *models.WatchlistItem, totalCandidates int, graduatedTitles []string, isScheduled bool) *discordgo.MessageEmbed {
+	return BuildSpinWinnerEmbedWithOdds(list, winner, totalCandidates, graduatedTitles, isScheduled, nil, false)
+}
+
+func BuildSpinWinnerEmbedWithOdds(list *models.WatchlistList, winner *models.WatchlistItem, totalCandidates int, graduatedTitles []string, isScheduled bool, winnerOdds *ItemSpinOdds, anyBoosted bool) *discordgo.MessageEmbed {
 	title := winner.Title
 	if winner.ReleaseYear > 0 {
 		title = fmt.Sprintf("%s (%d)", winner.Title, winner.ReleaseYear)
@@ -197,7 +238,7 @@ func BuildSpinWinnerEmbed(list *models.WatchlistList, winner *models.WatchlistIt
 		},
 		{
 			Name:   "Draw Odds",
-			Value:  fmt.Sprintf("1 in %d", totalCandidates),
+			Value:  formatSpinOddsLabel(totalCandidates, winnerOdds, anyBoosted),
 			Inline: true,
 		},
 	}
@@ -321,6 +362,18 @@ type SpinExecutionResult struct {
 	ThreadID      string
 	ThreadName    string
 	ThreadWarning string
+	WinnerWeight  float64
+	WinnerOddsPct float64
+}
+
+func formatSpinOddsLabel(totalCandidates int, odds *ItemSpinOdds, anyBoosted bool) string {
+	if odds != nil && anyBoosted {
+		if odds.BoostCount > 0 {
+			return fmt.Sprintf("%.1f%% (%.2fx boosted)", odds.OddsPct, odds.Weight)
+		}
+		return fmt.Sprintf("UPSET! %.1f%% (unboosted)", odds.OddsPct)
+	}
+	return fmt.Sprintf("1 in %d", totalCandidates)
 }
 
 func startMessageThreadClean(s *discordgo.Session, channelID, messageID, name string, autoArchiveDuration int) (*discordgo.Channel, error) {
@@ -340,19 +393,24 @@ func startMessageThreadClean(s *discordgo.Session, channelID, messageID, name st
 	return &ch, nil
 }
 
-func createSpinDiscussionThread(s *discordgo.Session, list *models.WatchlistList, winner *models.WatchlistItem, channelID string, winnerMsgID string) (string, string, string) {
-	if s == nil || list == nil || winner == nil || channelID == "" || list.IsPersonal || !list.AutoCreateThread {
+func createDiscussionThreadWithSpoiler(
+	s *discordgo.Session,
+	channelID string,
+	msgID string,
+	threadName string,
+	spoiler bool,
+	starterLines []string,
+) (string, string, string) {
+	if s == nil || channelID == "" {
 		return "", "", ""
 	}
-
-	threadName := FormatSpinThreadName(list, winner, list.SpinCount)
 	archiveDurations := []int{10080, 4320, 1440} // 1 week -> 3 days -> 1 day fallback based on server boost tier
 
 	var thread *discordgo.Channel
 	var lastErr error
 	for _, dur := range archiveDurations {
-		if winnerMsgID != "" {
-			thread, lastErr = startMessageThreadClean(s, channelID, winnerMsgID, threadName, dur)
+		if msgID != "" {
+			thread, lastErr = startMessageThreadClean(s, channelID, msgID, threadName, dur)
 		} else {
 			thread, lastErr = s.ThreadStartComplex(channelID, &discordgo.ThreadStart{
 				Name:                threadName,
@@ -364,8 +422,8 @@ func createSpinDiscussionThread(s *discordgo.Session, list *models.WatchlistList
 			break
 		}
 	}
-	// If attaching to the winner message failed for any reason, fall back to a standalone public thread in the channel.
-	if (lastErr != nil || thread == nil) && winnerMsgID != "" {
+	// If attaching to the message failed for any reason, fall back to a standalone public thread in the channel.
+	if (lastErr != nil || thread == nil) && msgID != "" {
 		for _, dur := range archiveDurations {
 			thread, lastErr = s.ThreadStartComplex(channelID, &discordgo.ThreadStart{
 				Name:                threadName,
@@ -379,14 +437,14 @@ func createSpinDiscussionThread(s *discordgo.Session, list *models.WatchlistList
 	}
 	if lastErr != nil || thread == nil {
 		warn := fmt.Sprintf("Failed creating discussion thread: %v", lastErr)
-		log.Printf("Warning: %s (name=%q channel=%s msg=%s)", warn, threadName, channelID, winnerMsgID)
+		log.Printf("Warning: %s (name=%q channel=%s msg=%s)", warn, threadName, channelID, msgID)
 		return "", "", warn
 	}
 
-	log.Printf("Created wheel-spin discussion thread %s (%q) in channel %s", thread.ID, thread.Name, channelID)
+	log.Printf("Created discussion thread %s (%q) in channel %s", thread.ID, thread.Name, channelID)
 
 	warning := ""
-	if list.ThreadSpoiler {
+	if spoiler {
 		newFlags := int(thread.Flags) | discordFlagSpoilerChannel
 		endpoint := discordgo.EndpointChannel(thread.ID)
 		if _, flagErr := s.RequestWithBucketID("PATCH", endpoint, map[string]interface{}{"flags": newFlags}, endpoint); flagErr != nil {
@@ -395,6 +453,21 @@ func createSpinDiscussionThread(s *discordgo.Session, list *models.WatchlistList
 		}
 	}
 
+	if len(starterLines) > 0 {
+		if _, msgErr := s.ChannelMessageSend(thread.ID, strings.Join(starterLines, "\n")); msgErr != nil {
+			log.Printf("Warning: failed posting starter message in thread %s: %v", thread.ID, msgErr)
+		}
+	}
+
+	return thread.ID, thread.Name, warning
+}
+
+func createSpinDiscussionThread(s *discordgo.Session, list *models.WatchlistList, winner *models.WatchlistItem, channelID string, winnerMsgID string) (string, string, string) {
+	if s == nil || list == nil || winner == nil || channelID == "" || list.IsPersonal || !list.AutoCreateThread {
+		return "", "", ""
+	}
+
+	threadName := FormatSpinThreadName(list, winner, list.SpinCount)
 	titleLabel := winner.Title
 	if winner.ReleaseYear > 0 {
 		titleLabel = fmt.Sprintf("%s (%d)", winner.Title, winner.ReleaseYear)
@@ -410,11 +483,7 @@ func createSpinDiscussionThread(s *discordgo.Session, list *models.WatchlistList
 	if prov := formatProvidersField(winner.ProvidersMap(), ""); prov != "" {
 		lines = append(lines, "\n**Where to Watch**\n"+truncate(prov, 400))
 	}
-	if _, msgErr := s.ChannelMessageSend(thread.ID, strings.Join(lines, "\n")); msgErr != nil {
-		log.Printf("Warning: failed posting starter message in spin thread %s: %v", thread.ID, msgErr)
-	}
-
-	return thread.ID, thread.Name, warning
+	return createDiscussionThreadWithSpoiler(s, channelID, winnerMsgID, threadName, list.ThreadSpoiler, lines)
 }
 
 // ExecuteWheelSpin runs a fair uniform wheel spin on a list, transitions statuses atomically,
@@ -458,9 +527,31 @@ func ExecuteWheelSpinDetailed(s *discordgo.Session, db *gorm.DB, list *models.Wa
 		beforeSpinLockHook(s, db, list, nil)
 	}
 
-	winner, err := SelectUniformCandidate(candidates)
+	oddsMap, _, oddsErr := ComputeListSpinOdds(db, list, candidates, "")
+	anyBoosted := false
+	weightMap := make(map[uint]float64, len(candidates))
+	if oddsErr == nil {
+		for id, o := range oddsMap {
+			weightMap[id] = o.Weight
+			if o.BoostCount > 0 {
+				anyBoosted = true
+			}
+		}
+	}
+
+	var winner *models.WatchlistItem
+	var err error
+	if list.SpinRiggingEnabled && len(weightMap) > 0 {
+		winner, err = SelectWeightedCandidate(candidates, weightMap)
+	} else {
+		winner, err = SelectUniformCandidate(candidates)
+	}
 	if err != nil {
 		return nil, err
+	}
+	var winnerOddsPtr *ItemSpinOdds
+	if o, ok := oddsMap[winner.ID]; ok {
+		winnerOddsPtr = &o
 	}
 
 	now := time.Now().UTC()
@@ -493,7 +584,7 @@ func ExecuteWheelSpinDetailed(s *discordgo.Session, db *gorm.DB, list *models.Wa
 	}
 
 	if s != nil && channelID != "" {
-		winnerEmbed := BuildSpinWinnerEmbed(list, winner, len(candidates), graduated, isScheduled)
+		winnerEmbed := BuildSpinWinnerEmbedWithOdds(list, winner, len(candidates), graduated, isScheduled, winnerOddsPtr, anyBoosted)
 		components := BuildItemActionComponents(list, winner)
 		frames := buildSpinAnimationFrames(candidates, winner)
 
@@ -553,21 +644,40 @@ func ExecuteWheelSpinDetailed(s *discordgo.Session, db *gorm.DB, list *models.Wa
 			list.ID, list.Name, list.AutoCreateThread, list.ThreadSpoiler, channelID, winnerMsgID)
 		threadID, threadName, threadWarn := createSpinDiscussionThread(s, list, winner, channelID, winnerMsgID)
 		runAfterSettle()
+		winW := 1.0
+		winPct := 100.0 / float64(len(candidates))
+		if winnerOddsPtr != nil {
+			winW = winnerOddsPtr.Weight
+			winPct = winnerOddsPtr.OddsPct
+		}
 		return &SpinExecutionResult{
 			Winner:        winner,
 			ThreadID:      threadID,
 			ThreadName:    threadName,
 			ThreadWarning: threadWarn,
+			WinnerWeight:  winW,
+			WinnerOddsPct: winPct,
 		}, nil
 	}
 
 	runAfterSettle()
-	return &SpinExecutionResult{Winner: winner}, nil
+	winW := 1.0
+	winPct := 100.0 / float64(len(candidates))
+	if winnerOddsPtr != nil {
+		winW = winnerOddsPtr.Weight
+		winPct = winnerOddsPtr.OddsPct
+	}
+	return &SpinExecutionResult{
+		Winner:        winner,
+		WinnerWeight:  winW,
+		WinnerOddsPct: winPct,
+	}, nil
 }
 
 func handleSpin(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
 	m := optionMap(opts)
 	userID, username := interactionUser(i)
+	loc := i18n.InteractionLocale(i, guild)
 
 	list, err := ResolveTargetList(db, guild, userID, getStringOpt(m, "list"))
 	if err != nil {
@@ -577,13 +687,13 @@ func handleSpin(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 
 	if list.IsPersonal {
 		if list.OwnerDiscordID != userID {
-			respondEphemeral(s, i, "You can only spin your own personal watchlist.")
+			respondEphemeral(s, i, i18n.T(loc, "watchlist.spin_personal_only"))
 			return
 		}
 		var candidates []models.WatchlistItem
 		db.Preload("Tags").Where("list_id = ? AND status = ?", list.ID, models.WatchlistStatusUnwatched).Order("id ASC").Find(&candidates)
 		if len(candidates) == 0 {
-			respondEphemeral(s, i, "Your personal watchlist has no unwatched titles to spin.")
+			respondEphemeral(s, i, i18n.T(loc, "watchlist.spin_personal_empty"))
 			return
 		}
 		winner, selErr := SelectUniformCandidate(candidates)
@@ -603,14 +713,14 @@ func handleSpin(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 	}
 
 	if !common.IsAdmin(s, i) {
-		respondEphemeral(s, i, "Only server admins can trigger a manual wheel spin on a server list.")
+		respondEphemeral(s, i, i18n.T(loc, "watchlist.spin_admin_only"))
 		return
 	}
 
 	var count int64
 	db.Model(&models.WatchlistItem{}).Where("list_id = ? AND status = ?", list.ID, models.WatchlistStatusUnwatched).Count(&count)
 	if count == 0 {
-		respondEphemeral(s, i, fmt.Sprintf("There are no unwatched entries on **%s** to spin.", list.Name))
+		respondEphemeral(s, i, i18n.T(loc, "watchlist.spin_empty", map[string]any{"list": list.Name}))
 		return
 	}
 
@@ -622,7 +732,11 @@ func handleSpin(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.D
 		targetChannelID = guild.WatchlistChannelID
 	}
 
-	respondEphemeral(s, i, fmt.Sprintf("🎡 Starting a fair wheel spin for **%s** (%d queued entries) in <#%s>...", list.Name, count, targetChannelID))
+	respondEphemeral(s, i, i18n.T(loc, "watchlist.spin_starting", map[string]any{
+		"list":    list.Name,
+		"count":   count,
+		"channel": targetChannelID,
+	}))
 
 	go func(l models.WatchlistList) {
 		defer func() {

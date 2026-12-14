@@ -11,6 +11,23 @@ import (
 	"gorm.io/gorm"
 )
 
+// TwoOptionBetWhereSQL matches bets that have at most two active rows in bet_options
+// (covering both legacy Option1/Option2 bets and modern 2-option bets, while excluding
+// 3-10 option bets and multi-team Bracket Futures).
+const TwoOptionBetWhereSQL = "(SELECT COUNT(*) FROM bet_options WHERE bet_options.bet_id = bets.id AND bet_options.deleted_at IS NULL) <= 2"
+
+// IsTwoOptionBet reports whether a bet has two options (not a 3+ option or futures bet).
+func IsTwoOptionBet(db *gorm.DB, betID uint) (bool, error) {
+	if db == nil || betID == 0 {
+		return false, nil
+	}
+	var count int64
+	if err := db.Model(&models.BetOption{}).Where("bet_id = ?", betID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count <= 2, nil
+}
+
 type CardConsumer func(db *gorm.DB, user models.User, cardID uint) error
 
 type AntiAntiBetWinner struct {
@@ -377,6 +394,10 @@ func ApplyDoubleDownIfAvailable(db *gorm.DB, consumer CardConsumer, user models.
 }
 
 func ApplyEmotionalHedgeIfApplicable(db *gorm.DB, consumer CardConsumer, user models.User, bet models.Bet, userPick int, betAmount float64, scoreDiff int) (float64, bool, error) {
+	if userPick != 1 && userPick != 2 {
+		return 0, false, nil
+	}
+
 	var count int64
 	err := db.Model(&models.UserInventory{}).
 		Where("user_id = ? AND guild_id = ? AND card_id = ?", user.ID, user.GuildID, cards.EmotionalHedgeCardID).
@@ -409,11 +430,9 @@ func ApplyEmotionalHedgeIfApplicable(db *gorm.DB, consumer CardConsumer, user mo
 		return 0, false, nil
 	}
 
-	var userPickedTeamName string
-	if userPick == 1 {
-		userPickedTeamName = bet.Option1
-	} else {
-		userPickedTeamName = bet.Option2
+	userPickedTeamName := bet.OptionLabel(userPick)
+	if userPickedTeamName == "" && userPick > 2 {
+		userPickedTeamName = common.ResolveBetOptionLabel(db, bet.ID, userPick, bet.Option1, bet.Option2)
 	}
 
 	userPickedTeamNameNormalized := strings.ToLower(strings.TrimSpace(common.GetSchoolName(userPickedTeamName)))

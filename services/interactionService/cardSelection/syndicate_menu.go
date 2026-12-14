@@ -7,6 +7,7 @@ import (
 
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/cardService/cards"
+	"perfectOddsBot/services/common"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
@@ -31,11 +32,8 @@ type entryChoice struct {
 	BetSpread     *float64
 }
 
-func (e entryChoice) label() string {
-	side := e.Option1
-	if e.Option == 2 {
-		side = e.Option2
-	}
+func (e entryChoice) label(db *gorm.DB) string {
+	side := common.ResolveBetOptionLabel(db, e.BetID, e.Option, e.Option1, e.Option2)
 	label := fmt.Sprintf("%s (%s)", e.Description, side)
 	if len(label) > 100 {
 		label = label[:97] + "..."
@@ -63,7 +61,7 @@ func showEntryMenu(s *discordgo.Session, i *discordgo.InteractionCreate, db *gor
 	options := make([]discordgo.SelectMenuOption, 0, len(rows))
 	for _, row := range rows {
 		options = append(options, discordgo.SelectMenuOption{
-			Label: row.label(),
+			Label: row.label(db),
 			Value: fmt.Sprintf("%d", row.EntryID),
 		})
 	}
@@ -196,6 +194,11 @@ func ShowParlayMenu(s *discordgo.Session, i *discordgo.InteractionCreate, db *go
 		Find(&parlays).Error; err != nil {
 		return err
 	}
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if gErr := db.Where("guild_id = ?", user.GuildID).First(&guild).Error; gErr == nil {
+		guildPtr = &guild
+	}
 	options := make([]discordgo.SelectMenuOption, 0)
 	for _, p := range parlays {
 		if len(p.ParlayEntries) < 4 {
@@ -211,7 +214,7 @@ func ShowParlayMenu(s *discordgo.Session, i *discordgo.InteractionCreate, db *go
 			continue
 		}
 		options = append(options, discordgo.SelectMenuOption{
-			Label: fmt.Sprintf("%d-leg parlay (%d pts)", len(p.ParlayEntries), p.Amount),
+			Label: fmt.Sprintf("%d-leg parlay (%s)", len(p.ParlayEntries), common.FormatCurrency(guildPtr, float64(p.Amount))),
 			Value: fmt.Sprintf("%d", p.ID),
 		})
 		if len(options) == 25 {

@@ -5,6 +5,7 @@ import (
 	"log"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/i18n"
 	"sort"
 	"strings"
 	"sync"
@@ -234,37 +235,56 @@ func SelectWelcomeChannel(s *discordgo.Session, g *discordgo.Guild) string {
 // BuildWelcomeMessage builds the getting-started embed with Launch Discord App
 // and Open Web Portal buttons and empty AllowedMentions so nobody is pinged.
 func BuildWelcomeMessage(portalURL string) *discordgo.MessageSend {
+	return BuildWelcomeMessageForLocale(portalURL, models.DefaultGuildLanguage)
+}
+
+// BuildWelcomeMessageForLocale builds the localized getting-started embed
+// keeping strictly the Launch Discord App and Open Web Portal buttons.
+func BuildWelcomeMessageForLocale(portalURL string, locale string) *discordgo.MessageSend {
 	resolvedURL := strings.TrimSpace(portalURL)
 	if resolvedURL == "" {
 		resolvedURL = common.ResolveWebPortalURL()
 	}
+	loc := i18n.NormalizeLocale(locale)
 
 	embed := &discordgo.MessageEmbed{
-		Title:       "👋 Welcome to PerfectOddsBot!",
-		Description: "Thanks for adding **PerfectOddsBot**! Members earn points by chatting and reacting, then wager on custom & sports bets, draw chaos cards, and manage server watchlists.",
+		Title:       i18n.T(loc, "welcome.title"),
+		Description: i18n.T(loc, "welcome.desc"),
 		Color:       welcomeEmbedColor,
 		Fields: []*discordgo.MessageEmbedField{
 			{
-				Name:  "🚀 Launch the Discord App",
-				Value: "Click **Launch Discord App** below (or open Discord's **App Launcher** in any channel) to browse bets, leaderboards, cards, and watchlists right inside Discord.",
+				Name:  i18n.T(loc, "welcome.field_betting_title"),
+				Value: i18n.T(loc, "welcome.field_betting_value"),
 			},
 			{
-				Name:  "⚙️ Quick Setup (Admins)",
-				Value: "Run `/config` or open the **Web Portal** to pick a dedicated betting/watchlist channel, customize point rules, or activate this server's free 14-day All-Sports Premium trial.",
+				Name:  i18n.T(loc, "welcome.field_economy_title"),
+				Value: i18n.T(loc, "welcome.field_economy_value"),
 			},
 			{
-				Name:  "🎯 Popular Commands",
-				Value: "`/create-bet` • `/draw-card` • `/watchlist` • `/leaderboard` • `/help`",
+				Name:  i18n.T(loc, "welcome.field_cards_title"),
+				Value: i18n.T(loc, "welcome.field_cards_value"),
+			},
+			{
+				Name:  i18n.T(loc, "welcome.field_clubs_title"),
+				Value: i18n.T(loc, "welcome.field_clubs_value"),
+			},
+			{
+				Name:  i18n.T(loc, "welcome.field_setup_title"),
+				Value: i18n.T(loc, "welcome.field_setup_value"),
 			},
 		},
 		Footer: &discordgo.MessageEmbedFooter{
-			Text: "Need help? Run /help • https://bot.perfectfall.com",
+			Text: i18n.T(loc, "welcome.footer"),
 		},
 	}
 
 	return &discordgo.MessageSend{
-		Embeds:          []*discordgo.MessageEmbed{embed},
-		Components:      common.PortalLaunchButtons(resolvedURL),
+		Embeds: []*discordgo.MessageEmbed{embed},
+		Components: common.PortalLaunchButtonsLocalized(
+			resolvedURL,
+			i18n.T(loc, "portal.launch_app"),
+			i18n.T(loc, "portal.open_web"),
+		),
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	}
 }
@@ -294,7 +314,7 @@ func HandleGuildCreate(s *discordgo.Session, db *gorm.DB, g *discordgo.GuildCrea
 	}
 
 	// Pass empty BetChannelID so bets and card threads wait until an admin configures /config.
-	guild, err := GetGuildInfo(s, db, g.ID, "")
+	guild, err := GetGuildInfoWithPreferredLocale(s, db, g.ID, "", g.Guild.PreferredLocale)
 	if err != nil {
 		log.Printf("welcome: failed loading guild %s (%s): %v", g.ID, g.Name, err)
 		return
@@ -315,7 +335,7 @@ func HandleGuildCreate(s *discordgo.Session, db *gorm.DB, g *discordgo.GuildCrea
 		return
 	}
 
-	msg := BuildWelcomeMessage(common.ResolveWebPortalURL())
+	msg := BuildWelcomeMessageForLocale(common.ResolveWebPortalURL(), i18n.GuildLocale(guild))
 	if _, sendErr := sendWelcomeMessage(s, channelID, msg); sendErr != nil {
 		log.Printf("welcome: failed sending intro message to guild %s channel %s: %v", g.ID, channelID, sendErr)
 		if resetErr := db.Model(&models.Guild{}).Where("id = ?", guild.ID).Update("welcome_sent_at", nil).Error; resetErr != nil {

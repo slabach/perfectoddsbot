@@ -171,13 +171,7 @@ func describeAttachedBet(row models.UserInventory, betMap map[uint]models.Bet, e
 	desc := strings.TrimSpace(bet.Description)
 	if row.TargetEntryID != nil {
 		if entry, eOK := entryMap[*row.TargetEntryID]; eOK {
-			var pick string
-			if entry.Option == 1 {
-				pick = strings.TrimSpace(bet.Option1)
-			} else if entry.Option == 2 {
-				pick = strings.TrimSpace(bet.Option2)
-			}
-			if pick != "" {
+			if pick := strings.TrimSpace(bet.OptionLabel(entry.Option)); pick != "" {
 				return fmt.Sprintf("%s (%s)", desc, pick)
 			}
 		}
@@ -293,7 +287,7 @@ func (h *Handler) HandleGuildCards(w http.ResponseWriter, r *http.Request) {
 			betMap := make(map[uint]models.Bet)
 			if len(targetBetIDs) > 0 {
 				var targetBets []models.Bet
-				h.DB.Where("id IN ?", targetBetIDs).Find(&targetBets)
+				h.DB.Preload("Options").Where("id IN ?", targetBetIDs).Find(&targetBets)
 				for _, b := range targetBets {
 					betMap[b.ID] = b
 				}
@@ -511,10 +505,33 @@ func (h *Handler) HandleGuildCards(w http.ResponseWriter, r *http.Request) {
 
 	poolDrainActive := gCtx.Guild.PoolDrainUntil != nil && now.Before(*gCtx.Guild.PoolDrainUntil)
 
+	customCardsOut := make([]map[string]interface{}, 0)
+	if gCtx.Guild.HasPremiumAccess() {
+		if rows, ccErr := cardService.ListGuildCustomCards(h.DB, guildID, true); ccErr == nil {
+			for _, cc := range rows {
+				colorHex, icon := cardService.DefaultRarityMeta(cc.Rarity)
+				customCardsOut = append(customCardsOut, map[string]interface{}{
+					"id":          cc.ID,
+					"name":        cc.Name,
+					"description": cc.Description,
+					"flavorText":  cc.FlavorText,
+					"rarity":      cc.Rarity,
+					"rarityColor": colorHex,
+					"rarityIcon":  icon,
+					"effectType":  cc.EffectType,
+					"effectValue": cc.EffectValue,
+					"weight":      cc.Weight,
+					"enabled":     cc.Enabled,
+				})
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"inventory":   inventoryOut,
 		"drawStatus":  h.buildDrawStatusPayload(gCtx.Guild, userID),
 		"store":       storeCatalog,
+		"customCards": customCardsOut,
 		"recentDraws": recentOut,
 		"history":     historyOut,
 		"config": map[string]interface{}{
@@ -580,7 +597,7 @@ func (h *Handler) finishOutcomeResponse(w http.ResponseWriter, r *http.Request, 
 				PointsDelta: outcome.Result.PointsDelta,
 				PoolDelta:   outcome.Result.PoolDelta,
 			}
-			embed := cardService.BuildCardDrawEmbed(outcome.Card, fizzleResult, outcome.User, outcome.Username, "", guild.Pool, outcome.DrawCost, outcome.PoolShare, outcome.BagmanCut, outcome.DonorName, outcome.IsStorePurchase)
+			embed := cardService.BuildCardDrawEmbedForGuild(guild, outcome.Card, fizzleResult, outcome.User, outcome.Username, "", guild.Pool, outcome.DrawCost, outcome.PoolShare, outcome.BagmanCut, outcome.DonorName, outcome.IsStorePurchase)
 			posted, warn := cardService.PostCardMessage(h.Session, h.DB, guild, "", embed)
 
 			actAction := "draw_card"
@@ -1011,4 +1028,173 @@ func (h *Handler) HandlePlayCard(w http.ResponseWriter, r *http.Request) {
 		"userPoints":    math.Round(res.UserPoints*10) / 10,
 		"pool":          math.Round(res.Pool*10) / 10,
 	})
+}
+
+func customCardDTO(cc models.GuildCustomCard) map[string]interface{} {
+	colorHex, icon := cardService.DefaultRarityMeta(cc.Rarity)
+	return map[string]interface{}{
+		"id":                 cc.ID,
+		"guildId":            cc.GuildID,
+		"name":               cc.Name,
+		"description":        cc.Description,
+		"flavorText":         cc.FlavorText,
+		"rarity":             cc.Rarity,
+		"rarityColor":        colorHex,
+		"rarityIcon":         icon,
+		"effectType":         cc.EffectType,
+		"effectValue":        cc.EffectValue,
+		"weight":             cc.Weight,
+		"enabled":            cc.Enabled,
+		"createdByDiscordId": cc.CreatedByDiscordID,
+		"createdAt":          cc.CreatedAt,
+	}
+}
+
+func (h *Handler) HandleGetMarketplace(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	payload, err := cardService.ListMarketplace(h.DB, gCtx.Guild, gCtx.Session.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (h *Handler) HandleCreateMarketListing(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	var body struct {
+		InventoryID uint    `json:"inventoryId"`
+		Price       float64 `json:"price"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	sellerName := strings.TrimSpace(gCtx.Session.DisplayName)
+	if sellerName == "" {
+		sellerName = gCtx.Session.Username
+	}
+	listing, err := cardService.CreateMarketListing(h.DB, gCtx.Guild, gCtx.Session.UserID, sellerName, body.InventoryID, body.Price)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	watchlistService.LogActivity(h.DB, gCtx.Guild.GuildID, nil, gCtx.Session.UserID, sellerName,
+		models.ActivityCategoryCard, "market_list", listing.CardName,
+		fmt.Sprintf("Listed for %s", common.FormatCurrency(gCtx.Guild, listing.Price)))
+	writeJSON(w, http.StatusCreated, map[string]any{"listing": listing})
+}
+
+func (h *Handler) HandleBuyMarketListing(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	listingID, ok := parseUintPath(r, "listingId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Invalid listingId")
+		return
+	}
+	buyerName := strings.TrimSpace(gCtx.Session.DisplayName)
+	if buyerName == "" {
+		buyerName = gCtx.Session.Username
+	}
+	listing, newBalance, err := cardService.BuyMarketListing(h.DB, gCtx.Guild, gCtx.Session.UserID, buyerName, listingID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	watchlistService.LogActivity(h.DB, gCtx.Guild.GuildID, nil, gCtx.Session.UserID, buyerName,
+		models.ActivityCategoryCard, "market_buy", listing.CardName,
+		fmt.Sprintf("Bought from %s for %s", listing.SellerUsername, common.FormatCurrency(gCtx.Guild, listing.Price)))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"listing":    listing,
+		"newBalance": newBalance,
+	})
+}
+
+func (h *Handler) HandleCancelMarketListing(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	listingID, ok := parseUintPath(r, "listingId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Invalid listingId")
+		return
+	}
+	if err := cardService.CancelMarketListing(h.DB, gCtx.Guild, gCtx.Session.UserID, gCtx.Mutual.IsAdmin, listingID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) HandleListCustomCards(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	rows, err := cardService.ListGuildCustomCards(h.DB, gCtx.Guild.GuildID, !gCtx.Mutual.IsAdmin)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]map[string]interface{}, 0, len(rows))
+	for _, cc := range rows {
+		out = append(out, customCardDTO(cc))
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"cards":          out,
+		"maxCards":       models.MaxCustomCardsPerGuild,
+		"premiumEnabled": gCtx.Guild.HasPremiumAccess(),
+	})
+}
+
+func (h *Handler) HandleCreateCustomCard(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	var body cardService.CustomCardInput
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	cc, err := cardService.CreateGuildCustomCard(h.DB, gCtx.Guild, body, gCtx.Session.UserID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if !gCtx.Guild.HasPremiumAccess() {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]interface{}{"card": customCardDTO(*cc)})
+}
+
+func (h *Handler) HandleUpdateCustomCard(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	customID, ok := parseUintPath(r, "customCardId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Invalid customCardId")
+		return
+	}
+	var body cardService.CustomCardInput
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload")
+		return
+	}
+	cc, err := cardService.UpdateGuildCustomCard(h.DB, gCtx.Guild, customID, body)
+	if err != nil {
+		status := http.StatusBadRequest
+		if !gCtx.Guild.HasPremiumAccess() {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"card": customCardDTO(*cc)})
+}
+
+func (h *Handler) HandleDeleteCustomCard(w http.ResponseWriter, r *http.Request) {
+	gCtx := auth.GetGuildCtx(r)
+	customID, ok := parseUintPath(r, "customCardId")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Invalid customCardId")
+		return
+	}
+	if err := cardService.DeleteGuildCustomCard(h.DB, gCtx.Guild.GuildID, customID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 }

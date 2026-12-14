@@ -9,7 +9,9 @@ import (
 	"perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/cardService/cards"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
 	"strconv"
 	"strings"
 	"sync"
@@ -154,6 +156,20 @@ func PlaceParlay(
 			betsByID[b.ID] = b
 		}
 
+		var multiCounts []struct {
+			BetID uint
+			Cnt   int64
+		}
+		if err := tx.Model(&models.BetOption{}).
+			Select("bet_id, COUNT(*) AS cnt").
+			Where("bet_id IN ? AND deleted_at IS NULL", betIDs).
+			Group("bet_id").
+			Having("COUNT(*) >= 3").
+			Scan(&multiCounts).Error; err == nil && len(multiCounts) > 0 {
+			b := betsByID[multiCounts[0].BetID]
+			return fmt.Errorf("bet #%d (%s) has 3+ options and cannot be combined into parlays yet", b.ID, truncateRunes(b.Description, 50))
+		}
+
 		var user models.User
 		res := tx.FirstOrCreate(&user, models.User{DiscordID: discordID, GuildID: guildID})
 		if res.Error != nil {
@@ -247,6 +263,8 @@ func PlaceParlay(
 	if err != nil {
 		return nil, err
 	}
+	economyService.RecordQuestEvent(db, guildID, discordID, models.QuestEventParlayPlaced, 1)
+	economyService.RecordQuestEvent(db, guildID, discordID, models.QuestEventBetWagered, amount)
 	return &out, nil
 }
 
@@ -326,9 +344,32 @@ func fetchOpenParlayBets(db *gorm.DB, guildID string) ([]models.Bet, error) {
 	if err := db.Where("active = ? AND paid = ? AND guild_id = ?", true, false, guildID).Order("id DESC").Find(&allOpen).Error; err != nil {
 		return nil, err
 	}
+	multiBetIDs := make(map[uint]bool)
+	if len(allOpen) > 0 {
+		ids := make([]uint, 0, len(allOpen))
+		for _, b := range allOpen {
+			ids = append(ids, b.ID)
+		}
+		var multiRows []struct {
+			BetID uint
+		}
+		if err := db.Model(&models.BetOption{}).
+			Select("bet_id").
+			Where("bet_id IN ? AND deleted_at IS NULL", ids).
+			Group("bet_id").
+			Having("COUNT(*) >= 3").
+			Scan(&multiRows).Error; err == nil {
+			for _, mr := range multiRows {
+				multiBetIDs[mr.BetID] = true
+			}
+		}
+	}
 	nowUTC := time.Now().UTC()
 	eligible := make([]models.Bet, 0, len(allOpen))
 	for _, b := range allOpen {
+		if multiBetIDs[b.ID] {
+			continue
+		}
 		if b.GameStartDate != nil && nowUTC.After(*b.GameStartDate) {
 			continue
 		}
@@ -750,12 +791,20 @@ func CreateParlaySelector(s *discordgo.Session, i *discordgo.InteractionCreate, 
 		common.SendError(s, i, err, db)
 		return
 	}
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if db != nil && i.GuildID != "" {
+		if gErr := db.Where("guild_id = ?", i.GuildID).First(&guild).Error; gErr == nil {
+			guildPtr = &guild
+		}
+	}
+	loc := i18n.InteractionLocale(i, guildPtr)
 
 	if len(openBets) < MinParlayLegs {
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
-				Content: "You need at least 2 open bets to create a parlay. Currently there are " + strconv.Itoa(len(openBets)) + " open bet(s).",
+				Content: i18n.T(loc, "parlay.need_two", map[string]any{"count": len(openBets)}),
 				Flags:   discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -1496,6 +1545,10 @@ func UpdateParlaysOnBetResolution(s *discordgo.Session, db *gorm.DB, betID uint,
 
 			if previousStatus != "lost" && previousStatus != "won" {
 				SendParlayResolutionNotification(s, db, parlay, true, payout)
+				economyService.RecordQuestEvent(db, parlay.GuildID, user.DiscordID, models.QuestEventParlayWon, 1)
+				if pts := int(math.Round(payout)); pts >= 1 {
+					economyService.RecordQuestEvent(db, parlay.GuildID, user.DiscordID, models.QuestEventBetWonPoints, pts)
+				}
 			}
 		} else {
 			parlay.Status = "partial"
@@ -1784,95 +1837,74 @@ func SendParlayResolutionNotification(s *discordgo.Session, db *gorm.DB, parlay 
 	}
 }
 
-func MyParlays(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
+func buildUserParlayEmbeds(db *gorm.DB, guildPtr *models.Guild, loc, discordUserID, guildID string) ([]*discordgo.MessageEmbed, error) {
+	if db == nil || strings.TrimSpace(discordUserID) == "" || strings.TrimSpace(guildID) == "" {
+		return nil, nil
+	}
 	var user models.User
-	result := db.FirstOrCreate(&user, models.User{DiscordID: i.Member.User.ID, GuildID: i.GuildID})
-	if result.Error != nil {
-		common.SendError(s, i, result.Error, db)
-		return
+	if err := db.Where("discord_id = ? AND guild_id = ?", discordUserID, guildID).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
 	}
 
 	var parlays []models.Parlay
-	result = db.Preload("ParlayEntries").Preload("ParlayEntries.Bet").
-		Where("user_id = ? AND guild_id = ? AND status IN ?", user.ID, i.GuildID, []string{"pending", "partial"}).
-		Find(&parlays)
-
-	if result.Error != nil {
-		common.SendError(s, i, result.Error, db)
-		return
+	if err := db.Preload("ParlayEntries").Preload("ParlayEntries.Bet").Preload("ParlayEntries.Bet.Options").
+		Where("user_id = ? AND guild_id = ? AND status IN ?", user.ID, guildID, []string{"pending", "partial"}).
+		Find(&parlays).Error; err != nil {
+		return nil, err
 	}
-
 	if len(parlays) == 0 {
-		embed := &discordgo.MessageEmbed{
-			Title:       "🎯 Your Active Parlays",
-			Description: "You have no active parlays.",
-			Color:       0x5865F2,
-		}
-		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Embeds: []*discordgo.MessageEmbed{embed},
-				Flags:  discordgo.MessageFlagsEphemeral,
-			},
-		})
-		if err != nil {
-			common.SendError(s, i, err, db)
-		}
-		return
+		return nil, nil
 	}
 
-	var embeds []*discordgo.MessageEmbed
-
+	embeds := make([]*discordgo.MessageEmbed, 0, len(parlays))
 	for parlayIdx, parlay := range parlays {
 		potentialPayout := common.CalculateParlayPayout(parlay.Amount, parlay.TotalOdds)
 
-		description := fmt.Sprintf("**Amount:** %d points\n**Odds:** %s\n**Potential Payout:** %.1f points", parlay.Amount, common.FormatParlayOdds(parlay.TotalOdds), potentialPayout)
+		description := i18n.T(loc, "parlay.card_desc", map[string]any{
+			"amount": common.FormatCurrency(guildPtr, float64(parlay.Amount)),
+			"odds":   common.FormatParlayOdds(parlay.TotalOdds),
+			"payout": common.FormatCurrency(guildPtr, potentialPayout),
+		})
 
 		var fields []*discordgo.MessageEmbedField
 		for entryIdx, entry := range parlay.ParlayEntries {
-			optionName := entry.Bet.Option1
-			if entry.SelectedOption == 2 {
-				optionName = entry.Bet.Option2
+			optionName := entry.Bet.OptionLabel(entry.SelectedOption)
+			if optionName == "" {
+				optionName = entry.Bet.Option1
+				if entry.SelectedOption == 2 {
+					optionName = entry.Bet.Option2
+				}
 			}
 
-			status := "⏳ Pending"
+			status := i18n.T(loc, "parlay.status_pending")
 			if entry.Pushed {
-				status = "🤝 Pushed (Void)"
+				status = i18n.T(loc, "parlay.status_pushed")
 			} else if entry.Resolved {
 				if entry.Won != nil && *entry.Won {
-					status = "✅ Won"
+					status = i18n.T(loc, "parlay.status_won")
 				} else {
-					status = "❌ Lost"
+					status = i18n.T(loc, "parlay.status_lost")
 				}
 			}
 
 			fieldValue := fmt.Sprintf("**%s**\n%s", optionName, status)
 			fields = append(fields, &discordgo.MessageEmbedField{
-				Name:   fmt.Sprintf("Leg %d: %s", entryIdx+1, entry.Bet.Description),
+				Name:   i18n.T(loc, "parlay.leg_title", map[string]any{"num": entryIdx + 1, "desc": entry.Bet.Description}),
 				Value:  fieldValue,
 				Inline: false,
 			})
 		}
 
 		embed := &discordgo.MessageEmbed{
-			Title:       fmt.Sprintf("🎯 Parlay #%d", parlayIdx+1),
+			Title:       i18n.T(loc, "parlay.card_title", map[string]any{"num": parlayIdx + 1}),
 			Description: description,
 			Fields:      fields,
 			Color:       0x5865F2,
 		}
-
 		embeds = append(embeds, embed)
 	}
-
-	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: fmt.Sprintf("You have %d active parlay(s):", len(parlays)),
-			Embeds:  embeds,
-			Flags:   discordgo.MessageFlagsEphemeral,
-		},
-	})
-	if err != nil {
-		common.SendError(s, i, err, db)
-	}
+	return embeds, nil
 }

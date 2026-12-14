@@ -69,9 +69,30 @@ func RegisterAllCards() {
 	populateHandlerRegistry()
 }
 
+func cardEffectiveWeight(card *models.Card, rarityMultiplier float64, applyMultiplier bool) int {
+	baseWeight := card.CardRarity.Weight
+	if card.Expansion == "Custom" && card.Weight > 0 {
+		baseWeight = (baseWeight * card.Weight) / 10
+		if baseWeight < 1 {
+			baseWeight = 1
+		}
+	}
+	if applyMultiplier && rarityMultiplier > 1.0 {
+		higherRarities := map[string]bool{"Mythic": true, "Epic": true, "Rare": true}
+		if higherRarities[card.CardRarity.Name] {
+			return int(float64(baseWeight) * rarityMultiplier)
+		}
+	}
+	return baseWeight
+}
+
 func PickRandomCard(hasSubscription bool, rarityMultiplier float64, guild *models.Guild, allowedCardIDs []uint) *models.Card {
+	return PickRandomCardWithExtras(hasSubscription, rarityMultiplier, guild, allowedCardIDs, nil)
+}
+
+func PickRandomCardWithExtras(hasSubscription bool, rarityMultiplier float64, guild *models.Guild, allowedCardIDs []uint, extras []*models.Card) *models.Card {
 	deckMu.RLock()
-	if len(Deck) == 0 {
+	if len(Deck) == 0 && len(extras) == 0 {
 		deckMu.RUnlock()
 		return nil
 	}
@@ -110,26 +131,21 @@ func PickRandomCard(hasSubscription bool, rarityMultiplier float64, guild *model
 	}
 	deckMu.RUnlock()
 
+	if len(allowedCardIDMap) == 0 {
+		for _, ex := range extras {
+			if ex != nil && ex.Active && ex.CardRarity.ID != 0 {
+				eligibleCards = append(eligibleCards, ex)
+			}
+		}
+	}
+
 	if len(eligibleCards) == 0 {
 		return nil
 	}
 
-	higherRarities := map[string]bool{
-		"Mythic": true,
-		"Epic":   true,
-		"Rare":   true,
-	}
-
 	totalWeight := 0
 	for _, card := range eligibleCards {
-		baseWeight := card.CardRarity.Weight
-
-		if rarityMultiplier > 1.0 && higherRarities[card.CardRarity.Name] {
-			adjustedWeight := int(float64(baseWeight) * rarityMultiplier)
-			totalWeight += adjustedWeight
-		} else {
-			totalWeight += baseWeight
-		}
+		totalWeight += cardEffectiveWeight(card, rarityMultiplier, true)
 	}
 
 	if totalWeight == 0 {
@@ -140,15 +156,7 @@ func PickRandomCard(hasSubscription bool, rarityMultiplier float64, guild *model
 
 	cumulativeWeight := 0
 	for _, card := range eligibleCards {
-		baseWeight := card.CardRarity.Weight
-
-		if rarityMultiplier > 1.0 && higherRarities[card.CardRarity.Name] {
-			adjustedWeight := int(float64(baseWeight) * rarityMultiplier)
-			cumulativeWeight += adjustedWeight
-		} else {
-			cumulativeWeight += baseWeight
-		}
-
+		cumulativeWeight += cardEffectiveWeight(card, rarityMultiplier, true)
 		if random < cumulativeWeight {
 			return card
 		}
@@ -158,8 +166,12 @@ func PickRandomCard(hasSubscription bool, rarityMultiplier float64, guild *model
 }
 
 func PickCardByRarity(hasSubscription bool, rarityName string, allowedCardIDs []uint, guild *models.Guild) *models.Card {
+	return PickCardByRarityWithExtras(hasSubscription, rarityName, allowedCardIDs, guild, nil)
+}
+
+func PickCardByRarityWithExtras(hasSubscription bool, rarityName string, allowedCardIDs []uint, guild *models.Guild, extras []*models.Card) *models.Card {
 	deckMu.RLock()
-	if len(Deck) == 0 {
+	if len(Deck) == 0 && len(extras) == 0 {
 		deckMu.RUnlock()
 		return nil
 	}
@@ -198,13 +210,21 @@ func PickCardByRarity(hasSubscription bool, rarityName string, allowedCardIDs []
 	}
 	deckMu.RUnlock()
 
+	if len(allowedCardIDMap) == 0 {
+		for _, ex := range extras {
+			if ex != nil && ex.Active && ex.CardRarity.ID != 0 && ex.CardRarity.Name == rarityName {
+				eligibleCards = append(eligibleCards, ex)
+			}
+		}
+	}
+
 	if len(eligibleCards) == 0 {
 		return nil
 	}
 
 	totalWeight := 0
 	for _, card := range eligibleCards {
-		totalWeight += card.CardRarity.Weight
+		totalWeight += cardEffectiveWeight(card, 1.0, false)
 	}
 
 	if totalWeight == 0 {
@@ -215,7 +235,7 @@ func PickCardByRarity(hasSubscription bool, rarityName string, allowedCardIDs []
 
 	cumulativeWeight := 0
 	for _, card := range eligibleCards {
-		cumulativeWeight += card.CardRarity.Weight
+		cumulativeWeight += cardEffectiveWeight(card, 1.0, false)
 		if random < cumulativeWeight {
 			return card
 		}

@@ -1,12 +1,38 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Search, Star, Trash2, ExternalLink, Film, Tv, Sparkles, X, Pencil, Upload, UserCheck } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  BookOpen,
+  ExternalLink,
+  Film,
+  ListChecks,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Star,
+  Trash2,
+  Tv,
+  Upload,
+  UserCheck,
+  Vote,
+  X,
+  Zap,
+} from 'lucide-react';
 import { apiFetch } from '../../api';
+import { getTMDBLanguage, useTranslation } from '../../i18n';
 import { handleExternalLinkClick, resolveImageUrl } from '../../discordActivity';
 import { GuildMemberOption, MediaSearchHit, WatchlistItem, WatchlistList } from '../../types';
+import { CurrencyConfig, formatCurrency } from '../../utils/currency';
 import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
 import { WatchlistDetailModal } from '../WatchlistDetailModal';
 import { useConfirm } from '../ConfirmDialog';
 import { useToast } from '../Toast';
+import { InsightsTab } from './InsightsTab';
+import { PollsTab } from './PollsTab';
+
+export type WatchlistSubTab = 'lists' | 'polls' | 'insights';
 
 interface Props {
   guildId: string;
@@ -15,6 +41,10 @@ interface Props {
   readOnly?: boolean;
   initialLists?: WatchlistList[];
   initialItems?: WatchlistItem[];
+  initialSubTab?: WatchlistSubTab;
+  onSubTabChange?: (sub: WatchlistSubTab) => void;
+  onOpenStore?: () => void;
+  currency?: CurrencyConfig;
 }
 
 export const WatchlistTab: React.FC<Props> = ({
@@ -24,7 +54,12 @@ export const WatchlistTab: React.FC<Props> = ({
   readOnly = false,
   initialLists,
   initialItems,
+  initialSubTab = 'lists',
+  onSubTabChange,
+  onOpenStore,
+  currency,
 }) => {
+  const { locale, t } = useTranslation();
   const confirmDialog = useConfirm();
   const toast = useToast();
   const [lists, setLists] = useState<WatchlistList[]>(initialLists || []);
@@ -42,11 +77,13 @@ export const WatchlistTab: React.FC<Props> = ({
   const [addTags, setAddTags] = useState('');
   const [searchHits, setSearchHits] = useState<MediaSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
+  const [addingItem, setAddingItem] = useState(false);
 
   // Rate modal state
   const [ratingItem, setRatingItem] = useState<WatchlistItem | null>(null);
   const [rateScore, setRateScore] = useState('8.0');
   const [rateReview, setRateReview] = useState('');
+  const [submittingRating, setSubmittingRating] = useState(false);
 
   // Title detail popout modal (keyed by ID so live rating/edit reloads stay in sync)
   const [detailItemId, setDetailItemId] = useState<number | null>(null);
@@ -68,6 +105,29 @@ export const WatchlistTab: React.FC<Props> = ({
 
   // Wheel spin busy state
   const [spinning, setSpinning] = useState(false);
+  const [subTab, setSubTab] = useState<WatchlistSubTab>(initialSubTab);
+  const [ticketCount, setTicketCount] = useState<number>(0);
+  const [boostingItemId, setBoostingItemId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const selectSubTab = (next: WatchlistSubTab) => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  };
+
+  const listById = useMemo(() => new Map(lists.map((l) => [l.ID, l])), [lists]);
+  const hasAnyRiggedList = useMemo(() => lists.some((l) => Boolean(l.SpinRiggingEnabled)), [lists]);
+
+  const openAddModal = () => {
+    const defaultList = lists.find((l) => l.IsDefault) ?? lists[0];
+    const targetId = selectedListId !== 'all' ? Number(selectedListId) : defaultList?.ID ?? 0;
+    setAddListId(targetId || defaultList?.ID || 0);
+    setSearchHits([]);
+    setShowAdd(true);
+  };
 
   useEffect(() => {
     if (readOnly || !isAdmin) return;
@@ -82,12 +142,13 @@ export const WatchlistTab: React.FC<Props> = ({
     try {
       const [listsRes, itemsRes] = await Promise.all([
         apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`),
-        apiFetch<{ items: WatchlistItem[] }>(
+        apiFetch<{ items: WatchlistItem[]; wheelBoostTicketCount?: number }>(
           `/api/guilds/${guildId}/items?listId=${selectedListId}&status=${statusFilter}&type=${typeFilter}&q=${encodeURIComponent(searchText)}`
         ),
       ]);
       setLists(listsRes.lists || []);
       setItems(itemsRes.items || []);
+      setTicketCount(itemsRes.wheelBoostTicketCount ?? 0);
       if (addListId === 0 && listsRes.lists?.length) {
         setAddListId(listsRes.lists[0].ID);
       }
@@ -114,7 +175,7 @@ export const WatchlistTab: React.FC<Props> = ({
         const target = lists.find((l) => l.ID === addListId);
         const types = target?.AllowedMediaTypes || 'movie,tv';
         const res = await apiFetch<{ results: MediaSearchHit[] }>(
-          `/api/search?q=${encodeURIComponent(addQuery)}&types=${encodeURIComponent(types)}`
+          `/api/search?q=${encodeURIComponent(addQuery)}&types=${encodeURIComponent(types)}&lang=${encodeURIComponent(getTMDBLanguage(locale))}`
         );
         setSearchHits(res.results || []);
       } catch {
@@ -124,7 +185,7 @@ export const WatchlistTab: React.FC<Props> = ({
       }
     }, 300);
     return () => clearTimeout(timer);
-  }, [addQuery, addListId, showAdd, lists]);
+  }, [addQuery, addListId, showAdd, lists, locale]);
 
   const displayedItems = readOnly
     ? items.filter((it) => {
@@ -137,6 +198,8 @@ export const WatchlistTab: React.FC<Props> = ({
     : items;
 
   const handleAddHit = async (hit?: MediaSearchHit) => {
+    if (addingItem) return;
+    setAddingItem(true);
     try {
       const payload: any = { listId: addListId, tags: addTags };
       if (hit) {
@@ -154,11 +217,13 @@ export const WatchlistTab: React.FC<Props> = ({
       setAddTags('');
       setSearchHits([]);
       toast.success(
-        `Added "${res.item.Title}"${res.pointsAwarded > 0 ? ` (+${res.pointsAwarded} pts)` : ''} and synced to Discord.`
+        `Added "${res.item.Title}"${res.pointsAwarded > 0 ? ` (+${formatCurrency(res.pointsAwarded, currency)})` : ''} and synced to Discord.`
       );
       loadData();
     } catch (e: any) {
       toast.error((e.message || 'Failed to add title').replace(/\*\*/g, ''));
+    } finally {
+      setAddingItem(false);
     }
   };
 
@@ -193,7 +258,8 @@ export const WatchlistTab: React.FC<Props> = ({
 
   const handleSubmitRating = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ratingItem) return;
+    if (!ratingItem || submittingRating) return;
+    setSubmittingRating(true);
     try {
       const res = await apiFetch<{ averageScore: number; pointsAwarded: number }>(
         `/api/guilds/${guildId}/items/${ratingItem.ID}/rate`,
@@ -204,13 +270,15 @@ export const WatchlistTab: React.FC<Props> = ({
       );
       toast.success(
         `Rated "${ratingItem.Title}" (${rateScore}/10 — Server Avg: ${res.averageScore}/10)${
-          res.pointsAwarded > 0 ? ` • +${res.pointsAwarded} pts` : ''
+          res.pointsAwarded > 0 ? ` • +${formatCurrency(res.pointsAwarded, currency)}` : ''
         }`
       );
       setRatingItem(null);
       loadData();
     } catch (err: any) {
       toast.error(err.message || 'Failed to submit rating');
+    } finally {
+      setSubmittingRating(false);
     }
   };
 
@@ -292,7 +360,7 @@ export const WatchlistTab: React.FC<Props> = ({
         : lists.find((l) => l.IsDefault) || lists[0];
     if (!targetList) return;
     const ok = await confirmDialog({
-      eyebrow: 'Movie Club Wheel Spin',
+      eyebrow: 'Watchlist Wheel Spin',
       title: `Spin "${targetList.Name}"?`,
       message: `Pick a random unwatched title from "${targetList.Name}", mark it as Now Watching, and announce the winner in Discord.`,
       confirmLabel: 'Spin Wheel',
@@ -322,8 +390,85 @@ export const WatchlistTab: React.FC<Props> = ({
     }
   };
 
+  const handleBoostItem = async (item: WatchlistItem) => {
+    if (boostingItemId !== null) return;
+    setBoostingItemId(item.ID);
+    try {
+      const res = await apiFetch<{
+        odds: { weight: number; oddsPct: number };
+        wheelBoostTicketCount: number;
+      }>(`/api/guilds/${guildId}/items/${item.ID}/boost`, {
+        method: 'POST',
+      });
+      setTicketCount(res.wheelBoostTicketCount ?? 0);
+      toast.success(
+        `⚡ Boosted "${item.Title}" to ${res.odds.weight}x (${res.odds.oddsPct}% odds)! Remaining tickets: ${res.wheelBoostTicketCount}`
+      );
+      await loadData();
+    } catch (e: any) {
+      toast.error(e.message || 'Could not apply Wheel Boost Ticket.');
+    } finally {
+      setBoostingItemId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
+      {/* Consolidated Watchlist Sub-Tabs */}
+      {!readOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { key: 'lists' as WatchlistSubTab, label: t('watchlist.subLists'), icon: ListChecks },
+              { key: 'polls' as WatchlistSubTab, label: t('watchlist.subPolls'), icon: Vote },
+              { key: 'insights' as WatchlistSubTab, label: t('watchlist.subInsights'), icon: BarChart3 },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = subTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => selectSubTab(tab.key)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                    active
+                      ? 'bg-primary-500 text-white'
+                      : 'pf-card text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {subTab === 'lists' && hasAnyRiggedList && (
+            <div className="inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border border-amber-400/60 bg-amber-100 text-amber-900 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30">
+                <Zap className="w-3.5 h-3.5" />
+                {t('watchlist.boostTickets')} <span className="font-mono font-bold">{ticketCount}</span>
+              </span>
+              {ticketCount === 0 && onOpenStore && (
+                <button
+                  type="button"
+                  onClick={onOpenStore}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[var(--pf-border)] hover:border-primary-500 text-xs font-semibold text-primary-600 dark:text-primary-400 transition cursor-pointer"
+                >
+                  <ShoppingBag className="w-3 h-3" /> {t('watchlist.buyInStore')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!readOnly && subTab === 'polls' ? (
+        <PollsTab guildId={guildId} isAdmin={isAdmin} />
+      ) : !readOnly && subTab === 'insights' ? (
+        <InsightsTab guildId={guildId} />
+      ) : (
+        <>
       {/* Unified Toolbar Card (List switcher + Actions + Filters) */}
       <div className="pf-card p-3 sm:p-3.5 space-y-3">
         {!readOnly && (
@@ -339,7 +484,7 @@ export const WatchlistTab: React.FC<Props> = ({
                         : 'bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)] hover:text-[var(--pf-text)]'
                     }`}
                   >
-                    All Lists
+                    {t('watchlist.allLists')}
                   </button>
                   {lists.map((l) => (
                     <button
@@ -383,9 +528,7 @@ export const WatchlistTab: React.FC<Props> = ({
                     className="h-9 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--pf-border)] hover:border-primary-500 text-xs font-semibold px-2.5 sm:px-3.5 transition cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      Import<span className="hidden sm:inline"> JSON</span>
-                    </span>
+                    <span>{t('watchlist.importJson')}</span>
                   </button>
                   <button
                     disabled={spinning || lists.length === 0}
@@ -393,21 +536,15 @@ export const WatchlistTab: React.FC<Props> = ({
                     className="h-9 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-secondary-500 hover:bg-secondary-600 disabled:opacity-50 text-white text-xs font-semibold px-2.5 sm:px-3.5 transition cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {spinning ? 'Spinning...' : (
-                        <>
-                          Spin<span className="hidden sm:inline"> Wheel</span>
-                        </>
-                      )}
-                    </span>
+                    <span>{spinning ? t('watchlist.spinning') : t('watchlist.spinWheel')}</span>
                   </button>
                 </>
               )}
               <button
-                onClick={() => setShowAdd(true)}
+                onClick={openAddModal}
                 className="h-9 w-full sm:w-auto inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-2.5 sm:px-3.5 transition cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5 shrink-0" /> Add Title
+                <Plus className="w-3.5 h-3.5 shrink-0" /> {t('watchlist.addTitle')}
               </button>
             </div>
           </div>
@@ -421,7 +558,7 @@ export const WatchlistTab: React.FC<Props> = ({
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && loadData()}
-              placeholder="Filter titles..."
+              placeholder={t('watchlist.filterPlaceholder')}
               className="pf-input w-full pl-9 pr-3 py-1.5 text-sm"
             />
           </div>
@@ -432,7 +569,7 @@ export const WatchlistTab: React.FC<Props> = ({
                 onChange={(e) => setSelectedListId(e.target.value)}
                 className="pf-input col-span-2 sm:col-span-1 px-3 py-1.5 text-sm"
               >
-                <option value="all">All Lists</option>
+                <option value="all">{t('watchlist.allLists')}</option>
                 {lists.map((l) => (
                   <option key={l.ID} value={String(l.ID)}>
                     {l.Name}
@@ -445,19 +582,20 @@ export const WatchlistTab: React.FC<Props> = ({
               onChange={(e) => setStatusFilter(e.target.value)}
               className="pf-input w-full sm:w-auto px-2.5 sm:px-3 py-1.5 text-sm"
             >
-              <option value="unwatched">Unwatched (Queued)</option>
-              <option value="watching">Now Watching</option>
-              <option value="watched">Watched</option>
-              <option value="all">All Statuses</option>
+              <option value="unwatched">{t('watchlist.statusUnwatched')}</option>
+              <option value="watching">{t('watchlist.statusWatching')}</option>
+              <option value="watched">{t('watchlist.statusWatched')}</option>
+              <option value="all">{t('watchlist.statusAll')}</option>
             </select>
             <select
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
               className="pf-input w-full sm:w-auto px-2.5 sm:px-3 py-1.5 text-sm"
             >
-              <option value="all">Movies & TV</option>
-              <option value="movie">Movies Only</option>
-              <option value="tv">TV Shows Only</option>
+              <option value="all">{t('watchlist.typeAll')}</option>
+              <option value="movie">{t('watchlist.typeMovie')}</option>
+              <option value="tv">{t('watchlist.typeTV')}</option>
+              <option value="book">{t('watchlist.typeBook')}</option>
             </select>
           </div>
         </div>
@@ -465,10 +603,10 @@ export const WatchlistTab: React.FC<Props> = ({
 
       {/* Poster Grid */}
       {loading ? (
-        <div className="text-center py-12 text-sm text-[var(--pf-muted)]">Loading watchlist...</div>
+        <div className="text-center py-12 text-sm text-[var(--pf-muted)]">{t('watchlist.loading')}</div>
       ) : displayedItems.length === 0 ? (
         <div className="pf-card p-10 text-center text-sm text-[var(--pf-muted)]">
-          No titles match your current filters.
+          {t('watchlist.empty')}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -500,7 +638,7 @@ export const WatchlistTab: React.FC<Props> = ({
                     />
                   ) : (
                     <div className="w-20 h-28 rounded shrink-0 bg-tertiary-950 flex items-center justify-center text-[var(--pf-muted)]">
-                      {item.MediaType === 'tv' ? <Tv className="w-6 h-6" /> : <Film className="w-6 h-6" />}
+                      {item.MediaType === 'tv' ? <Tv className="w-6 h-6" /> : item.MediaType === 'book' ? <BookOpen className="w-6 h-6" /> : <Film className="w-6 h-6" />}
                     </div>
                   )}
                   <div className="min-w-0 flex-1 flex flex-col">
@@ -525,10 +663,19 @@ export const WatchlistTab: React.FC<Props> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--pf-muted)] mt-1">
-                      <span>{item.MediaType === 'tv' ? 'TV' : 'Movie'}</span>
+                      <span>{item.MediaType === 'tv' ? 'TV' : item.MediaType === 'book' ? 'Book' : 'Movie'}</span>
+                      {item.MediaType === 'book' && Number(item.metadata?.pageCount || 0) > 0 && (
+                        <span>• {item.metadata?.pageCount}p</span>
+                      )}
                       {item.ExternalRating > 0 && (
                         <span className="inline-flex items-center gap-1 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] px-1.5 py-0.5 text-[11px]">
-                          {item.ExternalRatingSource?.toLowerCase() === 'imdb' ? 'IMDb' : 'TMDB'} ★{' '}
+                          {(() => {
+                            const src = (item.ExternalRatingSource || '').toLowerCase();
+                            if (src === 'imdb') return 'IMDb';
+                            if (src === 'openlibrary') return 'Open Library';
+                            if (src === 'googlebooks') return 'Google Books';
+                            return 'TMDB';
+                          })()} ★{' '}
                           {item.ExternalRating.toFixed(1)}
                         </span>
                       )}
@@ -541,7 +688,30 @@ export const WatchlistTab: React.FC<Props> = ({
                           Server: Unrated
                         </span>
                       )}
+                      {item.Status === 'unwatched' && listById.get(item.ListID)?.SpinRiggingEnabled && (item.spinOddsPct ?? 0) > 0 && (
+                        <span
+                          title={
+                            item.boosters && item.boosters.length > 0
+                              ? `Boosted by ${item.boosters.join(', ')}`
+                              : 'Current wheel spin probability'
+                          }
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
+                            (item.boostCount ?? 0) > 0
+                              ? 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
+                              : 'bg-[var(--pf-card-alt)] text-[var(--pf-muted)] border-[var(--pf-border)]'
+                          }`}
+                        >
+                          <Zap className="w-3 h-3" />
+                          {item.spinOddsPct!.toFixed(1)}%
+                          {(item.boostCount ?? 0) > 0 && ` (${item.spinWeight?.toFixed(1)}x)`}
+                        </span>
+                      )}
                     </div>
+                    {item.Status === 'unwatched' && item.boosters && item.boosters.length > 0 && (
+                      <div className="text-[11px] text-amber-800 dark:text-amber-300 mt-1 truncate">
+                        Boosted by {item.boosters.join(', ')}
+                      </div>
+                    )}
 
                     {item.Overview && (
                       <p className="text-xs text-[var(--pf-muted)] line-clamp-2 mt-1.5 leading-relaxed">
@@ -612,17 +782,49 @@ export const WatchlistTab: React.FC<Props> = ({
 
                 {!readOnly && (
                   <div className="border-t border-[var(--pf-border)] px-3.5 py-2 bg-[var(--pf-card-alt)] flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      onClick={() => {
-                        setRatingItem(item);
-                        setRateScore(item.userRating ? String(item.userRating) : '8.0');
-                        setRateReview(item.userReview || '');
-                      }}
-                      className="inline-flex items-center gap-1 py-1 text-xs font-medium text-primary-400 hover:text-primary-300 cursor-pointer"
-                    >
-                      <Star className="w-3.5 h-3.5" />
-                      {item.userRating ? `Rated ${item.userRating}/10` : 'Rate'}
-                    </button>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        onClick={() => {
+                          setRatingItem(item);
+                          setRateScore(item.userRating ? String(item.userRating) : '8.0');
+                          setRateReview(item.userReview || '');
+                        }}
+                        className="inline-flex items-center gap-1 py-1 text-xs font-medium text-primary-400 hover:text-primary-300 cursor-pointer"
+                      >
+                        <Star className="w-3.5 h-3.5" />
+                        {item.userRating ? `Rated ${item.userRating}/10` : 'Rate'}
+                      </button>
+
+                      {item.Status === 'unwatched' && listById.get(item.ListID)?.SpinRiggingEnabled && (() => {
+                        const parentList = listById.get(item.ListID)!;
+                        const maxWeight = parentList.MaxWeightPerItem ?? 5;
+                        const atMaxWeight = (item.spinWeight ?? 1) >= maxWeight;
+                        return ticketCount > 0 ? (
+                          <button
+                            type="button"
+                            disabled={atMaxWeight || boostingItemId !== null}
+                            onClick={() => void handleBoostItem(item)}
+                            title={atMaxWeight ? `Reached max ${maxWeight}x weight` : 'Spend 1 Wheel Boost Ticket'}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 dark:text-amber-300 disabled:opacity-45 text-xs font-semibold transition cursor-pointer"
+                          >
+                            {boostingItemId === item.ID ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Zap className="w-3 h-3" />
+                            )}
+                            {atMaxWeight ? 'Maxed' : 'Boost'}
+                          </button>
+                        ) : onOpenStore ? (
+                          <button
+                            type="button"
+                            onClick={onOpenStore}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--pf-border)] hover:border-amber-400 text-[11px] font-medium text-[var(--pf-muted)] hover:text-amber-700 dark:hover:text-amber-300 transition cursor-pointer"
+                          >
+                            <Zap className="w-3 h-3" /> Get Tickets
+                          </button>
+                        ) : null;
+                      })()}
+                    </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2">
                       {isAdmin && (
@@ -665,11 +867,32 @@ export const WatchlistTab: React.FC<Props> = ({
       )}
 
       {/* Add Title Modal */}
-      {showAdd && (
+      {showAdd && (() => {
+        const selectedAddList = lists.find((l) => l.ID === addListId);
+        const allowedAddTypes = (selectedAddList?.AllowedMediaTypes || 'movie,tv')
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean);
+        const isBookOnly = allowedAddTypes.length === 1 && allowedAddTypes[0] === 'book';
+        const allowsBooks = allowedAddTypes.includes('book');
+        const searchLabel = isBookOnly
+          ? 'Search Book by Title, Author, or ISBN'
+          : allowsBooks
+          ? 'Search Title, Author, ISBN, or Paste IMDb Link'
+          : 'Search Title or Paste IMDb Link';
+        const searchPlaceholder = isBookOnly
+          ? 'The Hobbit, Frank Herbert, or 9780547928227'
+          : allowsBooks
+          ? 'Inception, The Hobbit, ISBN, or IMDb link'
+          : 'Inception or https://www.imdb.com/title/tt1375666/';
+
+        return (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4">
           <div className="pf-card w-full max-w-lg max-h-[90dvh] overflow-y-auto p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="pf-display text-base font-bold">Add Title to Watchlist</h3>
+              <h3 className="pf-display text-base font-bold">
+                {isBookOnly ? 'Add Book to List' : 'Add Title to Watchlist'}
+              </h3>
               <button
                 onClick={() => {
                   setShowAdd(false);
@@ -686,7 +909,10 @@ export const WatchlistTab: React.FC<Props> = ({
                 <label className="pf-micro text-[var(--pf-muted)] block mb-1">Target List</label>
                 <select
                   value={addListId}
-                  onChange={(e) => setAddListId(Number(e.target.value))}
+                  onChange={(e) => {
+                    setAddListId(Number(e.target.value));
+                    setSearchHits([]);
+                  }}
                   className="pf-input w-full px-3 py-2 text-sm"
                 >
                   {lists.map((l) => (
@@ -699,12 +925,12 @@ export const WatchlistTab: React.FC<Props> = ({
 
               <div>
                 <label className="pf-micro text-[var(--pf-muted)] block mb-1">
-                  Search Title or Paste IMDb Link
+                  {searchLabel}
                 </label>
                 <input
                   value={addQuery}
                   onChange={(e) => setAddQuery(e.target.value)}
-                  placeholder="Inception or https://www.imdb.com/title/tt1375666/"
+                  placeholder={searchPlaceholder}
                   className="pf-input w-full px-3 py-2 text-sm"
                 />
               </div>
@@ -726,8 +952,10 @@ export const WatchlistTab: React.FC<Props> = ({
                   {searchHits.map((hit) => (
                     <button
                       key={hit.token}
+                      type="button"
+                      disabled={addingItem}
                       onClick={() => handleAddHit(hit)}
-                      className="w-full text-left px-3 py-2.5 hover:bg-primary-500/15 flex items-center justify-between gap-2 text-sm transition cursor-pointer"
+                      className="w-full text-left px-3 py-2.5 hover:bg-primary-500/15 disabled:opacity-50 flex items-center justify-between gap-2 text-sm transition cursor-pointer"
                     >
                       <span className="min-w-0">
                         <span className="font-medium">{hit.title}</span>
@@ -741,18 +969,21 @@ export const WatchlistTab: React.FC<Props> = ({
                 </div>
               )}
 
-              {addQuery.includes('imdb.com') && searchHits.length === 0 && !searching && (
+              {!isBookOnly && addQuery.includes('imdb.com') && searchHits.length === 0 && !searching && (
                 <button
+                  type="button"
+                  disabled={addingItem}
                   onClick={() => handleAddHit()}
-                  className="w-full rounded-md bg-primary-500 hover:bg-primary-600 text-white text-sm font-semibold py-2 cursor-pointer"
+                  className="w-full rounded-md bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white text-sm font-semibold py-2 cursor-pointer"
                 >
-                  Add via IMDb Link
+                  {addingItem ? 'Adding...' : 'Add via IMDb Link'}
                 </button>
               )}
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Import Watchlist Modal */}
       {isAdmin && showImport && (
@@ -773,6 +1004,7 @@ export const WatchlistTab: React.FC<Props> = ({
           listName={lists.find((l) => l.ID === detailItem.ListID)?.Name}
           isAdmin={isAdmin}
           readOnly={readOnly}
+          currency={currency}
           onClose={() => setDetailItemId(null)}
           onRate={(it) => {
             setRatingItem(it);
@@ -961,13 +1193,16 @@ export const WatchlistTab: React.FC<Props> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-sm rounded-md bg-primary-500 hover:bg-primary-600 text-white font-semibold cursor-pointer"
+                disabled={submittingRating}
+                className="px-4 py-2 text-sm rounded-md bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white font-semibold cursor-pointer"
               >
-                Save Rating
+                {submittingRating ? 'Saving...' : 'Save Rating'}
               </button>
             </div>
           </form>
         </div>
+      )}
+        </>
       )}
     </div>
   );

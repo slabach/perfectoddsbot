@@ -7,6 +7,7 @@ import (
 	"math"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/betService"
+	"perfectOddsBot/services/cardService"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/guildService"
 	"perfectOddsBot/services/messageService"
@@ -432,6 +433,7 @@ func AutoResolveRatingBet(
 		if err := RefundBinaryBetPush(db, bet); err != nil {
 			return nil, err
 		}
+		finalizePushedWatchlistBet(s, db, bet.ID, "No server ratings submitted (wagers refunded)")
 		if s != nil {
 			messageService.CloseBetMessages(s, db, *bet, "🤝 Bet Auto-Closed (No Ratings Submitted) — Wagers Refunded")
 			if targetChan != "" {
@@ -462,6 +464,7 @@ func AutoResolveRatingBet(
 		if err := RefundBinaryBetPush(db, bet); err != nil {
 			return nil, err
 		}
+		finalizePushedWatchlistBet(s, db, bet.ID, fmt.Sprintf("Rating O/U pushed (Avg %.1f == %.1f)", avg, *bet.RatingOverUnder))
 		if s != nil {
 			messageService.CloseBetMessages(s, db, *bet, fmt.Sprintf("🤝 Bet Pushed (Avg %.1f == %.1f) — Wagers Refunded", avg, *bet.RatingOverUnder))
 			if targetChan != "" {
@@ -616,6 +619,7 @@ func handleAutoResolveRatingBetButton(s *discordgo.Session, i *discordgo.Interac
 			}
 			return err
 		}
+		finalizePushedWatchlistBet(s, db, bet.ID, fmt.Sprintf("Rating O/U pushed (Avg %.1f == %.1f)", avg, *bet.RatingOverUnder))
 		messageService.CloseBetMessages(s, db, bet, fmt.Sprintf("🤝 Bet Pushed (Avg %.1f == %.1f) — Wagers Refunded", avg, *bet.RatingOverUnder))
 		respondEphemeral(s, i, fmt.Sprintf("🤝 Server average rating was **%.1f / 10** (%d ratings) — exact push against %.1f! All wagers have been refunded.", avg, len(ratings), *bet.RatingOverUnder))
 		return nil
@@ -676,6 +680,16 @@ func RefundBinaryBetPush(db *gorm.DB, bet *models.Bet) error {
 	})
 }
 
+func finalizePushedWatchlistBet(s *discordgo.Session, db *gorm.DB, betID uint, reason string) {
+	if _, retErr := cardService.ReturnBetAttachmentsOnPush(db, betID); retErr != nil {
+		log.Printf("Error returning card attachments for pushed watchlist bet %d: %v", betID, retErr)
+	}
+	_ = cardService.ClearBetAttachments(db, betID)
+	if parlayErr := betService.VoidParlayLegsOnBetPush(s, db, betID, reason); parlayErr != nil {
+		log.Printf("Error voiding parlay legs for pushed watchlist bet %d: %v", betID, parlayErr)
+	}
+}
+
 func handleCreateSpinPool(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB, guild *models.Guild, opts []*discordgo.ApplicationCommandInteractionDataOption) {
 	m := optionMap(opts)
 	userID, username := interactionUser(i)
@@ -691,6 +705,10 @@ func handleCreateSpinPool(s *discordgo.Session, i *discordgo.InteractionCreate, 
 	}
 	if !list.BettingEnabled {
 		respondEphemeral(s, i, fmt.Sprintf("Betting is disabled on **%s**. Enable it via `/watchlist lists config`.", list.Name))
+		return
+	}
+	if list.SpinRiggingEnabled {
+		respondEphemeral(s, i, fmt.Sprintf("Spin Prediction Pools are disabled on **%s** because Wheel Boosts are enabled.", list.Name))
 		return
 	}
 

@@ -3,6 +3,7 @@ package cardService
 import (
 	"fmt"
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/common"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -25,6 +26,10 @@ func ParseHexColor(colorStr string) int {
 }
 
 func buildCardEmbed(card *models.Card, result *models.CardResult, user models.User, username string, targetUsername string, poolBalance float64, drawCardCost float64) *discordgo.MessageEmbed {
+	return buildCardEmbedForGuild(nil, card, result, user, username, targetUsername, poolBalance, drawCardCost)
+}
+
+func buildCardEmbedForGuild(guild *models.Guild, card *models.Card, result *models.CardResult, user models.User, username string, targetUsername string, poolBalance float64, drawCardCost float64) *discordgo.MessageEmbed {
 	var color int
 	if card.CardRarity.ID != 0 {
 		color = ParseHexColor(card.CardRarity.Color)
@@ -63,37 +68,29 @@ func buildCardEmbed(card *models.Card, result *models.CardResult, user models.Us
 	}
 
 	if result.PointsDelta != 0 {
-		sign := "+"
-		if result.PointsDelta < 0 {
-			sign = ""
-		}
 		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
 			Name:   "Points Change",
-			Value:  fmt.Sprintf("<@%s>: %s%.1f points (Total: %.1f)", user.DiscordID, sign, result.PointsDelta, user.Points),
+			Value:  fmt.Sprintf("<@%s>: %s (Total: %s)", user.DiscordID, common.FormatSignedCurrency(guild, result.PointsDelta), common.FormatCurrency(guild, user.Points)),
 			Inline: true,
 		})
 	}
 
 	if result.TargetUserID != nil && result.TargetPointsDelta != 0 {
-		sign := "+"
-		if result.TargetPointsDelta < 0 {
-			sign = ""
-		}
 		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
 			Name:   "Target Change",
-			Value:  fmt.Sprintf("<@%s>: %s%.1f points", *result.TargetUserID, sign, result.TargetPointsDelta),
+			Value:  fmt.Sprintf("<@%s>: %s", *result.TargetUserID, common.FormatSignedCurrency(guild, result.TargetPointsDelta)),
 			Inline: true,
 		})
 	}
 
 	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
 		Name:   "Pool Balance",
-		Value:  fmt.Sprintf("%.1f points", poolBalance),
+		Value:  common.FormatCurrency(guild, poolBalance),
 		Inline: true,
 	})
 
 	embed.Footer = &discordgo.MessageEmbedFooter{
-		Text: fmt.Sprintf("Cost: -%.0f points | Added %.0f to pool", drawCardCost, drawCardCost),
+		Text: fmt.Sprintf("Cost: -%s | Added %s to pool", common.FormatCurrency(guild, drawCardCost), common.FormatCurrency(guild, drawCardCost)),
 	}
 	if card.FlavorText != "" {
 		embed.Footer.Text = card.FlavorText + " · " + embed.Footer.Text

@@ -5,26 +5,33 @@ import (
 	"log"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/i18n"
 
 	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
 
 func CloseBetMessages(s *discordgo.Session, db *gorm.DB, bet models.Bet, title string) {
+	loc := models.DefaultGuildLanguage
+	if db != nil && bet.GuildID != "" {
+		var g models.Guild
+		if err := db.Select("language").Where("guild_id = ?", bet.GuildID).First(&g).Error; err == nil {
+			loc = i18n.GuildLocale(&g)
+		}
+	}
+	normOpts := bet.NormalizedOptions()
+	fields := make([]*discordgo.MessageEmbedField, 0, len(normOpts))
+	for _, opt := range normOpts {
+		fields = append(fields, &discordgo.MessageEmbedField{
+			Name:  fmt.Sprintf("%s %s", common.OptionNumberEmoji(opt.OptionNumber), opt.Label),
+			Value: i18n.T(loc, "bet.odds_label", map[string]any{"odds": common.FormatOdds(float64(opt.Odds))}),
+		})
+	}
 	embed := &discordgo.MessageEmbed{
 		Title:       title,
 		Description: bet.Description,
-		Fields: []*discordgo.MessageEmbedField{
-			{
-				Name:  fmt.Sprintf("1️⃣ %s", bet.Option1),
-				Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(bet.Odds1))),
-			},
-			{
-				Name:  fmt.Sprintf("2️⃣ %s", bet.Option2),
-				Value: fmt.Sprintf("Odds: %s", common.FormatOdds(float64(bet.Odds2))),
-			},
-		},
-		Color: 0x3498db,
+		Fields:      fields,
+		Color:       0x3498db,
 	}
 
 	if bet.MessageID != nil {
@@ -119,8 +126,12 @@ func GetBetButtons(opt1 string, opt2 string, betId uint) []discordgo.Button {
 }
 
 func GetLockButton(betId uint) discordgo.Button {
+	return GetLockButtonForLocale(betId, models.DefaultGuildLanguage)
+}
+
+func GetLockButtonForLocale(betId uint, locale string) discordgo.Button {
 	return discordgo.Button{
-		Label:    "Close Betting",
+		Label:    i18n.T(locale, "bet.btn_close"),
 		Style:    discordgo.DangerButton,
 		CustomID: fmt.Sprintf("lock_bet_%d", betId),
 		Emoji: &discordgo.ComponentEmoji{
@@ -130,8 +141,12 @@ func GetLockButton(betId uint) discordgo.Button {
 }
 
 func GetResolveButton(betId uint) discordgo.Button {
+	return GetResolveButtonForLocale(betId, models.DefaultGuildLanguage)
+}
+
+func GetResolveButtonForLocale(betId uint, locale string) discordgo.Button {
 	return discordgo.Button{
-		Label:    "Resolve Bet",
+		Label:    i18n.T(locale, "bet.btn_resolve"),
 		Style:    discordgo.SecondaryButton,
 		CustomID: fmt.Sprintf("resolve_bet_%d", betId),
 		Emoji: &discordgo.ComponentEmoji{
@@ -152,29 +167,34 @@ func clampRunes(s string, max int) string {
 }
 
 func BuildBetResolutionEmbed(betDescription string, subtitle string, totalPayout float64, winners string, losers string) *discordgo.MessageEmbed {
+	return BuildBetResolutionEmbedForLocale(betDescription, subtitle, totalPayout, winners, losers, models.DefaultGuildLanguage)
+}
+
+func BuildBetResolutionEmbedForLocale(betDescription string, subtitle string, totalPayout float64, winners string, losers string, locale string) *discordgo.MessageEmbed {
+	loc := i18n.NormalizeLocale(locale)
 	if winners == "" {
-		winners = "_No winners_"
+		winners = i18n.T(loc, "bet.resolved_no_winners")
 	}
 	if losers == "" {
-		losers = "_No losers_"
+		losers = i18n.T(loc, "bet.resolved_no_losers")
 	}
 
 	return &discordgo.MessageEmbed{
-		Title:       clampRunes(fmt.Sprintf("🏁 Bet Resolved: %s", betDescription), 256),
+		Title:       clampRunes(i18n.T(loc, "bet.resolved_title", map[string]any{"desc": betDescription}), 256),
 		Description: clampRunes(subtitle, 4096),
 		Color:       0x57F287,
 		Fields: []*discordgo.MessageEmbedField{
 			{
-				Name:   "Total Payout",
-				Value:  fmt.Sprintf("**%.1f** points", totalPayout),
+				Name:   i18n.T(loc, "bet.resolved_total_payout"),
+				Value:  fmt.Sprintf("**%.1f** %s", totalPayout, i18n.T(loc, "common.pts")),
 				Inline: true,
 			},
 			{
-				Name:  "Winners",
+				Name:  i18n.T(loc, "bet.resolved_winners"),
 				Value: clampRunes(winners, 1024),
 			},
 			{
-				Name:  "Losers",
+				Name:  i18n.T(loc, "bet.resolved_losers"),
 				Value: clampRunes(losers, 1024),
 			},
 		},

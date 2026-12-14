@@ -429,3 +429,22 @@ func TestBuildEPLGameOption(t *testing.T) {
 		t.Errorf("expected whole spread -1.0 to adjust to -0.5, got %v", wholeOpt)
 	}
 }
+
+func TestMatchSportsTeamNames(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"Boise St", "Boise State", true},
+		{"Notre Dame", "Notre Dame", true},
+		{"Miami", "Miami (FL)", true},
+		{"Mississippi", "Ole Miss", true},
+		{"Texas", "Texas Tech", false},
+		{"Utah", "Iowa", false},
+	}
+	for _, tc := range cases {
+		if got := matchSportsTeamNames(tc.a, tc.b); got != tc.want {
+			t.Errorf("matchSportsTeamNames(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

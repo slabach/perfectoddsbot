@@ -10,15 +10,22 @@ import {
   Film,
   Flame,
   Link2,
+  Loader2,
+  RefreshCw,
   Settings,
+  Shield,
+  ShoppingBag,
   Sparkles,
+  Target,
   Trophy,
   Tv,
   Upload,
 } from 'lucide-react';
 import { apiFetch, downloadAuthenticatedFile } from '../../api';
 import { isDiscordActivity, resolveImageUrl } from '../../discordActivity';
-import { GuildOverview } from '../../types';
+import { useTranslation } from '../../i18n';
+import { DailyClaimResponse, DailyStatusDTO, GuildOverview, WeeklyQuestClaimResponse, WeeklyQuestsPayload } from '../../types';
+import { formatCurrency } from '../../utils/currency';
 import { ImportResult, ImportWatchlistModal } from '../ImportWatchlistModal';
 import { useToast } from '../Toast';
 
@@ -31,6 +38,7 @@ type NavTabKey =
   | 'betting'
   | 'leaderboard'
   | 'cards'
+  | 'store'
   | 'settings';
 
 interface Props {
@@ -83,6 +91,7 @@ function formatShortTime(iso: string): string {
 }
 
 export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }) => {
+  const { t } = useTranslation();
   const { guild, counts } = overview;
   const me = overview.me ?? null;
   const openBets = overview.openBets ?? [];
@@ -97,6 +106,86 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
   const [copied, setCopied] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [dailyStatus, setDailyStatus] = useState<DailyStatusDTO | null>(null);
+  const [claimingDaily, setClaimingDaily] = useState(false);
+  const [questsData, setQuestsData] = useState<WeeklyQuestsPayload | null>(null);
+  const [claimingQuestKey, setClaimingQuestKey] = useState<string | null>(null);
+  const [rerollingQuestId, setRerollingQuestId] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<DailyStatusDTO>(`/api/guilds/${guild.id}/daily`)
+      .then((res) => {
+        if (!cancelled) setDailyStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled) setDailyStatus(null);
+      });
+    apiFetch<WeeklyQuestsPayload>(`/api/guilds/${guild.id}/quests`)
+      .then((res) => {
+        if (!cancelled) setQuestsData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setQuestsData(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [guild.id]);
+
+  const handleClaimQuest = async (target: number | 'all') => {
+    const key = String(target);
+    if (claimingQuestKey) return;
+    setClaimingQuestKey(key);
+    try {
+      const res = await apiFetch<WeeklyQuestClaimResponse>(`/api/guilds/${guild.id}/quests/${key}/claim`, {
+        method: 'POST',
+      });
+      setQuestsData(res.quests);
+      toast.success(`Claimed ${formatCurrency(res.rewardPaid, guild)}!`);
+      onRefresh();
+    } catch (e: any) {
+      toast.error(e.message || 'Could not claim quest reward.');
+    } finally {
+      setClaimingQuestKey(null);
+    }
+  };
+
+  const handleRerollQuest = async (questId: number) => {
+    if (rerollingQuestId !== null || claimingQuestKey !== null) return;
+    setRerollingQuestId(questId);
+    try {
+      const res = await apiFetch<{ quests: WeeklyQuestsPayload }>(`/api/guilds/${guild.id}/quests/${questId}/reroll`, {
+        method: 'POST',
+      });
+      setQuestsData(res.quests);
+      toast.success('Quest rerolled!');
+    } catch (e: any) {
+      toast.error(e.message || 'Could not reroll quest.');
+    } finally {
+      setRerollingQuestId(null);
+    }
+  };
+
+  const handleClaimDaily = async () => {
+    if (claimingDaily) return;
+    setClaimingDaily(true);
+    try {
+      const res = await apiFetch<DailyClaimResponse>(`/api/guilds/${guild.id}/daily/claim`, {
+        method: 'POST',
+      });
+      setDailyStatus(res.status);
+      const freezeNote = res.claim.freezeConsumed ? ' (Streak Freeze protected your streak!)' : '';
+      toast.success(
+        `Claimed ${formatCurrency(res.claim.reward, guild)}! Streak: Day ${res.claim.newStreak}${freezeNote}`
+      );
+      onRefresh();
+    } catch (e: any) {
+      toast.error(e.message || 'Could not claim daily reward.');
+    } finally {
+      setClaimingDaily(false);
+    }
+  };
 
   useEffect(() => {
     setShareUrl(guild.shareUrl || '');
@@ -186,7 +275,10 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
       ) : (
         <div className="space-y-2">
           {openBets.map((b) => {
-            const totalBettors = b.betsOption1 + b.betsOption2;
+            const totalBettors =
+              b.options && b.options.length >= 2
+                ? b.options.reduce((sum, opt) => sum + (opt.betCount || 0), 0)
+                : b.betsOption1 + b.betsOption2;
             const typeBadge =
               b.type === 'rating-ou'
                 ? { label: 'Rating O/U', cls: 'bg-primary-500/15 text-primary-600 dark:text-primary-400' }
@@ -217,15 +309,28 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--pf-muted)]">
                   <div className="min-w-0 truncate">
-                    <span className="text-[var(--pf-text)] font-medium">{b.option1}</span>{' '}
-                    <span className="font-mono">({formatOdds(b.odds1)})</span>
-                    <span className="mx-1.5">vs</span>
-                    <span className="text-[var(--pf-text)] font-medium">{b.option2}</span>{' '}
-                    <span className="font-mono">({formatOdds(b.odds2)})</span>
+                    {b.isMultiOption && b.options && b.options.length > 2 ? (
+                      <span>
+                        <span className="text-[var(--pf-text)] font-medium">{b.options[0].label}</span>{' '}
+                        <span className="font-mono">({formatOdds(b.options[0].odds)})</span>
+                        <span className="mx-1.5">•</span>
+                        <span className="text-[var(--pf-text)] font-medium">{b.options[1].label}</span>{' '}
+                        <span className="font-mono">({formatOdds(b.options[1].odds)})</span>
+                        <span className="ml-1.5 text-[var(--pf-muted)]">+{b.options.length - 2} more</span>
+                      </span>
+                    ) : (
+                      <>
+                        <span className="text-[var(--pf-text)] font-medium">{b.option1}</span>{' '}
+                        <span className="font-mono">({formatOdds(b.odds1)})</span>
+                        <span className="mx-1.5">vs</span>
+                        <span className="text-[var(--pf-text)] font-medium">{b.option2}</span>{' '}
+                        <span className="font-mono">({formatOdds(b.odds2)})</span>
+                      </>
+                    )}
                   </div>
                   {b.myWagerTotal > 0 && (
                     <span className="shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded bg-primary-500/15 text-primary-600 dark:text-primary-400">
-                      You bet {b.myWagerTotal} pts
+                      You bet {formatCurrency(b.myWagerTotal, guild)}
                     </span>
                   )}
                 </div>
@@ -286,7 +391,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
     <div className="pf-card p-4 sm:p-5 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <h3 className="pf-display text-sm font-bold">Top Standings</h3>
+          <h3 className="pf-display text-sm font-bold">{t('overview.topStandings')}</h3>
           {counts.members !== undefined && (
             <span className="text-[11px] text-[var(--pf-muted)]">
               {counts.members} {counts.members === 1 ? 'member' : 'members'}
@@ -298,13 +403,13 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
           onClick={() => onNavigate('leaderboard')}
           className="inline-flex items-center gap-1 text-xs font-semibold text-primary-500 hover:text-primary-600 dark:text-primary-400 cursor-pointer"
         >
-          Full Board <ArrowRight className="w-3.5 h-3.5" />
+          {t('overview.fullBoard')} <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>
 
       {topLeaders.length === 0 ? (
         <div className="rounded-md border border-dashed border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-6 text-center text-xs text-[var(--pf-muted)]">
-          No ranked members yet.
+          {t('overview.noRankedMembers')}
         </div>
       ) : (
         <div className="divide-y divide-[var(--pf-border)] border border-[var(--pf-border)] rounded-md overflow-hidden">
@@ -350,7 +455,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
             Your rank: <strong className="text-[var(--pf-text)] font-mono">#{me.rank}</strong>
           </span>
           <span className="font-mono font-semibold text-primary-600 dark:text-primary-400">
-            {me.points.toLocaleString(undefined, { maximumFractionDigits: 1 })} pts
+            {formatCurrency(me.points, guild)}
           </span>
         </div>
       )}
@@ -436,7 +541,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
               onClick={() => onNavigate('cards')}
               className="text-xs font-mono font-bold text-primary-600 dark:text-primary-400 hover:underline cursor-pointer"
             >
-              {(counts.pool ?? 0).toLocaleString(undefined, { maximumFractionDigits: 1 })} pts →
+              {formatCurrency(counts.pool ?? 0, guild)} →
             </button>
           </div>
           {activeEffects.length > 0 && (
@@ -461,19 +566,19 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
 
       {/* Server Module Summary Chips */}
       <div className="space-y-2">
-        <div className="pf-micro text-[var(--pf-muted)]">Active Features</div>
+        <div className="pf-micro text-[var(--pf-muted)]">{t('overview.activeFeatures')}</div>
         <div className="flex flex-wrap gap-1.5 text-xs">
           <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
-            Betting &amp; Leaderboards
+            {t('overview.bettingLeaderboards')}
           </span>
           {cardsOn && (
             <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
-              Cards
+              {t('nav.cards')}
             </span>
           )}
           {guild.watchlistExpansion && (
             <span className="px-2.5 py-1 rounded bg-green-100 dark:bg-pf-win/20 text-green-800 dark:text-green-400 font-semibold">
-              Movie Club ({counts.titles} {counts.titles === 1 ? 'title' : 'titles'})
+              {(guild.watchlistClubName || '').trim() || 'Watchlist'} ({counts.titles} {counts.titles === 1 ? 'title' : 'titles'})
             </span>
           )}
           {guild.subscribedTeam && (
@@ -515,19 +620,18 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
       {/* 1. Your Standing Hero Strip */}
       <div className="pf-card p-4 sm:p-5 border-l-4 border-l-primary-500 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-2 min-w-0">
-          <div className="pf-micro text-primary-500 dark:text-primary-400">Your Standing in {guild.name}</div>
+          <div className="pf-micro text-primary-500 dark:text-primary-400">{t('overview.yourStandingIn', { guild: guild.name })}</div>
           {me ? (
             <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2">
               <div>
                 <span className="text-2xl sm:text-3xl font-bold font-mono">
-                  {me.points.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                  {formatCurrency(me.points, guild)}
                 </span>
-                <span className="text-xs text-[var(--pf-muted)] font-mono ml-1.5">pts</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--pf-muted)]">
                 <span className="px-2 py-0.5 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)]">
-                  Rank <strong className="text-[var(--pf-text)] font-mono">#{me.rank}</strong>
-                  {me.totalMembers > 0 ? ` of ${me.totalMembers}` : ''}
+                  {t('overview.rank')} <strong className="text-[var(--pf-text)] font-mono">#{me.rank}</strong>
+                  {me.totalMembers > 0 ? ` / ${me.totalMembers}` : ''}
                 </span>
                 <span className="px-2 py-0.5 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)] font-mono">
                   <span className="text-green-600 dark:text-green-400 font-semibold">{me.totalBetsWon}W</span>
@@ -536,20 +640,18 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
                   {meWinPct !== null && <span className="ml-1">({meWinPct}%)</span>}
                 </span>
                 <span className="px-2 py-0.5 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)]">
-                  <strong className="text-[var(--pf-text)] font-mono">{me.openWagersCount}</strong> open{' '}
-                  {me.openWagersCount === 1 ? 'wager' : 'wagers'}
+                  <strong className="text-[var(--pf-text)] font-mono">{me.openWagersCount}</strong> {t('overview.openWagers')}
                 </span>
                 {cardsOn && (
                   <span className="px-2 py-0.5 rounded bg-[var(--pf-card-alt)] border border-[var(--pf-border)]">
-                    <strong className="text-[var(--pf-text)] font-mono">{me.handCount}</strong>{' '}
-                    {me.handCount === 1 ? 'card' : 'cards'} in hand
+                    <strong className="text-[var(--pf-text)] font-mono">{me.handCount}</strong> {t('overview.cardsInHand')}
                   </span>
                 )}
               </div>
             </div>
           ) : (
             <p className="text-sm text-[var(--pf-muted)]">
-              You haven&apos;t earned points or placed a bet in this server yet. Jump into Betting or chat in Discord to get on the board!
+              {t('overview.noActivityYet')}
             </p>
           )}
         </div>
@@ -560,17 +662,208 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
             onClick={() => onNavigate('betting')}
             className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
           >
-            <Coins className="w-3.5 h-3.5" /> Betting <ArrowRight className="w-3.5 h-3.5" />
+            <Coins className="w-3.5 h-3.5" /> {t('nav.betting')} <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('store')}
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
+          >
+            <ShoppingBag className="w-3.5 h-3.5" /> {t('nav.store')}
           </button>
           <button
             type="button"
             onClick={() => onNavigate('leaderboard')}
             className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--pf-border)] hover:border-primary-500 text-xs font-semibold px-3.5 py-2 transition cursor-pointer"
           >
-            <Trophy className="w-3.5 h-3.5" /> Standings
+            <Trophy className="w-3.5 h-3.5" /> {t('leaderboard.tabStandings')}
           </button>
         </div>
       </div>
+
+      {/* 1b. Daily Check-In Strip */}
+      {dailyStatus && (
+        <div className="pf-card px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Flame className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                <span>{t('daily.title')}</span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--pf-card-alt)] border border-[var(--pf-border)]">
+                  {t('overview.dailyStreak', { day: dailyStatus.effectiveStreak || dailyStatus.currentStreak })}
+                </span>
+                {dailyStatus.streakFreezeCount > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-blue-100 text-blue-800 dark:bg-blue-500/15 dark:text-blue-300">
+                    <Shield className="w-3 h-3" /> {dailyStatus.streakFreezeCount} Freeze{dailyStatus.streakFreezeCount === 1 ? '' : 's'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                {dailyStatus.canClaim
+                  ? t('overview.dailyReady', { day: dailyStatus.nextStreak, amount: formatCurrency(dailyStatus.nextReward, guild) })
+                  : t('overview.dailyClaimedReset', { day: dailyStatus.nextStreak, amount: formatCurrency(dailyStatus.nextReward, guild) })}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={!dailyStatus.canClaim || claimingDaily}
+            onClick={() => void handleClaimDaily()}
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2 transition cursor-pointer"
+          >
+            {claimingDaily && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {dailyStatus.canClaim ? t('overview.dailyClaimAmount', { amount: formatCurrency(dailyStatus.nextReward, guild) }) : t('daily.claimed')}
+          </button>
+        </div>
+      )}
+
+      {/* 1c. Weekly Quests Card */}
+      {questsData?.enabled && questsData.quests.length > 0 && (
+        <div className="pf-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-primary-500/15 text-primary-600 dark:text-primary-400 flex items-center justify-center shrink-0">
+                <Target className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold">Weekly Quests</span>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--pf-card-alt)] border border-[var(--pf-border)] text-[var(--pf-muted)]">
+                    Week of {questsData.weekStart}
+                  </span>
+                  {questsData.rerollsRemaining > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-primary-500/10 border border-primary-500/25 text-primary-600 dark:text-primary-400 font-medium">
+                      <RefreshCw className="w-3 h-3" /> {questsData.rerollsRemaining} free {questsData.rerollsRemaining === 1 ? 'reroll' : 'rerolls'} left
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[var(--pf-muted)]">
+                  Resets {new Date(questsData.resetsAt).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                </p>
+              </div>
+            </div>
+            {questsData.claimableCount > 1 && (
+              <button
+                type="button"
+                disabled={claimingQuestKey !== null}
+                onClick={() => void handleClaimQuest('all')}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white text-xs font-semibold px-3 py-1.5 transition cursor-pointer"
+              >
+                {claimingQuestKey === 'all' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Claim All ({questsData.claimableCount})
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {questsData.quests.map((q) => {
+              const pct = Math.min(100, Math.round((Math.min(q.progress, q.target) / Math.max(1, q.target)) * 100));
+              return (
+                <div
+                  key={q.id}
+                  className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 flex flex-col justify-between gap-2"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold leading-snug">{q.title}</span>
+                      <span className="shrink-0 text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                        +{formatCurrency(q.reward, guild)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--pf-muted)] leading-snug">{q.description}</p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="h-1.5 w-full rounded-full bg-[var(--pf-border)] overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${q.claimed ? 'bg-emerald-500' : q.completed ? 'bg-amber-500' : 'bg-primary-500'}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono text-[var(--pf-muted)]">
+                        {q.progress}/{q.target}
+                      </span>
+                      {q.claimed ? (
+                        <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
+                          <Check className="w-3 h-3" /> Claimed
+                        </span>
+                      ) : q.claimable ? (
+                        <button
+                          type="button"
+                          disabled={claimingQuestKey !== null}
+                          onClick={() => void handleClaimQuest(q.id)}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold px-2.5 py-0.5 transition cursor-pointer"
+                        >
+                          {claimingQuestKey === String(q.id) && <Loader2 className="w-3 h-3 animate-spin" />}
+                          Claim
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <span className="text-[var(--pf-muted)]">{pct}%</span>
+                          {questsData.rerollsRemaining > 0 && (
+                            <button
+                              type="button"
+                              disabled={rerollingQuestId !== null || claimingQuestKey !== null}
+                              onClick={() => void handleRerollQuest(q.id)}
+                              title="Use your free weekly reroll to swap this quest"
+                              className="inline-flex items-center gap-1 rounded border border-[var(--pf-border)] hover:border-primary-500 hover:text-primary-600 dark:hover:text-primary-400 disabled:opacity-50 px-2 py-0.5 text-[11px] font-medium transition cursor-pointer"
+                            >
+                              <RefreshCw className={`w-2.5 h-2.5 ${rerollingQuestId === q.id ? 'animate-spin' : ''}`} />
+                              Reroll
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {questsData.bonusQuest && (
+            <div className="rounded-md border border-amber-400/50 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Trophy className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold flex flex-wrap items-center gap-1.5">
+                    <span>{questsData.bonusQuest.title}</span>
+                    <span className="font-mono text-amber-700 dark:text-amber-300">
+                      +{formatCurrency(questsData.bonusQuest.reward, guild)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--pf-muted)]">
+                    {questsData.bonusQuest.description} ({questsData.bonusQuest.progress}/{questsData.bonusQuest.target})
+                  </p>
+                </div>
+              </div>
+              {questsData.bonusQuest.claimed ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  <Check className="w-3.5 h-3.5" /> Bonus Claimed
+                </span>
+              ) : questsData.bonusQuest.claimable ? (
+                <button
+                  type="button"
+                  disabled={claimingQuestKey !== null}
+                  onClick={() => void handleClaimQuest(questsData.bonusQuest!.id)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold px-3 py-1 transition cursor-pointer"
+                >
+                  {claimingQuestKey === String(questsData.bonusQuest.id) && <Loader2 className="w-3 h-3 animate-spin" />}
+                  Claim Bonus
+                </button>
+              ) : (
+                <span className="text-[11px] font-mono text-[var(--pf-muted)]">
+                  {questsData.bonusQuest.progress}/{questsData.bonusQuest.target}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 2. Mobile single-column priority order: Standings -> Open Bets -> Highlights -> Recent Activity */}
       <div className="flex flex-col gap-4 lg:hidden">
@@ -673,7 +966,7 @@ export const OverviewTab: React.FC<Props> = ({ overview, onRefresh, onNavigate }
             <div>
               <h3 className="font-semibold text-base mb-1">Server Settings</h3>
               <p className="text-xs text-[var(--pf-muted)] leading-relaxed">
-                Configure channels, betting economy, card expansions, Movie Club lists, automated wheel spins, and Danger Zone controls.
+                Configure channels, betting economy, card expansions, Club &amp; Watchlist schedules, automated wheel spins, and Danger Zone controls.
               </p>
             </div>
             <button

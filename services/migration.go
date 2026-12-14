@@ -1087,3 +1087,33 @@ func RunWelcomeSentAtBackfill(db *gorm.DB) error {
 
 	return db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error
 }
+
+// RunWatchlistMovieOnlyDefaultBackfill updates pre-existing server watchlists that still carry the legacy
+// 'movie,tv' (or empty) default to 'movie' only when they do not contain any non-movie items.
+// Newly created lists continue to default to 'movie,tv', and personal watchlists are left untouched.
+func RunWatchlistMovieOnlyDefaultBackfill(db *gorm.DB) error {
+	const name = "watchlist_movie_only_default_backfill_v1"
+	var existing models.Migration
+	if err := db.Where("name = ?", name).First(&existing).Error; err == nil && existing.ID != 0 {
+		return nil
+	}
+
+	err := db.Exec(`
+		UPDATE watchlist_lists wl
+		SET wl.allowed_media_types = 'movie'
+		WHERE wl.is_personal = 0
+		  AND wl.deleted_at IS NULL
+		  AND (wl.allowed_media_types = 'movie,tv' OR wl.allowed_media_types = '' OR wl.allowed_media_types IS NULL)
+		  AND NOT EXISTS (
+			SELECT 1 FROM watchlist_items wi
+			WHERE wi.list_id = wl.id
+			  AND wi.deleted_at IS NULL
+			  AND wi.media_type <> 'movie'
+		  )
+	`).Error
+	if err != nil {
+		return fmt.Errorf("backfill watchlist movie-only default: %w", err)
+	}
+
+	return db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error
+}

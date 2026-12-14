@@ -5,6 +5,7 @@ import (
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
+	"perfectOddsBot/services/i18n"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -47,7 +48,7 @@ func HandleAutocomplete(s *discordgo.Session, i *discordgo.InteractionCreate, db
 	case "query":
 		choices = autocompleteTMDBQuery(db, i.GuildID, userID, getStringOpt(optMap, "list"), typed)
 	case "list":
-		includePersonal := !strings.HasPrefix(subName, "lists.") && !strings.HasPrefix(subName, "bet.") && subName != "poll" && subName != "rate" && subName != "stats"
+		includePersonal := !strings.HasPrefix(subName, "lists.") && !strings.HasPrefix(subName, "bet.") && subName != "poll" && subName != "rate" && subName != "stats" && subName != "boost"
 		choices = autocompleteLists(db, i.GuildID, typed, includePersonal)
 	case "item":
 		ownOnly := (subName == "remove" || subName == "tag") && !common.IsAdmin(s, i)
@@ -73,14 +74,16 @@ func autocompleteTMDBQuery(db *gorm.DB, guildID string, userID string, listArg s
 	}
 
 	allowedTypes := []string{models.MediaTypeMovie, models.MediaTypeTV}
+	tmdbLang := i18n.TMDBLanguage(models.DefaultGuildLanguage)
 	var guild models.Guild
 	if err := db.Where("guild_id = ?", guildID).First(&guild).Error; err == nil {
+		tmdbLang = i18n.TMDBLanguage(i18n.GuildLocale(&guild))
 		if list, lErr := ResolveTargetList(db, &guild, userID, listArg); lErr == nil && list != nil {
 			allowedTypes = list.AllowedTypesSlice()
 		}
 	}
 
-	results, err := GetMediaProvider().Search(typed, allowedTypes)
+	results, err := extService.SearchMedia(GetMediaProvider(), typed, allowedTypes, tmdbLang)
 	if err != nil || len(results) == 0 {
 		return nil
 	}

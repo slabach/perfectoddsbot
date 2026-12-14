@@ -93,6 +93,12 @@ func BuildPendingChoices(db *gorm.DB, s *discordgo.Session, guildID, userID stri
 		return "", nil, "", fmt.Errorf("card is required")
 	}
 
+	var guild models.Guild
+	var guildPtr *models.Guild
+	if err := db.Where("guild_id = ?", guildID).First(&guild).Error; err == nil {
+		guildPtr = &guild
+	}
+
 	switch pendingKind {
 	case "user":
 		var allUsers []models.User
@@ -108,7 +114,7 @@ func BuildPendingChoices(db *gorm.DB, s *discordgo.Session, guildID, userID stri
 			choices = append(choices, PortalChoice{
 				Value:    u.DiscordID,
 				Label:    userDisplayName(db, s, guildID, u),
-				Sublabel: fmt.Sprintf("%.1f points", u.Points),
+				Sublabel: common.FormatCurrency(guildPtr, u.Points),
 			})
 		}
 		return "Select a player to target:", choices, "", nil
@@ -129,14 +135,14 @@ func BuildPendingChoices(db *gorm.DB, s *discordgo.Session, guildID, userID stri
 				choices = append(choices, PortalChoice{
 					Value:    u.DiscordID,
 					Label:    userDisplayName(db, s, guildID, u),
-					Sublabel: fmt.Sprintf("%.1f points", u.Points),
+					Sublabel: common.FormatCurrency(guildPtr, u.Points),
 				})
 			}
 		}
 		if len(choices) == 0 {
-			return "", nil, fmt.Sprintf("No users found within 500 points of you (you have %.1f points). This card fizzles out.", drawer.Points), nil
+			return "", nil, fmt.Sprintf("No users found within %s of you (you have %s). This card fizzles out.", common.FormatCurrency(guildPtr, 500), common.FormatCurrency(guildPtr, drawer.Points)), nil
 		}
-		return fmt.Sprintf("Select a player within 500 points of you (you have %.1f pts):", drawer.Points), choices, "", nil
+		return fmt.Sprintf("Select a player within %s of you (you have %s):", common.FormatCurrency(guildPtr, 500), common.FormatCurrency(guildPtr, drawer.Points)), choices, "", nil
 
 	case "user_transfer_portal":
 		var drawer models.User
@@ -167,7 +173,7 @@ func BuildPendingChoices(db *gorm.DB, s *discordgo.Session, guildID, userID stri
 			choices = append(choices, PortalChoice{
 				Value:    u.DiscordID,
 				Label:    userDisplayName(db, s, guildID, u),
-				Sublabel: fmt.Sprintf("%.1f points", u.Points),
+				Sublabel: common.FormatCurrency(guildPtr, u.Points),
 			})
 		}
 		return "Select a player who has a tradeable card to swap with:", choices, "", nil
@@ -180,24 +186,26 @@ func BuildPendingChoices(db *gorm.DB, s *discordgo.Session, guildID, userID stri
 			Option1     string
 			Option2     string
 		}
-		err := db.Table("bet_entries").
+		q := db.Table("bet_entries").
 			Select("bets.id as bet_id, bets.description, bet_entries.option, bets.option1, bets.option2").
 			Joins("JOIN bets ON bets.id = bet_entries.bet_id").
-			Where("bet_entries.user_id = (SELECT id FROM users WHERE discord_id = ? AND guild_id = ?) AND bets.active = ? AND bets.paid = ? AND bet_entries.deleted_at IS NULL AND bets.deleted_at IS NULL", userID, guildID, true, false).
-			Limit(25).
-			Scan(&results).Error
+			Where("bet_entries.user_id = (SELECT id FROM users WHERE discord_id = ? AND guild_id = ?) AND bets.active = ? AND bets.paid = ? AND bet_entries.deleted_at IS NULL AND bets.deleted_at IS NULL", userID, guildID, true, false)
+		if card != nil && card.ID == cards.UnoReverseCardID {
+			q = q.Where(cardService.TwoOptionBetWhereSQL)
+		}
+		err := q.Limit(25).Scan(&results).Error
 		if err != nil {
 			return "", nil, "", err
 		}
 		if len(results) == 0 {
+			if card != nil && card.ID == cards.UnoReverseCardID {
+				return "", nil, "You have no active 2-option bets to use Uno Reverse on! The card fizzles out.", nil
+			}
 			return "", nil, "You have no active bets to use this card on! The card fizzles out.", nil
 		}
 		choices = make([]PortalChoice, 0, len(results))
 		for _, res := range results {
-			picked := res.Option1
-			if res.Option == 2 {
-				picked = res.Option2
-			}
+			picked := common.ResolveBetOptionLabel(db, res.BetID, res.Option, res.Option1, res.Option2)
 			choices = append(choices, PortalChoice{
 				Value:    fmt.Sprintf("%d", res.BetID),
 				Label:    res.Description,
@@ -667,7 +675,7 @@ func resolvePortalUserSelection(s *discordgo.Session, db *gorm.DB, pending *Pend
 			targetUsername = common.GetUsernameWithDB(tx, s, guildID, *result.TargetUserID)
 		}
 
-		embed := BuildCardResultEmbed(card, result, user, targetUsername, guild.Pool)
+		embed := BuildCardResultEmbedForGuild(&guild, card, result, user, targetUsername, guild.Pool)
 		if len(customEmbedFields) > 0 {
 			embed.Fields = customEmbedFields
 		}
@@ -675,7 +683,7 @@ func resolvePortalUserSelection(s *discordgo.Session, db *gorm.DB, pending *Pend
 
 		out = &PortalResolveResult{
 			Card:              card,
-			Message:           result.Message,
+			Message:           common.FormatCardCurrencyText(&guild, result.Message),
 			PointsDelta:       result.PointsDelta,
 			PoolDelta:         result.PoolDelta,
 			TargetUsername:    targetUsername,
@@ -927,8 +935,8 @@ func resolvePortalMagicianCardStep(s *discordgo.Session, db *gorm.DB, pending *P
 				return bErr
 			}
 			if fizzleMsg != "" {
-				embed := BuildCardResultEmbed(borrowedCard, &models.CardResult{Message: fizzleMsg}, drawerUser, targetUsername, guild.Pool)
-				embed.Description = fmt.Sprintf("🎴 The Magician (**<@%s>**) borrowed **%s** from <@%s>!\n\n%s", drawerUser.DiscordID, borrowedCard.Name, targetUserID, fizzleMsg)
+				embed := BuildCardResultEmbedForGuild(&guild, borrowedCard, &models.CardResult{Message: fizzleMsg}, drawerUser, targetUsername, guild.Pool)
+				embed.Description = fmt.Sprintf("🎴 The Magician (**<@%s>**) borrowed **%s** from <@%s>!\n\n%s", drawerUser.DiscordID, borrowedCard.Name, targetUserID, common.FormatCardCurrencyText(&guild, fizzleMsg))
 				attachDrawFooter(embed, magicianCard, pending)
 				out = &PortalResolveResult{
 					Card:           borrowedCard,
@@ -971,8 +979,8 @@ func resolvePortalMagicianCardStep(s *discordgo.Session, db *gorm.DB, pending *P
 			return nil
 		}
 
-		embed := BuildCardResultEmbed(borrowedCard, cardResult, drawerUser, targetUsername, guild.Pool)
-		embed.Description = fmt.Sprintf("🎴 The Magician (**<@%s>**) borrowed **%s** from <@%s>!\n\n%s", drawerUser.DiscordID, borrowedCard.Name, targetUserID, cardResult.Message)
+		embed := BuildCardResultEmbedForGuild(&guild, borrowedCard, cardResult, drawerUser, targetUsername, guild.Pool)
+		embed.Description = fmt.Sprintf("🎴 The Magician (**<@%s>**) borrowed **%s** from <@%s>!\n\n%s", drawerUser.DiscordID, borrowedCard.Name, targetUserID, common.FormatCardCurrencyText(&guild, cardResult.Message))
 		attachDrawFooter(embed, magicianCard, pending)
 
 		out = &PortalResolveResult{
@@ -1019,6 +1027,16 @@ func resolvePortalBetSelection(s *discordgo.Session, db *gorm.DB, pending *Pendi
 			return err
 		}
 
+		if card.ID == cards.UnoReverseCardID {
+			isTwo, twoErr := cardService.IsTwoOptionBet(tx, bet.ID)
+			if twoErr != nil {
+				return twoErr
+			}
+			if !isTwo {
+				return &PortalValidationError{Message: "Uno Reverse can only be used on 2-option bets."}
+			}
+		}
+
 		var betEntry models.BetEntry
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("bet_id = ? AND user_id = ? AND deleted_at IS NULL", bet.ID, user.ID).
@@ -1048,12 +1066,12 @@ func resolvePortalBetSelection(s *discordgo.Session, db *gorm.DB, pending *Pendi
 		res := &models.CardResult{
 			Message: fmt.Sprintf("<@%s> has the Uno Reverse card active! If they lose on '%s', they win (and vice versa)!", user.DiscordID, bet.Description),
 		}
-		embed := BuildCardResultEmbed(card, res, user, "", guild.Pool)
+		embed := BuildCardResultEmbedForGuild(&guild, card, res, user, "", guild.Pool)
 		attachDrawFooter(embed, card, pending)
 
 		out = &PortalResolveResult{
 			Card:       card,
-			Message:    res.Message,
+			Message:    common.FormatCardCurrencyText(&guild, res.Message),
 			UserPoints: user.Points,
 			Pool:       guild.Pool,
 			Embed:      embed,
@@ -1169,12 +1187,12 @@ func resolvePortalOptionSelection(s *discordgo.Session, db *gorm.DB, pending *Pe
 			return fmt.Errorf("card %d does not support option selection", card.ID)
 		}
 
-		embed := BuildCardResultEmbed(card, res, user, "", guild.Pool)
+		embed := BuildCardResultEmbedForGuild(&guild, card, res, user, "", guild.Pool)
 		attachDrawFooter(embed, card, pending)
 
 		out = &PortalResolveResult{
 			Card:        card,
-			Message:     res.Message,
+			Message:     common.FormatCardCurrencyText(&guild, res.Message),
 			PointsDelta: res.PointsDelta,
 			PoolDelta:   res.PoolDelta,
 			UserPoints:  user.Points,

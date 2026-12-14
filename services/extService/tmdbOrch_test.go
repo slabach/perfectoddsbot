@@ -205,3 +205,61 @@ func TestTMDBClient_GetDetails(t *testing.T) {
 		t.Errorf("expected deduplicated US flatrate provider Max, got %+v", details.Providers)
 	}
 }
+
+func TestTMDBClient_LocalizedSearchAndDetails(t *testing.T) {
+	var seenLangs []string
+	var seenVideoLang string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lang := r.URL.Query().Get("language")
+		seenLangs = append(seenLangs, lang)
+		if r.URL.Path == "/search/multi" {
+			title := "Mobile Suit Gundam"
+			if lang == "ja-JP" {
+				title = "機動戦士ガンダム"
+			}
+			_ = json.NewEncoder(w).Encode(external.TMDBSearchResponse{
+				Results: []external.TMDBSearchResult{
+					{ID: 21731, MediaType: "tv", Name: title, FirstAirDate: "1979-04-07"},
+				},
+			})
+			return
+		}
+		if r.URL.Path == "/tv/21731" {
+			seenVideoLang = r.URL.Query().Get("include_video_language")
+			_ = json.NewEncoder(w).Encode(external.TMDBTVDetails{
+				ID:           21731,
+				Name:         "機動戦士ガンダム",
+				FirstAirDate: "1979-04-07",
+				Overview:     "宇宙世紀0079",
+			})
+			return
+		}
+		t.Fatalf("unexpected path: %s", r.URL.Path)
+	}))
+	defer srv.Close()
+
+	client := NewTMDBClient("shortv3key123456", srv.URL, srv.Client())
+
+	enRes, err := SearchMedia(client, "gundam", []string{models.MediaTypeTV}, "en-US")
+	if err != nil || len(enRes) != 1 || enRes[0].Title != "Mobile Suit Gundam" {
+		t.Fatalf("en-US SearchMedia failed: %+v err=%v", enRes, err)
+	}
+	jaRes, err := SearchMedia(client, "gundam", []string{models.MediaTypeTV}, "ja-JP")
+	if err != nil || len(jaRes) != 1 || jaRes[0].Title != "機動戦士ガンダム" {
+		t.Fatalf("ja-JP SearchMedia failed (cache key collision?): %+v err=%v", jaRes, err)
+	}
+	if len(seenLangs) != 2 || seenLangs[0] != "en-US" || seenLangs[1] != "ja-JP" {
+		t.Fatalf("expected separate HTTP calls per language, got %v", seenLangs)
+	}
+
+	details, err := GetMediaDetails(client, models.MediaTypeTV, "21731", "JP", "ja-JP")
+	if err != nil {
+		t.Fatalf("GetMediaDetails failed: %v", err)
+	}
+	if details.Title != "機動戦士ガンダム" {
+		t.Errorf("expected Japanese title, got %q", details.Title)
+	}
+	if seenVideoLang != "ja,en,null" {
+		t.Errorf("expected include_video_language=ja,en,null, got %q", seenVideoLang)
+	}
+}

@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/cardService/cards"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/economyService"
 	"perfectOddsBot/services/historyService"
 	"strings"
 	"time"
@@ -38,6 +40,7 @@ type InsufficientPointsError struct {
 	Required float64
 	Current  float64
 	Action   string
+	Guild    *models.Guild
 }
 
 func (e *InsufficientPointsError) Error() string {
@@ -45,7 +48,7 @@ func (e *InsufficientPointsError) Error() string {
 	if action == "" {
 		action = "draw a card"
 	}
-	return fmt.Sprintf("You need at least %.0f points to %s. You have %.1f points.", e.Required, action, e.Current)
+	return fmt.Sprintf("You need at least %s to %s. You have %s.", common.FormatCurrency(e.Guild, e.Required), action, common.FormatCurrency(e.Guild, e.Current))
 }
 
 type SpyKidsPityInfo struct {
@@ -198,20 +201,37 @@ func BuildCardDrawEmbed(
 	donorName string,
 	isStorePurchase bool,
 ) *discordgo.MessageEmbed {
+	return BuildCardDrawEmbedForGuild(nil, card, result, user, username, targetUsername, poolBalance, cost, poolShare, holderCut, donorName, isStorePurchase)
+}
+
+func BuildCardDrawEmbedForGuild(
+	guild *models.Guild,
+	card *models.Card,
+	result *models.CardResult,
+	user models.User,
+	username string,
+	targetUsername string,
+	poolBalance float64,
+	cost float64,
+	poolShare float64,
+	holderCut float64,
+	donorName string,
+	isStorePurchase bool,
+) *discordgo.MessageEmbed {
 	if result == nil {
 		result = &models.CardResult{}
 	}
-	embed := buildCardEmbed(card, result, user, username, targetUsername, poolBalance, cost)
+	embed := buildCardEmbedForGuild(guild, card, result, user, username, targetUsername, poolBalance, cost)
 	if isStorePurchase {
 		embed.Title = strings.Replace(embed.Title, " Drew: ", " Purchased: ", 1)
 		if embed.Footer != nil {
-			embed.Footer.Text = fmt.Sprintf("Store Purchase: -%.0f points | Added %.0f to pool%s", cost, poolShare, BagmanNote(holderCut))
+			embed.Footer.Text = fmt.Sprintf("Store Purchase: -%s | Added %s to pool%s", common.FormatCurrency(guild, cost), common.FormatCurrency(guild, poolShare), BagmanNoteForGuild(guild, holderCut))
 			if card.FlavorText != "" {
 				embed.Footer.Text = card.FlavorText + " · " + embed.Footer.Text
 			}
 		}
 	} else if embed.Footer != nil {
-		embed.Footer.Text = fmt.Sprintf("Cost: -%.0f points | Added %.0f to pool%s", cost, poolShare, BagmanNote(holderCut))
+		embed.Footer.Text = fmt.Sprintf("Cost: -%s | Added %s to pool%s", common.FormatCurrency(guild, cost), common.FormatCurrency(guild, poolShare), BagmanNoteForGuild(guild, holderCut))
 		if card.FlavorText != "" {
 			embed.Footer.Text = card.FlavorText + " · " + embed.Footer.Text
 		}
@@ -430,13 +450,22 @@ func ListStoreCards(db *gorm.DB, guild *models.Guild, userID string) (*StoreCata
 		return nil, err
 	}
 
+	overrides := loadCardStoreOverrides(db, guild.GuildID)
+	multiplier := guild.EffectiveCardStoreMultiplier()
+
 	for _, c := range purchasableCards {
 		if !isCardAllowedForGuild(c, guild) {
 			continue
 		}
+		ov, hasOv := lookupCardStoreOverride(overrides, c)
+		if hasOv && !ov.Enabled {
+			continue
+		}
 		baseCost := 0.0
-		if c.StoreCost != nil {
-			baseCost = *c.StoreCost
+		if hasOv && ov.Price > 0 {
+			baseCost = ov.Price
+		} else if c.StoreCost != nil {
+			baseCost = math.Round(*c.StoreCost*multiplier*10) / 10
 		}
 		if baseCost <= 0 {
 			continue
@@ -481,6 +510,36 @@ func ListStoreCards(db *gorm.DB, guild *models.Guild, userID string) (*StoreCata
 	}
 
 	return catalog, nil
+}
+
+func loadCardStoreOverrides(db *gorm.DB, guildID string) map[string]models.GuildStoreItem {
+	out := make(map[string]models.GuildStoreItem)
+	if db == nil || strings.TrimSpace(guildID) == "" {
+		return out
+	}
+	var rows []models.GuildStoreItem
+	if err := db.Where("guild_id = ? AND item_type = ? AND deleted_at IS NULL",
+		guildID, models.StoreItemTypeCardOverride).Find(&rows).Error; err == nil {
+		for _, r := range rows {
+			if r.RefKey != "" {
+				out[strings.ToLower(strings.TrimSpace(r.RefKey))] = r
+			}
+		}
+	}
+	return out
+}
+
+func lookupCardStoreOverride(overrides map[string]models.GuildStoreItem, c models.Card) (models.GuildStoreItem, bool) {
+	if len(overrides) == 0 {
+		return models.GuildStoreItem{}, false
+	}
+	if ov, ok := overrides[strings.ToLower(strings.TrimSpace(c.Code))]; ok {
+		return ov, true
+	}
+	if ov, ok := overrides[fmt.Sprintf("%d", c.ID)]; ok {
+		return ov, true
+	}
+	return models.GuildStoreItem{}, false
 }
 
 func ExecuteCardDraw(s *discordgo.Session, db *gorm.DB, guild *models.Guild, userID string, username string) (*DrawOutcome, error) {
@@ -699,6 +758,7 @@ func ExecuteCardDraw(s *discordgo.Session, db *gorm.DB, guild *models.Guild, use
 			Required: drawCardCost,
 			Current:  lockedUser.Points,
 			Action:   "draw a card",
+			Guild:    guild,
 		}
 	}
 
@@ -811,22 +871,27 @@ func ExecuteCardDraw(s *discordgo.Session, db *gorm.DB, guild *models.Guild, use
 		}
 	}
 
+	var extraCustomCards []*models.Card
+	if len(allowedCardIDs) == 0 && guild.HasPremiumAccess() {
+		extraCustomCards = customCardsAsDeckModels(tx, guild)
+	}
+
 	var card *models.Card
 	needsMythic := guild.TotalCardDraws >= 1000 && (guild.LastMythicDrawAt == 0 || (guild.TotalCardDraws-guild.LastMythicDrawAt) >= 1000)
 	needsEpic := guild.TotalCardDraws >= 100 && (guild.LastEpicDrawAt == 0 || (guild.TotalCardDraws-guild.LastEpicDrawAt) >= 100)
 
 	if needsMythic {
-		card = PickCardByRarity(hasSubscription, "Mythic", allowedCardIDs, guild)
+		card = PickCardByRarityWithExtras(hasSubscription, "Mythic", allowedCardIDs, guild, extraCustomCards)
 		if card == nil {
-			card = PickRandomCard(hasSubscription, rarityMultiplier, guild, allowedCardIDs)
+			card = PickRandomCardWithExtras(hasSubscription, rarityMultiplier, guild, allowedCardIDs, extraCustomCards)
 		}
 	} else if needsEpic {
-		card = PickCardByRarity(hasSubscription, "Epic", allowedCardIDs, guild)
+		card = PickCardByRarityWithExtras(hasSubscription, "Epic", allowedCardIDs, guild, extraCustomCards)
 		if card == nil {
-			card = PickRandomCard(hasSubscription, rarityMultiplier, guild, allowedCardIDs)
+			card = PickRandomCardWithExtras(hasSubscription, rarityMultiplier, guild, allowedCardIDs, extraCustomCards)
 		}
 	} else {
-		card = PickRandomCard(hasSubscription, rarityMultiplier, guild, allowedCardIDs)
+		card = PickRandomCardWithExtras(hasSubscription, rarityMultiplier, guild, allowedCardIDs, extraCustomCards)
 	}
 
 	if card == nil {
@@ -883,8 +948,17 @@ func ExecuteCardDraw(s *discordgo.Session, db *gorm.DB, guild *models.Guild, use
 		return nil, fmt.Errorf("error committing transaction: %v", err)
 	}
 
+	economyService.RecordQuestEvent(db, guild.GuildID, user.DiscordID, models.QuestEventCardDrawn, 1)
+	rarityKey := strings.ToLower(strings.TrimSpace(card.Rarity))
+	if card.CardRarity.ID != 0 && card.CardRarity.Name != "" {
+		rarityKey = strings.ToLower(strings.TrimSpace(card.CardRarity.Name))
+	}
+	if rarityKey == "rare" || rarityKey == "epic" || rarityKey == "mythic" {
+		economyService.RecordQuestEvent(db, guild.GuildID, user.DiscordID, models.QuestEventCardRarePulled, 1)
+	}
+
 	finalUsername := common.GetUsernameWithDB(db, s, guild.GuildID, user.DiscordID)
-	embed := BuildCardDrawEmbed(card, cardResult, user, finalUsername, targetUsername, guild.Pool, drawCardCost, poolShare, holderCut, donorName, false)
+	embed := BuildCardDrawEmbedForGuild(guild, card, cardResult, user, finalUsername, targetUsername, guild.Pool, drawCardCost, poolShare, holderCut, donorName, false)
 
 	var spyKidsInfo *SpyKidsPityInfo
 	if card.ID == cards.SpyKids3DCardID && pendingKind == "" {
@@ -973,9 +1047,18 @@ func ExecuteStorePurchase(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 		return nil, fmt.Errorf("card not found in registry")
 	}
 
+	overrides := loadCardStoreOverrides(tx, guild.GuildID)
+	ov, hasOv := lookupCardStoreOverride(overrides, dbCard)
+	if hasOv && !ov.Enabled {
+		tx.Rollback()
+		return nil, ErrStoreCardUnavailable
+	}
+
 	storeCost := 0.0
-	if dbCard.StoreCost != nil {
-		storeCost = *dbCard.StoreCost
+	if hasOv && ov.Price > 0 {
+		storeCost = ov.Price
+	} else if dbCard.StoreCost != nil {
+		storeCost = math.Round(*dbCard.StoreCost*guild.EffectiveCardStoreMultiplier()*10) / 10
 	}
 	if storeCost <= 0 {
 		tx.Rollback()
@@ -1026,6 +1109,7 @@ func ExecuteStorePurchase(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 			Required: storeCost,
 			Current:  lockedUser.Points,
 			Action:   "purchase this card",
+			Guild:    guild,
 		}
 	}
 
@@ -1085,7 +1169,7 @@ func ExecuteStorePurchase(s *discordgo.Session, db *gorm.DB, guild *models.Guild
 	}
 
 	finalUsername := common.GetUsernameWithDB(db, s, guild.GuildID, user.DiscordID)
-	embed := BuildCardDrawEmbed(card, cardResult, user, finalUsername, targetUsername, guild.Pool, storeCost, poolShare, holderCut, "", true)
+	embed := BuildCardDrawEmbedForGuild(guild, card, cardResult, user, finalUsername, targetUsername, guild.Pool, storeCost, poolShare, holderCut, "", true)
 
 	var spyKidsInfo *SpyKidsPityInfo
 	if card.ID == cards.SpyKids3DCardID && pendingKind == "" {
@@ -1257,7 +1341,7 @@ func finalizeCardEffectInTx(
 				cardResult.PointsDelta = 0
 				cardResult.TargetUserID = &randomUserID
 				cardResult.TargetPointsDelta = -redirectedLoss
-				appendResultNote(cardResult, fmt.Sprintf("Your Moon illusion redirected the hit! %s lost %.0f points instead!", randomMention, redirectedLoss))
+				appendResultNote(cardResult, fmt.Sprintf("Your Moon illusion redirected the hit! %s lost %s instead!", randomMention, common.FormatCurrency(guild, redirectedLoss)))
 			}
 		} else {
 			_ = cards.BurnExpiredRedshirts(tx, user.ID, guildID)
@@ -1348,7 +1432,7 @@ func finalizeCardEffectInTx(
 						randomMention := "<@" + randomUserID + ">"
 						cardResult.TargetUserID = &randomUserID
 						cardResult.TargetPointsDelta = -redirectedLoss
-						appendResultNote(cardResult, fmt.Sprintf("%s's Moon illusion redirected the hit! %s lost %.0f points instead!", targetMention, randomMention, redirectedLoss))
+						appendResultNote(cardResult, fmt.Sprintf("%s's Moon illusion redirected the hit! %s lost %s instead!", targetMention, randomMention, common.FormatCurrency(guild, redirectedLoss)))
 					}
 				} else {
 					_ = cards.BurnExpiredRedshirts(tx, targetUser.ID, guildID)
@@ -1406,6 +1490,10 @@ func finalizeCardEffectInTx(
 	}
 	if err := tx.Save(guild).Error; err != nil {
 		return nil, "", "", err
+	}
+
+	if cardResult != nil && cardResult.Message != "" {
+		cardResult.Message = common.FormatCardCurrencyText(guild, cardResult.Message)
 	}
 
 	return cardResult, targetUsername, "", nil

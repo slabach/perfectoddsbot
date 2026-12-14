@@ -17,7 +17,7 @@ func ShowRecap(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 	userID := i.Member.User.ID
 	guildID := i.GuildID
 
-	_, err := guildService.GetGuildInfo(s, db, guildID, i.ChannelID)
+	guild, err := guildService.GetGuildInfo(s, db, guildID, i.ChannelID)
 	if err != nil {
 		common.SendError(s, i, fmt.Errorf("error getting guild info: %v", err), db)
 		return
@@ -96,11 +96,7 @@ func ShowRecap(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB
 		value := fmt.Sprintf("%s **%s**\n", actionText, h.CardName)
 
 		if h.PointsDelta != 0 {
-			sign := "+"
-			if h.PointsDelta < 0 {
-				sign = ""
-			}
-			value += fmt.Sprintf("Points: %s%.0f (%.0f → %.0f)\n", sign, h.PointsDelta, h.PointsBefore, h.PointsAfter)
+			value += fmt.Sprintf("Balance: %s (%s → %s)\n", common.FormatSignedCurrency(guild, h.PointsDelta), common.FormatCurrency(guild, h.PointsBefore), common.FormatCurrency(guild, h.PointsAfter))
 		}
 
 		if h.HandCardsGained != "" && h.HandCardsGained != "null" {

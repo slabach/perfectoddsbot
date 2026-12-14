@@ -6,6 +6,7 @@ import (
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
 	"strconv"
 	"strings"
 
@@ -43,6 +44,8 @@ func HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		return handleRateButton(s, i, db, customID)
 	case strings.HasPrefix(customID, "wl_bet_autoresolve_"):
 		return handleAutoResolveRatingBetButton(s, i, db, customID)
+	case strings.HasPrefix(customID, "wl_ms_done_"):
+		return handleMilestoneCompleteButton(s, i, db, customID)
 	case strings.HasPrefix(customID, "wl_pool_pick_"):
 		return handleSpinPoolPickSelect(s, i, db, customID)
 	case strings.HasPrefix(customID, "wl_pool_lock_"):
@@ -124,7 +127,8 @@ func handleAddPickSelect(s *discordgo.Session, i *discordgo.InteractionCreate, d
 		Type: discordgo.InteractionResponseDeferredMessageUpdate,
 	})
 
-	details, err := GetMediaProvider().GetDetails(ref.MediaType, ref.ExternalID, region)
+	tmdbLang := i18n.TMDBLanguage(i18n.GuildLocale(guild))
+	details, err := extService.GetMediaDetails(GetMediaProvider(), ref.MediaType, ref.ExternalID, region, tmdbLang)
 	if err != nil {
 		msg := fmt.Sprintf("Failed to load title details: %v", err)
 		emptyComps := []discordgo.MessageComponent{}

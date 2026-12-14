@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Coins, ExternalLink, Film, Lock, Megaphone, Pencil, Plus, RotateCcw, Save, Search, ShieldAlert, SlidersHorizontal, Sparkles, Trash2, Trophy, X } from 'lucide-react';
+import { CheckCircle2, Coins, ExternalLink, Library, Lock, Megaphone, Pencil, Plus, RotateCcw, Save, Search, ShieldAlert, SlidersHorizontal, Sparkles, Trash2, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
+import { useTranslation } from '../../i18n';
 import { handleExternalLinkClick, resolveImageUrl } from '../../discordActivity';
-import { CustomBetsMode, GuildMemberOption, GuildSettingsPayload, SportSubscriptionDTO, SubscriptionSportKey, TeamOption, WatchlistList } from '../../types';
+import { CustomBetsMode, GuildCustomCardDTO, GuildMemberOption, GuildSettingsPayload, SportSubscriptionDTO, SubscriptionSportKey, TeamOption, WatchlistList } from '../../types';
+import { formatCurrency } from '../../utils/currency';
 import { useConfirm } from '../ConfirmDialog';
 import { useToast } from '../Toast';
 
@@ -42,6 +44,10 @@ interface ListFormState {
   threadSpoiler: boolean;
   threadNameTemplate: string;
   spinCount: string;
+  spinRiggingEnabled: boolean;
+  weightPerTicket: string;
+  maxWeightPerItem: string;
+  maxBoostsPerUser: string;
 }
 
 const WEEKDAYS = [
@@ -81,6 +87,10 @@ function defaultListForm(defaultChannelId = ''): ListFormState {
     threadSpoiler: true,
     threadNameTemplate: '{list} #{num} -- {title}',
     spinCount: '0',
+    spinRiggingEnabled: false,
+    weightPerTicket: '1',
+    maxWeightPerItem: '5',
+    maxBoostsPerUser: '3',
   };
 }
 
@@ -100,10 +110,15 @@ function listToForm(l: WatchlistList): ListFormState {
     threadSpoiler: l.ThreadSpoiler !== false,
     threadNameTemplate: l.ThreadNameTemplate || '{list} #{num} -- {title}',
     spinCount: String(l.SpinCount ?? 0),
+    spinRiggingEnabled: Boolean(l.SpinRiggingEnabled),
+    weightPerTicket: String(l.WeightPerTicket ?? 1),
+    maxWeightPerItem: String(l.MaxWeightPerItem ?? 5),
+    maxBoostsPerUser: String(l.MaxBoostsPerUser ?? 3),
   };
 }
 
 export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSaved }) => {
+  const { t, supportedLocales } = useTranslation();
   const confirmDialog = useConfirm();
   const toast = useToast();
   const [data, setData] = useState<GuildSettingsPayload | null>(null);
@@ -115,6 +130,22 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
   const [selectedAddTeamId, setSelectedAddTeamId] = useState('');
   const [mutatingSub, setMutatingSub] = useState(false);
   const [startingTrial, setStartingTrial] = useState(false);
+  const [testingDrop, setTestingDrop] = useState(false);
+  const [dropChannelQuery, setDropChannelQuery] = useState('');
+  const [dropChannelMenuOpen, setDropChannelMenuOpen] = useState(false);
+  const [customCards, setCustomCards] = useState<GuildCustomCardDTO[]>([]);
+  const [customCardsMax, setCustomCardsMax] = useState(25);
+  const [editingCustomCardId, setEditingCustomCardId] = useState<number | null>(null);
+  const [ccName, setCcName] = useState('');
+  const [ccDesc, setCcDesc] = useState('');
+  const [ccFlavor, setCcFlavor] = useState('');
+  const [ccRarity, setCcRarity] = useState('Common');
+  const [ccEffectType, setCcEffectType] = useState('gain_points');
+  const [ccEffectValue, setCcEffectValue] = useState('50');
+  const [ccWeight, setCcWeight] = useState('10');
+  const [ccEnabled, setCcEnabled] = useState(true);
+  const [savingCustomCard, setSavingCustomCard] = useState(false);
+  const [showCustomCardForm, setShowCustomCardForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [savingList, setSavingList] = useState(false);
@@ -151,6 +182,15 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     }
   };
 
+  const loadLists = async () => {
+    try {
+      const lRes = await apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`);
+      setLists(lRes.lists || []);
+    } catch {
+      setLists([]);
+    }
+  };
+
   const load = async () => {
     setLoadError(null);
     try {
@@ -160,14 +200,16 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       setResetAmount(String(sRes.settings.startingPoints > 0 ? sRes.settings.startingPoints : 1000));
       void loadMembers();
       if (sRes.settings.watchlistExpansion) {
-        try {
-          const lRes = await apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`);
-          setLists(lRes.lists || []);
-        } catch {
-          setLists([]);
-        }
+        await loadLists();
       } else {
         setLists([]);
+      }
+      try {
+        const ccRes = await apiFetch<{ cards: GuildCustomCardDTO[]; maxCards: number }>(`/api/guilds/${guildId}/cards/custom`);
+        setCustomCards(ccRes.cards || []);
+        if (ccRes.maxCards > 0) setCustomCardsMax(ccRes.maxCards);
+      } catch {
+        setCustomCards([]);
       }
     } catch (e: any) {
       setLoadError(e.message);
@@ -279,6 +321,97 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     }
   };
 
+  const handleSendTestDrop = async (channelId?: string, mode?: string) => {
+    if (testingDrop) return;
+    setTestingDrop(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; channelId: string }>(`/api/guilds/${guildId}/economy/test-drop`, {
+        method: 'POST',
+        body: JSON.stringify({ channelId: channelId || '', mode: mode || '' }),
+      });
+      const chName = data?.channels.find((c) => c.id === res.channelId)?.name;
+      toast.success(chName ? `Sent test chat drop to #${chName}!` : 'Sent test chat drop!');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to send test chat drop');
+    } finally {
+      setTestingDrop(false);
+    }
+  };
+
+  const resetCustomCardForm = () => {
+    setEditingCustomCardId(null);
+    setCcName('');
+    setCcDesc('');
+    setCcFlavor('');
+    setCcRarity('Common');
+    setCcEffectType('gain_points');
+    setCcEffectValue('50');
+    setCcWeight('10');
+    setCcEnabled(true);
+    setShowCustomCardForm(false);
+  };
+
+  const handleSaveCustomCard = async () => {
+    if (savingCustomCard) return;
+    if (!ccName.trim() || !ccDesc.trim()) {
+      toast.error('Card name and description are required.');
+      return;
+    }
+    setSavingCustomCard(true);
+    try {
+      const payload = {
+        name: ccName.trim(),
+        description: ccDesc.trim(),
+        flavorText: ccFlavor.trim(),
+        rarity: ccRarity,
+        effectType: ccEffectType,
+        effectValue: ccEffectType === 'flavor_only' ? 0 : parseFloat(ccEffectValue) || 0,
+        weight: Math.min(100, Math.max(1, parseInt(ccWeight, 10) || 10)),
+        enabled: ccEnabled,
+      };
+      if (editingCustomCardId) {
+        await apiFetch(`/api/guilds/${guildId}/cards/custom/${editingCustomCardId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        toast.success('Updated custom server card.');
+      } else {
+        await apiFetch(`/api/guilds/${guildId}/cards/custom`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        toast.success('Added custom server card to /draw-card!');
+      }
+      resetCustomCardForm();
+      const ccRes = await apiFetch<{ cards: GuildCustomCardDTO[]; maxCards: number }>(`/api/guilds/${guildId}/cards/custom`);
+      setCustomCards(ccRes.cards || []);
+      onSettingsSaved?.();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to save custom card');
+    } finally {
+      setSavingCustomCard(false);
+    }
+  };
+
+  const handleDeleteCustomCard = async (card: GuildCustomCardDTO) => {
+    const ok = await confirmDialog({
+      eyebrow: 'Delete Custom Card',
+      title: `Delete "${card.name}"?`,
+      message: 'This removes the custom card from your server deck.',
+      confirmLabel: 'Delete Card',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/guilds/${guildId}/cards/custom/${card.id}`, { method: 'DELETE' });
+      setCustomCards((prev) => prev.filter((c) => c.id !== card.id));
+      toast.success(`Deleted ${card.name}.`);
+      onSettingsSaved?.();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to delete custom card');
+    }
+  };
+
   const updateField = (key: string, val: any) => {
     if (!data) return;
     setData({ ...data, settings: { ...data.settings, [key]: val } });
@@ -306,6 +439,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     try {
       const {
         watchlistExpansion,
+        watchlistClubName,
         watchlistChannelId,
         watchlistRegion,
         watchlistRewardAdd,
@@ -319,10 +453,27 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         broadcastAnnouncementsEnabled,
         customBetsMode,
         customBetRoleIds,
+        language,
+        currencyName,
+        currencyEmoji,
+        dailyBaseReward,
+        storeFulfillmentChannelId,
+        cardStorePriceMultiplier,
+        chatDropsEnabled,
+        chatDropChannelIds,
+        chatDropMode,
+        chatDropCooldownMinutes,
+        chatDropMessageThreshold,
+        chatDropRewardMin,
+        chatDropRewardMax,
+        chatDropMaxClaims,
+        weeklyQuestsEnabled,
+        weeklyQuestRewardMultiplier,
       } = data.settings;
 
       const payload: Record<string, unknown> = {
         watchlistExpansion,
+        watchlistClubName: (watchlistClubName || '').trim(),
         watchlistChannelId,
         watchlistRegion,
         watchlistRewardAdd,
@@ -336,7 +487,25 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         broadcastAnnouncementsEnabled,
         customBetsMode,
         customBetRoleIds,
+        language,
+        dailyBaseReward: dailyBaseReward ?? 25,
+        storeFulfillmentChannelId: storeFulfillmentChannelId ?? '',
+        cardStorePriceMultiplier: cardStorePriceMultiplier ?? 1,
+        chatDropsEnabled: Boolean(chatDropsEnabled),
+        chatDropChannelIds: chatDropChannelIds ?? [],
+        chatDropMode: chatDropMode || 'mixed',
+        chatDropCooldownMinutes: chatDropCooldownMinutes ?? 30,
+        chatDropMessageThreshold: chatDropMessageThreshold ?? 20,
+        chatDropRewardMin: chatDropRewardMin ?? 15,
+        chatDropRewardMax: chatDropRewardMax ?? 45,
+        chatDropMaxClaims: chatDropMaxClaims ?? 1,
+        weeklyQuestsEnabled: weeklyQuestsEnabled !== false,
+        weeklyQuestRewardMultiplier: weeklyQuestRewardMultiplier ?? 1,
       };
+      if (data.settings.premiumEnabled) {
+        payload.currencyName = currencyName ?? '';
+        payload.currencyEmoji = currencyEmoji ?? '';
+      }
 
       const updated = await apiFetch<GuildSettingsPayload>(`/api/guilds/${guildId}/settings`, {
         method: 'PATCH',
@@ -347,9 +516,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
       toast.success('Server settings saved.');
       onSettingsSaved?.();
       if (updated.settings.watchlistExpansion) {
-        apiFetch<{ lists: WatchlistList[] }>(`/api/guilds/${guildId}/lists`)
-          .then((res) => setLists(res.lists || []))
-          .catch(() => setLists([]));
+        void loadLists();
       } else {
         setLists([]);
       }
@@ -380,12 +547,16 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           threadSpoiler: createForm.threadSpoiler,
           threadNameTemplate: createForm.threadNameTemplate,
           spinCount: Math.max(0, parseInt(createForm.spinCount, 10) || 0),
+          spinRiggingEnabled: createForm.spinRiggingEnabled,
+          weightPerTicket: parseFloat(createForm.weightPerTicket) || 1,
+          maxWeightPerItem: parseFloat(createForm.maxWeightPerItem) || 5,
+          maxBoostsPerUser: Math.max(1, parseInt(createForm.maxBoostsPerUser, 10) || 3),
         }),
       });
       setCreateForm(defaultListForm());
       setShowCreateList(false);
       toast.success('Named list created.');
-      load();
+      void loadLists();
     } catch (err: any) {
       toast.error(err.message || 'Failed to create list');
     } finally {
@@ -417,11 +588,15 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           threadSpoiler: editForm.threadSpoiler,
           threadNameTemplate: editForm.threadNameTemplate,
           spinCount: Math.max(0, parseInt(editForm.spinCount, 10) || 0),
+          spinRiggingEnabled: editForm.spinRiggingEnabled,
+          weightPerTicket: parseFloat(editForm.weightPerTicket) || 1,
+          maxWeightPerItem: parseFloat(editForm.maxWeightPerItem) || 5,
+          maxBoostsPerUser: Math.max(1, parseInt(editForm.maxBoostsPerUser, 10) || 3),
         }),
       });
       setEditingListId(null);
       toast.success('Watchlist settings & spin schedule updated.');
-      load();
+      void loadLists();
     } catch (err: any) {
       toast.error(err.message || 'Failed to update list');
     } finally {
@@ -435,7 +610,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         method: 'PATCH',
         body: JSON.stringify({ isDefault: true }),
       });
-      load();
+      void loadLists();
     } catch (err: any) {
       toast.error(err.message || 'Failed to set default list');
     }
@@ -453,7 +628,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     try {
       await apiFetch(`/api/guilds/${guildId}/lists/${list.ID}`, { method: 'DELETE' });
       if (editingListId === list.ID) setEditingListId(null);
-      load();
+      void loadLists();
     } catch (err: any) {
       toast.error(err.message || 'Failed to delete list');
     }
@@ -479,7 +654,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         }
       );
       setGiveAmount('');
-      toast.success(`Adjusted ${res.username}'s balance (${amt > 0 ? `+${amt}` : amt}) — new balance: ${res.newPoints.toLocaleString()} pts.`);
+      toast.success(`Adjusted ${res.username}'s balance (${amt > 0 ? `+${amt}` : amt}) — new balance: ${formatCurrency(res.newPoints, data?.settings)}.`);
       await loadMembers();
       onSettingsSaved?.();
     } catch (err: any) {
@@ -497,9 +672,9 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     }
     const ok = await confirmDialog({
       eyebrow: 'Reset Server Economy',
-      title: `Reset all members' points to ${amt.toLocaleString()}?`,
-      message: `Every member in "${guildName}" will have their current point balance overwritten with ${amt.toLocaleString()} pts. Open bets and historical stats are unaffected.`,
-      confirmLabel: 'Reset All Points',
+      title: `Reset all members' balances to ${formatCurrency(amt, data?.settings)}?`,
+      message: `Every member in "${guildName}" will have their current balance overwritten with ${formatCurrency(amt, data?.settings)}. Open bets and historical stats are unaffected.`,
+      confirmLabel: 'Reset All Balances',
       tone: 'danger',
     });
     if (!ok) return;
@@ -513,7 +688,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           body: JSON.stringify({ amount: amt }),
         }
       );
-      toast.success(`Reset all members' points to ${res.amount.toLocaleString()} pts (${res.usersUpdated} updated).`);
+      toast.success(`Reset all members' balances to ${formatCurrency(res.amount, data?.settings)} (${res.usersUpdated} updated).`);
       await loadMembers();
       onSettingsSaved?.();
     } catch (err: any) {
@@ -589,6 +764,8 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
             <option value="movie,tv">Movies & TV Shows</option>
             <option value="movie">Movies Only</option>
             <option value="tv">TV Shows Only</option>
+            <option value="book">Books Only</option>
+            <option value="movie,tv,book">Movies, TV Shows & Books</option>
           </select>
           <p className="text-[11px] text-[var(--pf-muted)] mt-1">
             Restricts what members can add to this list.
@@ -791,6 +968,64 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
           </div>
         )}
       </div>
+
+      {/* Wheel Boost Tickets Config */}
+      <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 space-y-3">
+        <label className="flex items-start justify-between gap-3 cursor-pointer">
+          <div>
+            <div className="text-xs font-semibold">Allow Store Wheel Boost Tickets</div>
+            <div className="text-[11px] text-[var(--pf-muted)]">
+              Let members apply Wheel Boost Tickets from the Store to raise a queued title&apos;s spin odds. (Mutually exclusive with Spin Prediction Pools; all boosts reset after each spin.)
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={form.spinRiggingEnabled}
+            onChange={(e) => setForm((f) => ({ ...f, spinRiggingEnabled: e.target.checked }))}
+          />
+        </label>
+
+        {form.spinRiggingEnabled && (
+          <div className="pt-2 border-t border-[var(--pf-border)] grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs font-medium block mb-1">Weight / Ticket</label>
+              <input
+                type="number"
+                step="0.25"
+                min="0.25"
+                max="10"
+                value={form.weightPerTicket}
+                onChange={(e) => setForm((f) => ({ ...f, weightPerTicket: e.target.value }))}
+                className="pf-input w-full px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium block mb-1">Max Weight / Title</label>
+              <input
+                type="number"
+                step="0.5"
+                min="1"
+                max="50"
+                value={form.maxWeightPerItem}
+                onChange={(e) => setForm((f) => ({ ...f, maxWeightPerItem: e.target.value }))}
+                className="pf-input w-full px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-medium block mb-1">Max Boosts / User</label>
+              <input
+                type="number"
+                min="1"
+                max="50"
+                value={form.maxBoostsPerUser}
+                onChange={(e) => setForm((f) => ({ ...f, maxBoostsPerUser: e.target.value }))}
+                className="pf-input w-full px-3 py-1.5 text-sm"
+              />
+            </div>
+          </div>
+        )}
+      </div>
     </>
   );
 
@@ -897,7 +1132,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
     { key: 'general', label: 'General', icon: SlidersHorizontal },
     { key: 'cards', label: 'Cards', icon: Sparkles },
     { key: 'betting', label: 'Betting', icon: Trophy, badge: openAlertCount },
-    { key: 'movieclub', label: 'Movie Club', icon: Film },
+    { key: 'movieclub', label: (s.watchlistClubName || '').trim() || 'Clubs & Watchlist', icon: Library },
     { key: 'danger', label: 'Danger Zone', icon: ShieldAlert },
   ];
 
@@ -954,7 +1189,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
               )}
             </div>
             <p className="text-xs text-[var(--pf-muted)] mt-0.5">
-              Changes across General, Cards, Betting, and Movie Club save together.
+              Changes across General, Cards, Betting, and Clubs save together.
             </p>
           </div>
           <button
@@ -970,7 +1205,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
         {subTab === 'general' && (
           <div className="pf-card p-5 space-y-4">
             <div className="pf-micro text-secondary-400">Economy &amp; Payouts</div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="text-xs font-medium block mb-1">Betting Payout Channel</label>
                 <select
@@ -993,6 +1228,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                   min="0"
                   value={s.pointsPerMessage}
                   onChange={(e) => updateField('pointsPerMessage', parseFloat(e.target.value) || 0)}
+                  onBlur={() => updateField('pointsPerMessage', Math.max(0, Number(s.pointsPerMessage) || 0))}
                   className="pf-input w-full px-3 py-1.5 text-sm"
                 />
                 <p className="text-[11px] text-[var(--pf-muted)] mt-1">Base points earned per chat message.</p>
@@ -1005,10 +1241,427 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                   min="0"
                   value={s.startingPoints}
                   onChange={(e) => updateField('startingPoints', parseFloat(e.target.value) || 0)}
+                  onBlur={() => updateField('startingPoints', Math.max(0, Number(s.startingPoints) || 0))}
                   className="pf-input w-full px-3 py-1.5 text-sm"
                 />
                 <p className="text-[11px] text-[var(--pf-muted)] mt-1">Initial balance for new members.</p>
               </div>
+              <div>
+                <label className="text-xs font-medium block mb-1">Daily Check-In Base Reward</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  value={s.dailyBaseReward ?? 25}
+                  onChange={(e) => updateField('dailyBaseReward', parseFloat(e.target.value) || 0)}
+                  onBlur={() => updateField('dailyBaseReward', Math.max(1, Number(s.dailyBaseReward) || 25))}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
+                />
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Day 1 reward for /daily (scales up to 3x on Day 7+).
+                </p>
+              </div>
+              <div>
+                <label className="text-xs font-medium block mb-1">Store Fulfillment Channel</label>
+                <select
+                  value={s.storeFulfillmentChannelId || ''}
+                  onChange={(e) => updateField('storeFulfillmentChannelId', e.target.value)}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
+                >
+                  <option value="">Same as Betting Payout Channel</option>
+                  {renderChannelOptions()}
+                </select>
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                  Where custom voucher claims are posted for admins to mark fulfilled.
+                </p>
+              </div>
+              <div>
+                <label className="text-xs font-medium block mb-1">{t('settings.serverLanguageLabel')}</label>
+                <select
+                  value={s.language || 'en-US'}
+                  onChange={(e) => updateField('language', e.target.value)}
+                  className="pf-input w-full px-3 py-1.5 text-sm"
+                >
+                  {supportedLocales.map((loc) => (
+                    <option key={loc.code} value={loc.code}>
+                      {loc.nativeLabel} ({loc.code})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-[var(--pf-muted)] mt-1">{t('settings.serverLanguageHelp')}</p>
+              </div>
+            </div>
+
+            {/* Custom Currency Branding [Pro] */}
+            <div className="pt-4 border-t border-[var(--pf-border)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                    Custom Currency Branding [Pro]
+                  </div>
+                  <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                    Replace generic &quot;pts&quot; across leaderboards, store prices, payouts, and daily check-ins.
+                  </p>
+                </div>
+                {!s.premiumEnabled && s.premiumTrialAvailable && (
+                  <button
+                    type="button"
+                    disabled={startingTrial}
+                    onClick={() => void handleStartTrial()}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 transition cursor-pointer disabled:opacity-50"
+                  >
+                    Start 14-Day Free Trial
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="text-xs font-medium block mb-1">Currency Emoji</label>
+                  <input
+                    value={s.currencyEmoji || ''}
+                    maxLength={16}
+                    disabled={!s.premiumEnabled}
+                    onChange={(e) => updateField('currencyEmoji', e.target.value)}
+                    placeholder="🪙"
+                    className="pf-input w-full px-3 py-1.5 text-sm disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Currency Name</label>
+                  <input
+                    value={s.currencyName || ''}
+                    maxLength={32}
+                    disabled={!s.premiumEnabled}
+                    onChange={(e) => updateField('currencyName', e.target.value)}
+                    placeholder="Gold"
+                    className="pf-input w-full px-3 py-1.5 text-sm disabled:opacity-50"
+                  />
+                </div>
+                <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-3 py-1.5 text-xs">
+                  <span className="text-[var(--pf-muted)] block text-[10px]">Live Preview</span>
+                    <span className="font-mono font-bold">
+                    {s.premiumEnabled && (s.currencyEmoji || s.currencyName)
+                      ? [s.currencyEmoji?.trim(), '1,250', s.currencyName?.trim()].filter(Boolean).join(' ')
+                      : '1,250 pts'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Weekly Quests (Free) */}
+            <div className="pt-4 border-t border-[var(--pf-border)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-primary-600 dark:text-primary-400">
+                    Weekly Quests
+                  </div>
+                  <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                    Deal each member 3 randomized weekly quests + a Sweep Bonus every Monday (00:00 UTC), filtered to active modules.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={s.weeklyQuestsEnabled !== false}
+                    onChange={(e) => updateField('weeklyQuestsEnabled', e.target.checked)}
+                    className="rounded border-[var(--pf-border)] text-primary-500 focus:ring-primary-500"
+                  />
+                  Enabled
+                </label>
+              </div>
+              {s.weeklyQuestsEnabled !== false && (
+                <div className="max-w-xs">
+                  <label className="text-xs font-medium block mb-1">Quest Reward Multiplier</label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0.25"
+                    max="5"
+                    value={s.weeklyQuestRewardMultiplier ?? 1}
+                    onChange={(e) =>
+                      updateField('weeklyQuestRewardMultiplier', parseFloat(e.target.value) || 1)
+                    }
+                    onBlur={() =>
+                      updateField(
+                        'weeklyQuestRewardMultiplier',
+                        Math.min(5, Math.max(0.25, Number(s.weeklyQuestRewardMultiplier) || 1))
+                      )
+                    }
+                    className="pf-input w-full px-3 py-1.5 text-sm"
+                  />
+                  <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                    Scales all quest &amp; Sweep Bonus point payouts (0.25x–5.0x).
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Opt-In Active Chat Drops (Free) */}
+            <div className="pt-4 border-t border-[var(--pf-border)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-primary-600 dark:text-primary-400">
+                    Opt-In Active Chat Drops
+                  </div>
+                  <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                    Spawn bonus drops during live conversations in chosen channels (requires 2+ unique speakers &amp; cooldown). Off by default.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(s.chatDropsEnabled)}
+                    onChange={(e) => updateField('chatDropsEnabled', e.target.checked)}
+                    className="rounded border-[var(--pf-border)] text-primary-500 focus:ring-primary-500"
+                  />
+                  Enabled
+                </label>
+              </div>
+
+              {Boolean(s.chatDropsEnabled) && (
+                <div className="space-y-3 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium">Allowed Drop Channels</label>
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span className="text-[var(--pf-muted)]">
+                          {(s.chatDropChannelIds || []).length} selected
+                        </span>
+                        {(s.chatDropChannelIds || []).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateField('chatDropChannelIds', [])}
+                            className="text-red-500 hover:underline font-medium cursor-pointer"
+                          >
+                            Clear all
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {(s.chatDropChannelIds || []).length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(s.chatDropChannelIds || []).map((id) => {
+                          const ch = data.channels.find((c) => c.id === id);
+                          return (
+                            <span
+                              key={id}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-primary-500/40 bg-primary-500/10 text-primary-700 dark:text-primary-300 px-2.5 py-0.5 text-xs font-medium"
+                            >
+                              <span className="truncate max-w-[180px]">#{ch?.name || id}</span>
+                              <button
+                                type="button"
+                                aria-label={`Remove #${ch?.name || id}`}
+                                onClick={() =>
+                                  updateField(
+                                    'chatDropChannelIds',
+                                    (s.chatDropChannelIds || []).filter((x) => x !== id)
+                                  )
+                                }
+                                className="hover:text-red-500 transition cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[var(--pf-muted)]">
+                        No channels selected yet — search below to add channels.
+                      </p>
+                    )}
+
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-[var(--pf-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={dropChannelQuery}
+                        onFocus={() => setDropChannelMenuOpen(true)}
+                        onBlur={() => setDropChannelMenuOpen(false)}
+                        onChange={(e) => {
+                          setDropChannelQuery(e.target.value);
+                          setDropChannelMenuOpen(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setDropChannelMenuOpen(false);
+                          }
+                        }}
+                        placeholder="Search channels to add..."
+                        className="pf-input w-full pl-8 pr-3 py-1.5 text-sm"
+                      />
+                      {dropChannelMenuOpen && (() => {
+                        const selectedSet = new Set(s.chatDropChannelIds || []);
+                        const q = dropChannelQuery.trim().toLowerCase();
+                        const matching = data.channels.filter(
+                          (ch) => !selectedSet.has(ch.id) && (q === '' || ch.name.toLowerCase().includes(q))
+                        );
+                        const visible = matching.slice(0, 50);
+                        return (
+                          <div className="absolute z-20 left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] shadow-lg divide-y divide-[var(--pf-border)]/50">
+                            {visible.length === 0 ? (
+                              <div className="px-3 py-2 text-xs text-[var(--pf-muted)]">
+                                {data.channels.length === selectedSet.size
+                                  ? 'All text channels selected'
+                                  : 'No matching channels'}
+                              </div>
+                            ) : (
+                              <>
+                                {visible.map((ch) => (
+                                  <button
+                                    key={ch.id}
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => {
+                                      updateField('chatDropChannelIds', [...(s.chatDropChannelIds || []), ch.id]);
+                                      setDropChannelQuery('');
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-xs hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 flex items-center justify-between gap-2 cursor-pointer"
+                                  >
+                                    <span className="truncate font-medium">#{ch.name}</span>
+                                    <Plus className="w-3.5 h-3.5 shrink-0 text-[var(--pf-muted)]" />
+                                  </button>
+                                ))}
+                                {matching.length > visible.length && (
+                                  <div className="px-3 py-1.5 text-[11px] text-[var(--pf-muted)] bg-[var(--pf-card-alt)]">
+                                    Showing first {visible.length} of {matching.length} matches — keep typing to narrow
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    <p className="text-[11px] text-[var(--pf-muted)]">
+                      Drops will only spawn in the channels listed above.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Drop Mode</label>
+                      <select
+                        value={s.chatDropMode || 'mixed'}
+                        onChange={(e) => updateField('chatDropMode', e.target.value)}
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      >
+                        <option value="mixed">Mixed (50/50 Quick Claim &amp; Flash Challenge)</option>
+                        <option value="quick_claim">Quick Claim (Fast Button Click)</option>
+                        <option value="flash_challenge">Flash Challenge (Math Trivia)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Message Threshold</label>
+                      <input
+                        type="number"
+                        min="5"
+                        max="200"
+                        value={s.chatDropMessageThreshold ?? 20}
+                        onChange={(e) =>
+                          updateField('chatDropMessageThreshold', parseInt(e.target.value, 10) || 0)
+                        }
+                        onBlur={() =>
+                          updateField(
+                            'chatDropMessageThreshold',
+                            Math.min(200, Math.max(5, Number(s.chatDropMessageThreshold) || 20))
+                          )
+                        }
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      />
+                      <p className="text-[10px] text-[var(--pf-muted)] mt-0.5">Messages in 10m window (min 5).</p>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Channel Cooldown (min)</label>
+                      <input
+                        type="number"
+                        min="5"
+                        max="240"
+                        value={s.chatDropCooldownMinutes ?? 30}
+                        onChange={(e) =>
+                          updateField('chatDropCooldownMinutes', parseInt(e.target.value, 10) || 0)
+                        }
+                        onBlur={() =>
+                          updateField(
+                            'chatDropCooldownMinutes',
+                            Math.min(240, Math.max(5, Number(s.chatDropCooldownMinutes) || 30))
+                          )
+                        }
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Min Reward</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={s.chatDropRewardMin ?? 15}
+                        onChange={(e) =>
+                          updateField('chatDropRewardMin', parseFloat(e.target.value) || 0)
+                        }
+                        onBlur={() =>
+                          updateField('chatDropRewardMin', Math.max(1, Number(s.chatDropRewardMin) || 15))
+                        }
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Max Reward</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={s.chatDropRewardMax ?? 45}
+                        onChange={(e) =>
+                          updateField('chatDropRewardMax', parseFloat(e.target.value) || 0)
+                        }
+                        onBlur={() =>
+                          updateField('chatDropRewardMax', Math.max(1, Number(s.chatDropRewardMax) || 45))
+                        }
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Quick Claim Winners</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="3"
+                        value={s.chatDropMaxClaims ?? 1}
+                        onChange={(e) =>
+                          updateField('chatDropMaxClaims', parseInt(e.target.value, 10) || 0)
+                        }
+                        onBlur={() =>
+                          updateField(
+                            'chatDropMaxClaims',
+                            Math.min(3, Math.max(1, Number(s.chatDropMaxClaims) || 1))
+                          )
+                        }
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      />
+                      <p className="text-[10px] text-[var(--pf-muted)] mt-0.5">1–3 claims per Quick Claim drop.</p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--pf-border)]">
+                    <span className="text-[11px] text-[var(--pf-muted)]">
+                      Test sends a live drop to {(s.chatDropChannelIds || [])[0] ? 'your first selected drop channel' : s.betChannelId ? 'your default betting channel' : 'a selected channel'}.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={testingDrop || (!(s.chatDropChannelIds || []).length && !s.betChannelId)}
+                      onClick={() => void handleSendTestDrop((s.chatDropChannelIds || [])[0] || s.betChannelId, s.chatDropMode)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--pf-border)] bg-[var(--pf-card)] hover:border-primary-500 disabled:opacity-50 text-xs font-semibold px-3 py-1.5 transition cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-primary-500" />
+                      {testingDrop ? 'Sending Test...' : 'Send Test Drop'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1041,7 +1694,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                   {members.map((m) => (
                     <option key={m.discordId} value={m.discordId}>
                       {m.username}
-                      {m.points !== undefined ? ` (${m.points.toLocaleString()} pts)` : ''}
+                      {m.points !== undefined ? ` (${formatCurrency(m.points, s)})` : ''}
                     </option>
                   ))}
                 </select>
@@ -1170,18 +1823,239 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                 ))}
               </div>
             </div>
+
+            {/* Custom Server Cards [Pro] */}
+            <div className="pt-4 border-t border-[var(--pf-border)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                    Custom Server Cards [Pro]
+                  </div>
+                  <p className="text-xs text-[var(--pf-muted)] mt-0.5">
+                    Create up to {customCardsMax} custom server cards ({customCards.length}/{customCardsMax}) mixed into /draw-card by Rarity &amp; Weight.
+                  </p>
+                </div>
+                {s.premiumEnabled ? (
+                  <button
+                    type="button"
+                    disabled={customCards.length >= customCardsMax && editingCustomCardId === null}
+                    onClick={() => {
+                      if (showCustomCardForm) {
+                        resetCustomCardForm();
+                      } else {
+                        setShowCustomCardForm(true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 disabled:opacity-45 text-white text-xs font-semibold px-3 py-1.5 transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {showCustomCardForm ? 'Cancel' : 'New Custom Card'}
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400">
+                    <Lock className="w-3.5 h-3.5" /> Pro Feature
+                  </span>
+                )}
+              </div>
+
+              {s.premiumEnabled && showCustomCardForm && (
+                <div className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3.5 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Card Name</label>
+                      <input
+                        maxLength={80}
+                        value={ccName}
+                        onChange={(e) => setCcName(e.target.value)}
+                        placeholder="e.g. Commish Tax"
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Rarity</label>
+                      <select
+                        value={ccRarity}
+                        onChange={(e) => setCcRarity(e.target.value)}
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      >
+                        <option value="Common">Common</option>
+                        <option value="Uncommon">Uncommon</option>
+                        <option value="Rare">Rare</option>
+                        <option value="Epic">Epic</option>
+                        <option value="Mythic">Mythic</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="text-xs font-medium block mb-1">Card Text / Description</label>
+                      <input
+                        maxLength={280}
+                        value={ccDesc}
+                        onChange={(e) => setCcDesc(e.target.value)}
+                        placeholder="What this card does or says when drawn..."
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Effect Template</label>
+                      <select
+                        value={ccEffectType}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setCcEffectType(next);
+                          if (next === 'pool_slice') setCcEffectValue('10');
+                          else if (next === 'flavor_only') setCcEffectValue('0');
+                          else if (ccEffectValue === '0') setCcEffectValue('50');
+                        }}
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      >
+                        <option value="gain_points">Instant Point Gain (+X pts)</option>
+                        <option value="lose_points_pool">Instant Point Loss to Pool (-X pts)</option>
+                        <option value="steal_random">Steal X pts from Random Member</option>
+                        <option value="gift_random">Gift X pts to Random Member</option>
+                        <option value="pool_slice">Pool Jackpot Slice (5%–25% of Pool)</option>
+                        <option value="flavor_only">Pure Flavor / Meme Card (0 pts)</option>
+                      </select>
+                    </div>
+                    {ccEffectType !== 'flavor_only' && (
+                      <div>
+                        <label className="text-xs font-medium block mb-1">
+                          {ccEffectType === 'pool_slice' ? 'Pool Percentage (5–25%)' : 'Point Amount (1–5,000)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={ccEffectType === 'pool_slice' ? 5 : 1}
+                          max={ccEffectType === 'pool_slice' ? 25 : 5000}
+                          step="1"
+                          value={ccEffectValue}
+                          onChange={(e) => setCcEffectValue(e.target.value)}
+                          className="pf-input w-full px-3 py-1.5 text-sm"
+                        />
+                      </div>
+                    )}
+                    <div>
+                      <label className="text-xs font-medium block mb-1">Flavor Quote (Optional)</label>
+                      <input
+                        maxLength={220}
+                        value={ccFlavor}
+                        onChange={(e) => setCcFlavor(e.target.value)}
+                        placeholder="Optional footer quote"
+                        className="pf-input w-full px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 items-end">
+                      <div>
+                        <label className="text-xs font-medium block mb-1">Draw Weight (1–100)</label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="100"
+                          value={ccWeight}
+                          onChange={(e) => setCcWeight(e.target.value)}
+                          className="pf-input w-full px-3 py-1.5 text-sm"
+                        />
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-xs font-medium pb-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={ccEnabled}
+                          onChange={(e) => setCcEnabled(e.target.checked)}
+                        />
+                        Enabled
+                      </label>
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={resetCustomCardForm}
+                      className="px-3 py-1.5 rounded border border-[var(--pf-border)] text-xs font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveCustomCard()}
+                      disabled={savingCustomCard}
+                      className="px-3.5 py-1.5 rounded bg-primary-500 hover:bg-primary-600 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {savingCustomCard ? 'Saving...' : editingCustomCardId ? 'Update Card' : 'Create Card'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {customCards.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {customCards.map((cc) => (
+                    <div
+                      key={cc.id}
+                      className="rounded-md border border-[var(--pf-border)] bg-[var(--pf-card-alt)] p-3 flex items-start justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold" style={{ color: cc.rarityColor }}>
+                            {cc.rarityIcon} {cc.name}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--pf-card)] border border-[var(--pf-border)] text-[10px] font-semibold">
+                            {cc.rarity}
+                          </span>
+                          {!cc.enabled && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-500/20 text-[10px]">Paused</span>
+                          )}
+                        </div>
+                        <p className="text-[var(--pf-muted)] leading-snug">{cc.description}</p>
+                        <div className="text-[10px] text-[var(--pf-muted)] font-mono">
+                          {cc.effectType} {cc.effectType !== 'flavor_only' ? `(${cc.effectValue}${cc.effectType === 'pool_slice' ? '%' : ' pts'})` : ''} · weight {cc.weight}
+                        </div>
+                      </div>
+                      {s.premiumEnabled && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCustomCardId(cc.id);
+                              setCcName(cc.name);
+                              setCcDesc(cc.description);
+                              setCcFlavor(cc.flavorText || '');
+                              setCcRarity(cc.rarity);
+                              setCcEffectType(cc.effectType);
+                              setCcEffectValue(String(cc.effectValue));
+                              setCcWeight(String(cc.weight));
+                              setCcEnabled(cc.enabled);
+                              setShowCustomCardForm(true);
+                            }}
+                            className="p-1 rounded hover:text-primary-500 cursor-pointer"
+                            title="Edit custom card"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCustomCard(cc)}
+                            className="p-1 rounded hover:text-red-500 cursor-pointer"
+                            title="Delete custom card"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
-        {/* Movie Club: Watchlist Configuration */}
+        {/* Clubs & Watchlist Configuration */}
         {subTab === 'movieclub' && (
           <div className="pf-card p-5 space-y-4">
-            <div className="pf-micro text-primary-400">Watchlist Configuration</div>
+            <div className="pf-micro text-primary-400">Clubs &amp; Watchlist Configuration</div>
             <label className="flex items-start justify-between gap-3 text-sm cursor-pointer">
               <div>
                 <div className="font-medium">Enable Watchlist Module</div>
                 <div className="text-xs text-[var(--pf-muted)]">
-                  Turns on shared server watchlists, wheel spins, polls, and title ratings.
+                  Turns on shared server clubs, watchlists, wheel spins, polls, and title ratings.
                 </div>
               </div>
               <input
@@ -1191,6 +2065,19 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                 onChange={(e) => updateField('watchlistExpansion', e.target.checked)}
               />
             </label>
+            <div>
+              <label className="text-xs font-medium block mb-1">Custom Club Name (Optional)</label>
+              <input
+                maxLength={48}
+                placeholder="Watchlist"
+                value={s.watchlistClubName || ''}
+                onChange={(e) => updateField('watchlistClubName', e.target.value)}
+                className="pf-input w-full max-w-md px-3 py-1.5 text-sm"
+              />
+              <p className="text-[11px] text-[var(--pf-muted)] mt-1">
+                Shown in the navigation sidebar and overview instead of &quot;Watchlist&quot; (up to 48 characters). Discord /watchlist commands stay the same.
+              </p>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label className="text-xs font-medium block mb-1">Streaming Region (2-letter ISO)</label>
@@ -1474,7 +2361,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                               → Winner:{' '}
                               <strong className="text-[var(--pf-text)]">{alert.winningOptionName}</strong>
                               {alert.straightPayoutWon > 0 && (
-                                <> • Won <strong className="text-red-600 dark:text-red-400 font-mono">{alert.straightPayoutWon.toLocaleString()} pts</strong> straight</>
+                                <> • Won <strong className="text-red-600 dark:text-red-400 font-mono">{formatCurrency(alert.straightPayoutWon, s)}</strong> straight</>
                               )}
                               {alert.winningParlayCount > 0 && (
                                 <> • <strong className="text-red-600 dark:text-red-400">{alert.winningParlayCount} winning parlay leg{alert.winningParlayCount === 1 ? '' : 's'}</strong></>
@@ -1839,6 +2726,7 @@ export const SettingsTab: React.FC<Props> = ({ guildId, guildName, onSettingsSav
                       Schedule: {formatScheduleSummary(l)}
                       {l.NextSpinAt ? ` • Next: ${new Date(l.NextSpinAt).toLocaleString()}` : ''}
                       {l.AutoCreateThread ? ` • Thread: Auto${l.ThreadSpoiler ? ' (Spoiler)' : ''}` : ''}
+                      {l.SpinRiggingEnabled ? ` • Wheel Boosts: ON (max ${l.MaxWeightPerItem ?? 5}x)` : ''}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">

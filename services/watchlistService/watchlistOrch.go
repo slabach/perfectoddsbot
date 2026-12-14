@@ -8,6 +8,7 @@ import (
 	"perfectOddsBot/services/common"
 	"perfectOddsBot/services/extService"
 	"perfectOddsBot/services/guildService"
+	"perfectOddsBot/services/i18n"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -21,8 +22,8 @@ const (
 	DefaultWebPortalURL   = "https://bot.perfectfall.com"
 )
 
-// mediaProvider lets tests swap out the TMDB client cleanly.
-var mediaProvider extService.MediaProvider = extService.DefaultTMDBClient()
+// mediaProvider routes movies/TV to TMDB and books to Open Library + Google Books.
+var mediaProvider extService.MediaProvider = extService.DefaultCompositeProvider()
 
 func SetMediaProvider(p extService.MediaProvider) {
 	if p != nil {
@@ -32,7 +33,7 @@ func SetMediaProvider(p extService.MediaProvider) {
 
 func GetMediaProvider() extService.MediaProvider {
 	if mediaProvider == nil {
-		mediaProvider = extService.DefaultTMDBClient()
+		mediaProvider = extService.DefaultCompositeProvider()
 	}
 	return mediaProvider
 }
@@ -72,6 +73,10 @@ func HandleWatchlistCommand(s *discordgo.Session, i *discordgo.InteractionCreate
 		handleTag(s, i, db, guild, sub.Options)
 	case "spin":
 		handleSpin(s, i, db, guild, sub.Options)
+	case "boost":
+		handleBoost(s, i, db, guild, sub.Options)
+	case "progress":
+		handleReadingProgress(s, i, db, guild, sub.Options)
 	case "poll":
 		handlePoll(s, i, db, guild, sub.Options)
 	case "rate":
@@ -85,7 +90,7 @@ func HandleWatchlistCommand(s *discordgo.Session, i *discordgo.InteractionCreate
 	case "settings":
 		handleSettings(s, i, db, guild, sub.Options)
 	case "config":
-		HandleConfigPortalLink(s, i)
+		HandleConfigPortalLinkWithDB(s, i, db)
 	default:
 		respondEphemeral(s, i, fmt.Sprintf("Unknown watchlist subcommand: `%s`.", sub.Name))
 	}
@@ -100,13 +105,29 @@ func resolvePortalURL() string {
 }
 
 func HandleConfigPortalLink(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	HandleConfigPortalLinkWithDB(s, i, nil)
+}
+
+func HandleConfigPortalLinkWithDB(s *discordgo.Session, i *discordgo.InteractionCreate, db *gorm.DB) {
+	var guildPtr *models.Guild
+	if db != nil && i != nil && i.GuildID != "" {
+		var g models.Guild
+		if err := db.Where("guild_id = ?", i.GuildID).First(&g).Error; err == nil {
+			guildPtr = &g
+		}
+	}
+	loc := i18n.InteractionLocale(i, guildPtr)
 	portalURL := resolvePortalURL()
 	embed := &discordgo.MessageEmbed{
-		Title:       "⚙️ PerfectOddsBot Dashboard & Portal",
-		Description: "Manage your server's settings, economy, betting channel, subscribed team, cards, watchlists, automated wheel spins, spoiler discussion threads, and insights from the web portal — or launch **PerfectOddsBot** right inside Discord using the **Activities (App Launcher)** button.",
+		Title:       i18n.T(loc, "config.portal_title"),
+		Description: i18n.T(loc, "config.portal_desc"),
 		Color:       ColorPerfectFallOrange,
 	}
-	components := common.PortalLaunchButtons(portalURL)
+	components := common.PortalLaunchButtonsLocalized(
+		portalURL,
+		i18n.T(loc, "portal.launch_app"),
+		i18n.T(loc, "portal.open_web"),
+	)
 	_ = respondWithEmbed(s, i, embed, components, true)
 }
 
