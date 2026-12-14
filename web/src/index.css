@@ -61,6 +61,7 @@
 }
 
 :root {
+  color-scheme: light;
   --pf-bg: #e5e7eb;
   --pf-card: #ffffff;
   --pf-card-alt: #f9fafb;
@@ -72,6 +73,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --pf-bg: #0b1224;
   --pf-card: #0c1733;
   --pf-card-alt: #0c1b45;

@@ -35,6 +35,7 @@ import {
 import { MAX_PARLAY_LEGS, calculateSinglePayout, formatAmericanOdds } from '../../utils/parlayMath';
 import { CurrencyConfig, formatCurrency } from '../../utils/currency';
 import { BetSlip, SlipReceipt } from '../BetSlip';
+import { DateTimePicker } from '../DateTimePicker';
 import { MyBetsPanel, TicketStatusFilter, TicketTypeFilter } from '../MyBetsPanel';
 import { useConfirm } from '../ConfirmDialog';
 import { useToast } from '../Toast';
@@ -1727,14 +1728,12 @@ export const BettingTab: React.FC<Props> = ({
                       />
                     )}
                     {customAutoLockPreset === 'datetime' && (
-                      <input
-                        type="datetime-local"
-                        required
+                      <DateTimePicker
                         value={customAutoLockDateTime}
-                        min={formatLocalDateTimeInput(new Date(Date.now() + 5 * 60 * 1000))}
-                        max={formatLocalDateTimeInput(new Date(Date.now() + 90 * 24 * 3600 * 1000))}
-                        onChange={(e) => setCustomAutoLockDateTime(e.target.value)}
-                        className="pf-input px-2.5 py-2 text-sm font-mono w-full sm:w-auto"
+                        onChange={setCustomAutoLockDateTime}
+                        minDate={new Date(Date.now() + 5 * 60 * 1000)}
+                        maxDate={new Date(Date.now() + 90 * 24 * 3600 * 1000)}
+                        className="w-full sm:w-64"
                       />
                     )}
                   </div>

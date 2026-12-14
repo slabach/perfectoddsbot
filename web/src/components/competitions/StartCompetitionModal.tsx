@@ -3,6 +3,7 @@ import { AlertTriangle, Calendar, ShieldAlert, Trophy, X } from 'lucide-react';
 import { apiFetch } from '../../api';
 import { GuildRolesResponse } from '../../types';
 import { CurrencyConfig, formatCurrency } from '../../utils/currency';
+import { DateTimePicker } from '../DateTimePicker';
 import { useToast } from '../Toast';
 
 interface Props {
@@ -199,12 +200,11 @@ export const StartCompetitionModal: React.FC<Props> = ({
                 </button>
               </div>
             </div>
-            <input
-              type="datetime-local"
-              required
+            <DateTimePicker
               value={endsAtLocal}
-              onChange={(e) => setEndsAtLocal(e.target.value)}
-              className="pf-input w-full px-3 py-2 text-sm"
+              onChange={setEndsAtLocal}
+              minDate={new Date(Date.now() + 60 * 1000)}
+              maxDate={new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)}
             />
           </div>
 
