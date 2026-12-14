@@ -107,7 +107,7 @@ func TestParlayBoard_62OpenBetsRespectsDiscordLimits(t *testing.T) {
 
 	portalRow := data.Components[3].(discordgo.ActionsRow)
 	linkBtn := portalRow.Components[1].(discordgo.Button)
-	if linkBtn.Style != discordgo.LinkButton || !strings.Contains(linkBtn.URL, "guild=1308644853676118127&tab=betting") {
+	if linkBtn.Style != discordgo.LinkButton || !strings.HasSuffix(linkBtn.URL, "/servers/1308644853676118127/betting") {
 		t.Errorf("unexpected portal link button: %+v", linkBtn)
 	}
 }

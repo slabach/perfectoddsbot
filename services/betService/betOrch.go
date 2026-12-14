@@ -508,7 +508,7 @@ func CreateCustomBet(s *discordgo.Session, i *discordgo.InteractionCreate, db *g
 		}
 	}
 	if !canCreateNaturally && !usingCustomBetPass {
-		portalURL := fmt.Sprintf("%s/?guild=%s&tab=settings", common.ResolveWebPortalURL(), i.GuildID)
+		portalURL := fmt.Sprintf("%s/servers/%s/settings", common.ResolveWebPortalURL(), i.GuildID)
 		err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{

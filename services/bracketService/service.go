@@ -1085,6 +1085,20 @@ func openSingleSportsMatchBet(
 	return !alreadyExisted, nil
 }
 
+func resolveBracketBetChannel(guild *models.Guild, bracket *models.Bracket) (string, error) {
+	if guild != nil {
+		if ch := strings.TrimSpace(guild.BetChannelID); ch != "" {
+			return ch, nil
+		}
+	}
+	if bracket != nil {
+		if ch := strings.TrimSpace(bracket.ChannelID); ch != "" {
+			return ch, nil
+		}
+	}
+	return "", errors.New("no betting or announcement channel configured for this server")
+}
+
 func OpenMatchupBet(
 	s *discordgo.Session,
 	db *gorm.DB,
@@ -1186,9 +1200,9 @@ func OpenMatchupBet(
 		return nil, errors.New("odds must be valid American odds (<= -100 or >= +100)")
 	}
 
-	channelID := bracket.ChannelID
-	if channelID == "" {
-		channelID = guild.BetChannelID
+	channelID, chErr := resolveBracketBetChannel(guild, &bracket)
+	if chErr != nil {
+		return nil, chErr
 	}
 
 	desc := truncateStr(fmt.Sprintf("%s (%s): #%d %s vs #%d %s",
@@ -1393,9 +1407,9 @@ func OpenFuturesBet(
 			})
 		}
 
-		channelID := bracket.ChannelID
-		if channelID == "" {
-			channelID = guild.BetChannelID
+		channelID, err := resolveBracketBetChannel(guild, &bracket)
+		if err != nil {
+			return err
 		}
 		var actorPtr *string
 		if actorID != "" {

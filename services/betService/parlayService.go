@@ -648,7 +648,7 @@ func buildParlayBoardResponseData(
 	components = append(components, discordgo.ActionsRow{Components: navButtons})
 
 	// Row 3: Cancel + Deep link to Web Portal Sportsbook
-	portalURL := fmt.Sprintf("%s/?guild=%s&tab=betting", common.ResolveWebPortalURL(), sess.GuildID)
+	portalURL := fmt.Sprintf("%s/servers/%s/betting", common.ResolveWebPortalURL(), sess.GuildID)
 	components = append(components, discordgo.ActionsRow{
 		Components: []discordgo.MessageComponent{
 			discordgo.Button{

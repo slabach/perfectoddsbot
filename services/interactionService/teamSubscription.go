@@ -254,7 +254,7 @@ func resolveTeamOption(teams []extService.SportTeamOption, query string) (*extSe
 }
 
 func subscriptionSettingsPortalComponents(guildID string) []discordgo.MessageComponent {
-	portalURL := fmt.Sprintf("%s/?guild=%s&tab=settings", common.ResolveWebPortalURL(), guildID)
+	portalURL := fmt.Sprintf("%s/servers/%s/settings", common.ResolveWebPortalURL(), guildID)
 	return common.PortalLaunchButtons(portalURL)
 }
 

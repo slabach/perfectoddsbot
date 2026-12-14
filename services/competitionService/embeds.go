@@ -12,7 +12,7 @@ import (
 )
 
 func buildLeaderboardLinkComponents(guildID string, locale string) []discordgo.MessageComponent {
-	portalURL := fmt.Sprintf("%s/?guild=%s&tab=leaderboard", common.ResolveWebPortalURL(), guildID)
+	portalURL := fmt.Sprintf("%s/servers/%s/leaderboard", common.ResolveWebPortalURL(), guildID)
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{

@@ -33,8 +33,11 @@ func bracketStatusLabel(loc string, b models.Bracket) string {
 	}
 }
 
-func bracketPortalButtons(loc, guildID string) []discordgo.MessageComponent {
-	portalURL := fmt.Sprintf("%s/?guild=%s&tab=brackets", common.ResolveWebPortalURL(), guildID)
+func bracketPortalButtons(loc, guildID string, bracketID uint) []discordgo.MessageComponent {
+	portalURL := fmt.Sprintf("%s/servers/%s/brackets", common.ResolveWebPortalURL(), guildID)
+	if bracketID > 0 {
+		portalURL = fmt.Sprintf("%s/%d", portalURL, bracketID)
+	}
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
@@ -87,7 +90,7 @@ func postBracketCreatedEmbed(s *discordgo.Session, guild *models.Guild, b *model
 	}
 	_, _ = s.ChannelMessageSendComplex(b.ChannelID, &discordgo.MessageSend{
 		Embeds:     []*discordgo.MessageEmbed{embed},
-		Components: bracketPortalButtons(loc, guild.GuildID),
+		Components: bracketPortalButtons(loc, guild.GuildID, b.ID),
 	})
 }
 
@@ -272,7 +275,7 @@ func postBracketChampionEmbed(
 	}
 	_, _ = s.ChannelMessageSendComplex(b.ChannelID, &discordgo.MessageSend{
 		Embeds:     []*discordgo.MessageEmbed{embed},
-		Components: bracketPortalButtons(loc, guild.GuildID),
+		Components: bracketPortalButtons(loc, guild.GuildID, b.ID),
 	})
 }
 
@@ -419,7 +422,7 @@ func handleBracketViewCommand(s *discordgo.Session, i *discordgo.InteractionCrea
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
 			Data: &discordgo.InteractionResponseData{
 				Embeds:     []*discordgo.MessageEmbed{embed},
-				Components: bracketPortalButtons(loc, guild.GuildID),
+				Components: bracketPortalButtons(loc, guild.GuildID, 0),
 				Flags:      discordgo.MessageFlagsEphemeral,
 			},
 		})
@@ -512,7 +515,7 @@ func handleBracketViewCommand(s *discordgo.Session, i *discordgo.InteractionCrea
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Embeds:     []*discordgo.MessageEmbed{embed},
-			Components: bracketPortalButtons(loc, guild.GuildID),
+			Components: bracketPortalButtons(loc, guild.GuildID, b.ID),
 			Flags:      discordgo.MessageFlagsEphemeral,
 		},
 	})

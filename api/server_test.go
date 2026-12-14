@@ -2206,6 +2206,64 @@ func TestSPAHeadersAndRouting(t *testing.T) {
 	}
 }
 
+func TestPortalAppRoutes(t *testing.T) {
+	router := newTestSPARouter(nil)
+
+	allowedRoutes := []string{
+		"/servers",
+		"/servers/123456",
+		"/servers/123456/overview",
+		"/servers/123456/activity",
+		"/servers/123456/betting",
+		"/servers/123456/leaderboard",
+		"/servers/123456/cards",
+		"/servers/123456/store",
+		"/servers/123456/brackets",
+		"/servers/123456/brackets/42",
+		"/servers/123456/watchlist",
+		"/servers/123456/watchlist/polls",
+		"/servers/123456/watchlist/insights",
+		"/servers/123456/settings",
+		"/servers/123456/bot-info",
+		"/betting",
+		"/polls",
+		"/insights",
+		"/watchlist/polls",
+		"/watchlist/insights",
+		"/brackets/42",
+	}
+	for _, route := range allowedRoutes {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", route, rec.Code)
+			continue
+		}
+		if xrt := rec.Header().Get("X-Robots-Tag"); xrt != "noindex, nofollow" {
+			t.Errorf("GET %s X-Robots-Tag = %q, want noindex, nofollow", route, xrt)
+		}
+		if !strings.Contains(rec.Body.String(), `<meta name="robots" content="noindex, nofollow" />`) {
+			t.Errorf("GET %s missing noindex meta tag", route)
+		}
+	}
+
+	rejectedRoutes := []string{
+		"/does-not-exist",
+		"/servers/123456/not-a-tab",
+		"/servers/123456/brackets/notanumber",
+		"/servers/123456/watchlist/other",
+		"/brackets/abc",
+		"/watchlist/other",
+	}
+	for _, route := range rejectedRoutes {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", route, rec.Code)
+		}
+	}
+}
+
 func TestShareRouteDynamicOGAndNoIndex(t *testing.T) {
 	t.Run("valid share token injects escaped guild OG tags and noindex", func(t *testing.T) {
 		db, mock, cleanup := openAPITestMockDB(t)

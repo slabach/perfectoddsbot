@@ -2,8 +2,11 @@ package bracketService
 
 import (
 	"perfectOddsBot/models"
+	"perfectOddsBot/services/common"
+	"strings"
 	"testing"
 
+	"github.com/bwmarrin/discordgo"
 	"gorm.io/gorm"
 )
 
@@ -148,5 +151,55 @@ func TestSuggestedOddsAndChallengeScoring(t *testing.T) {
 	score, correct, maxPos := ScoreChallengePicks(picks, matches, entrants, 2)
 	if score != 1 || correct != 1 || maxPos != 3 {
 		t.Fatalf("got score=%d correct=%d maxPos=%d, want 1/1/3", score, correct, maxPos)
+	}
+}
+
+func TestResolveBracketBetChannel(t *testing.T) {
+	// Always prefers guild.BetChannelID even when bracket.ChannelID (announcements) is set
+	g := &models.Guild{BetChannelID: "bet-chan-1"}
+	b := &models.Bracket{ChannelID: "announce-chan-1"}
+	ch, err := resolveBracketBetChannel(g, b)
+	if err != nil || ch != "bet-chan-1" {
+		t.Fatalf("expected bet-chan-1, got ch=%q err=%v", ch, err)
+	}
+
+	// Falls back to bracket.ChannelID if BetChannelID is empty
+	gNoBet := &models.Guild{BetChannelID: ""}
+	ch, err = resolveBracketBetChannel(gNoBet, b)
+	if err != nil || ch != "announce-chan-1" {
+		t.Fatalf("expected fallback announce-chan-1, got ch=%q err=%v", ch, err)
+	}
+
+	// Returns error if neither channel is configured
+	if _, err := resolveBracketBetChannel(&models.Guild{}, &models.Bracket{}); err == nil {
+		t.Fatal("expected error when neither BetChannelID nor bracket.ChannelID is set")
+	}
+}
+
+func TestBracketPortalButtonsDeepLink(t *testing.T) {
+	rows := bracketPortalButtons("en", "123456", 42)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 action row, got %d", len(rows))
+	}
+	row := rows[0].(discordgo.ActionsRow)
+	if len(row.Components) != 2 {
+		t.Fatalf("expected 2 buttons, got %d", len(row.Components))
+	}
+	launchBtn := row.Components[0].(discordgo.Button)
+	if launchBtn.CustomID != common.LaunchActivityCustomID {
+		t.Fatalf("expected launch CustomID %q, got %q", common.LaunchActivityCustomID, launchBtn.CustomID)
+	}
+	portalBtn := row.Components[1].(discordgo.Button)
+	if !strings.HasSuffix(portalBtn.URL, "/servers/123456/brackets/42") {
+		t.Fatalf("expected portal URL to end with /servers/123456/brackets/42, got %q", portalBtn.URL)
+	}
+
+	emptyRows := bracketPortalButtons("en", "123456", 0)
+	emptyPortalBtn := emptyRows[0].(discordgo.ActionsRow).Components[1].(discordgo.Button)
+	if strings.Contains(emptyPortalBtn.URL, "/brackets/") {
+		t.Fatalf("expected no bracket ID suffix when bracketID=0, got %q", emptyPortalBtn.URL)
+	}
+	if !strings.HasSuffix(emptyPortalBtn.URL, "/servers/123456/brackets") {
+		t.Fatalf("expected portal URL to end with /servers/123456/brackets, got %q", emptyPortalBtn.URL)
 	}
 }

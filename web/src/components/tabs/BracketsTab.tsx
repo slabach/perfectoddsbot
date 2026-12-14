@@ -45,6 +45,8 @@ interface Props {
   guildId: string;
   isAdmin: boolean;
   overview: GuildOverview;
+  routeBracketId?: number | null;
+  onSelectedBracketChange?: (bracketId: number | null, historyMode: 'push' | 'replace') => void;
   onBalanceUpdated?: () => void;
   onOpenBetting?: () => void;
 }
@@ -111,6 +113,8 @@ export const BracketsTab: React.FC<Props> = ({
   guildId,
   isAdmin,
   overview,
+  routeBracketId,
+  onSelectedBracketChange,
   onBalanceUpdated,
   onOpenBetting,
 }) => {
@@ -180,27 +184,42 @@ export const BracketsTab: React.FC<Props> = ({
 
   // Bracket Challenge Picks state
   const [challengePicks, setChallengePicks] = useState<Record<string, number>>({});
+  const [loadedGuildId, setLoadedGuildId] = useState<string | null>(null);
   const detailReqIdRef = useRef(0);
+  const listReqIdRef = useRef(0);
+  const routeBracketIdRef = useRef<number | null>(routeBracketId ?? null);
+  routeBracketIdRef.current = routeBracketId ?? null;
+  const onSelectedBracketChangeRef = useRef(onSelectedBracketChange);
+  onSelectedBracketChangeRef.current = onSelectedBracketChange;
 
   const loadList = useCallback(
     async (preferredId?: number | null) => {
+      const reqId = ++listReqIdRef.current;
       setLoadingList(true);
       try {
         const res = await apiFetch<{ brackets: BracketSummaryDTO[] }>(
           `/api/guilds/${guildId}/brackets`
         );
+        if (reqId !== listReqIdRef.current) return;
         const rows = res.brackets || [];
         setBrackets(rows);
-        setSelectedBracketId((prev) => {
-          const target = preferredId ?? prev;
-          if (target && rows.some((b) => b.id === target)) return target;
+        setLoadedGuildId(guildId);
+        let resolved: number | null = null;
+        if (preferredId && rows.some((b) => b.id === preferredId)) {
+          resolved = preferredId;
+        } else {
           const activeOrOpen = rows.find((b) => b.status === 'active' || b.status === 'open');
-          return activeOrOpen ? activeOrOpen.id : rows[0]?.id ?? null;
-        });
+          resolved = activeOrOpen ? activeOrOpen.id : rows[0]?.id ?? null;
+        }
+        setSelectedBracketId(resolved);
+        onSelectedBracketChangeRef.current?.(resolved, 'replace');
       } catch (err: any) {
+        if (reqId !== listReqIdRef.current) return;
         toast.error(err?.message || 'Failed to load brackets');
       } finally {
-        setLoadingList(false);
+        if (reqId === listReqIdRef.current) {
+          setLoadingList(false);
+        }
       }
     },
     [guildId, toast]
@@ -230,12 +249,34 @@ export const BracketsTab: React.FC<Props> = ({
 
   useEffect(() => {
     detailReqIdRef.current++;
+    setLoadedGuildId(null);
+    setBrackets([]);
     setSelectedBracketId(null);
     setDetail(null);
     setMobileRoundFilter('all');
     setRegionFilter('all');
-    loadList(null);
+    loadList(routeBracketIdRef.current);
   }, [guildId, loadList]);
+
+  useEffect(() => {
+    if (loadingList || loadedGuildId !== guildId || routeBracketId === undefined) return;
+    if (routeBracketId === selectedBracketId) return;
+    if (routeBracketId && brackets.some((b) => b.id === routeBracketId)) {
+      setSelectedBracketId(routeBracketId);
+      setMobileRoundFilter('all');
+      return;
+    }
+    if (routeBracketId === null && brackets.length > 0) {
+      const activeOrOpen = brackets.find((b) => b.status === 'active' || b.status === 'open');
+      const defaultId = activeOrOpen ? activeOrOpen.id : brackets[0].id;
+      setSelectedBracketId(defaultId);
+      onSelectedBracketChangeRef.current?.(defaultId, 'replace');
+      return;
+    }
+    if (routeBracketId && !brackets.some((b) => b.id === routeBracketId)) {
+      onSelectedBracketChangeRef.current?.(selectedBracketId, 'replace');
+    }
+  }, [guildId, loadedGuildId, routeBracketId, loadingList, brackets, selectedBracketId]);
 
   useEffect(() => {
     if (selectedBracketId) {
@@ -535,6 +576,7 @@ export const BracketsTab: React.FC<Props> = ({
         setCreateTitle('');
         setCreateDesc('');
         setSelectedBracketId(created.bracket.id);
+        onSelectedBracketChangeRef.current?.(created.bracket.id, 'push');
         applyDetailUpdate(created);
         toast.success(`Launched "${created.bracket.title}"`);
       } catch (err: any) {
@@ -588,6 +630,7 @@ export const BracketsTab: React.FC<Props> = ({
       setDraftEntrants([]);
       setCreateChallengeEnabled(false);
       setSelectedBracketId(created.bracket.id);
+      onSelectedBracketChangeRef.current?.(created.bracket.id, 'push');
       applyDetailUpdate(created);
       toast.success(`Created "${created.bracket.title}"`);
     } catch (err: any) {
@@ -967,6 +1010,7 @@ export const BracketsTab: React.FC<Props> = ({
                   type="button"
                   onClick={() => {
                     setSelectedBracketId(b.id);
+                    onSelectedBracketChangeRef.current?.(b.id, 'push');
                     setMobileRoundFilter('all');
                   }}
                   className={`shrink-0 text-left px-3 py-2 rounded-lg border transition cursor-pointer min-w-[170px] max-w-[230px] ${

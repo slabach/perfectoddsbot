@@ -9,6 +9,7 @@ import (
 	"math"
 	"perfectOddsBot/models"
 	"perfectOddsBot/services/common"
+	"perfectOddsBot/services/i18n"
 	"sort"
 	"strings"
 	"sync"
@@ -1636,7 +1637,11 @@ func LaunchSportsBracketForGuild(
 			Color:       0xFF7346,
 			Footer:      &discordgo.MessageEmbedFooter{Text: fmt.Sprintf("Started by %s · /bracket", actorName)},
 		}
-		_, _ = s.ChannelMessageSendEmbed(channelID, embed)
+		loc := i18n.GuildLocale(guild)
+		_, _ = s.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
+			Embeds:     []*discordgo.MessageEmbed{embed},
+			Components: bracketPortalButtons(loc, guild.GuildID, bracket.ID),
+		})
 	}
 
 	return GetBracketDetail(db, guild.GuildID, bracket.ID, actorID)

@@ -45,6 +45,17 @@ import { ContactModal, SUPPORT_EMAIL } from './components/ContactModal';
 import { LandingLiveStats } from './components/LandingLiveStats';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
 import { useToast } from './components/Toast';
+import {
+  buildPortalPath,
+  consumePendingRoute,
+  ParsedPortalRoute,
+  parsePortalLocation,
+  PortalTabKey,
+  readLastGuildId,
+  savePendingRoute,
+  WatchlistSubTabKey,
+  writeLastGuildId,
+} from './utils/portalRoute';
 
 const PublicShareView = lazy(() =>
   import('./pages/PublicShareView').then((m) => ({ default: m.PublicShareView }))
@@ -83,19 +94,7 @@ const BotInfoTab = lazy(() =>
   import('./components/tabs/BotInfoTab').then((m) => ({ default: m.BotInfoTab }))
 );
 
-type TabKey =
-  | 'overview'
-  | 'watchlist'
-  | 'insights'
-  | 'polls'
-  | 'activity'
-  | 'betting'
-  | 'leaderboard'
-  | 'cards'
-  | 'store'
-  | 'brackets'
-  | 'settings'
-  | 'bot-info';
+type TabKey = PortalTabKey;
 
 type BackendStatus = 'loading' | 'ready' | 'unreachable';
 
@@ -183,7 +182,8 @@ const ConsoleApp: React.FC = () => {
   const [selectedGuildId, setSelectedGuildId] = useState<string | null>(null);
   const [overview, setOverview] = useState<GuildOverview | null>(null);
   const [tab, setTab] = useState<TabKey>('overview');
-  const [watchlistSubTab, setWatchlistSubTab] = useState<'lists' | 'polls' | 'insights'>('lists');
+  const [routeBracketId, setRouteBracketId] = useState<number | null>(null);
+  const [watchlistSubTab, setWatchlistSubTab] = useState<WatchlistSubTabKey>('lists');
   const [error, setError] = useState<string | null>(null);
   const [viewAsMember, setViewAsMember] = useState(false);
   const [showBotAdmin, setShowBotAdmin] = useState(() => !isDiscordActivity() && window.location.pathname === '/admin');
@@ -262,38 +262,227 @@ const ConsoleApp: React.FC = () => {
     return () => window.clearInterval(id);
   }, [backendStatus, auth, isBotAdmin, showBotAdmin, selectedGuildId]);
 
+  const syncUrl = useCallback(
+    (targetUrl: string, mode: 'push' | 'replace' = 'push') => {
+      if (inActivity) return;
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (currentUrl === targetUrl) return;
+      window.history[mode === 'push' ? 'pushState' : 'replaceState']({}, '', targetUrl);
+    },
+    [inActivity]
+  );
+
+  const navigateToServers = useCallback(
+    (mode: 'push' | 'replace' = 'push') => {
+      setShowBotAdmin(false);
+      setSelectedGuildId(null);
+      setRouteBracketId(null);
+      setProfileMenuOpen(false);
+      syncUrl('/servers', mode);
+    },
+    [syncUrl]
+  );
+
+  const navigateToGuild = useCallback(
+    (
+      guildId: string,
+      targetTab: TabKey = 'overview',
+      mode: 'push' | 'replace' = 'push',
+      subTab: WatchlistSubTabKey = 'lists',
+      bracketId: number | null = null
+    ) => {
+      const nextSubTab: WatchlistSubTabKey = targetTab === 'watchlist' ? subTab : 'lists';
+      const nextBracket = targetTab === 'brackets' ? bracketId : null;
+      setShowBotAdmin(false);
+      setSelectedGuildId(guildId);
+      writeLastGuildId(guildId);
+      setTab(targetTab);
+      setWatchlistSubTab(nextSubTab);
+      setRouteBracketId(nextBracket);
+      setProfileMenuOpen(false);
+      syncUrl(
+        buildPortalPath({
+          kind: 'guild',
+          guildId,
+          tab: targetTab,
+          watchlistSubTab: nextSubTab,
+          bracketId: nextBracket,
+        }),
+        mode
+      );
+    },
+    [syncUrl]
+  );
+
+  const navigateToTab = useCallback(
+    (targetTab: TabKey, mode: 'push' | 'replace' = 'push', subTab: WatchlistSubTabKey = 'lists') => {
+      if (!selectedGuildId) return;
+      const nextSubTab: WatchlistSubTabKey = targetTab === 'watchlist' ? subTab : 'lists';
+      const nextBracket = targetTab === 'brackets' ? routeBracketId : null;
+      setTab(targetTab);
+      setWatchlistSubTab(nextSubTab);
+      if (targetTab !== 'brackets') {
+        setRouteBracketId(null);
+      }
+      syncUrl(
+        buildPortalPath({
+          kind: 'guild',
+          guildId: selectedGuildId,
+          tab: targetTab,
+          watchlistSubTab: nextSubTab,
+          bracketId: nextBracket,
+        }),
+        mode
+      );
+    },
+    [selectedGuildId, routeBracketId, syncUrl]
+  );
+
+  const handleWatchlistSubTabChange = useCallback(
+    (subTab: WatchlistSubTabKey) => {
+      setWatchlistSubTab(subTab);
+      if (!selectedGuildId) return;
+      syncUrl(
+        buildPortalPath({
+          kind: 'guild',
+          guildId: selectedGuildId,
+          tab: 'watchlist',
+          watchlistSubTab: subTab,
+        }),
+        'push'
+      );
+    },
+    [selectedGuildId, syncUrl]
+  );
+
+  const handleSelectedBracketChange = useCallback(
+    (bracketId: number | null, historyMode: 'push' | 'replace') => {
+      setRouteBracketId(bracketId);
+      if (selectedGuildId && tab === 'brackets') {
+        syncUrl(
+          buildPortalPath({
+            kind: 'guild',
+            guildId: selectedGuildId,
+            tab: 'brackets',
+            bracketId,
+          }),
+          historyMode
+        );
+      }
+    },
+    [selectedGuildId, tab, syncUrl]
+  );
+
+  const applyResolvedRoute = useCallback(
+    (
+      route: ParsedPortalRoute,
+      mutualGuilds: MutualGuild[],
+      botAdmin: boolean,
+      historyMode: 'push' | 'replace' = 'replace'
+    ) => {
+      if (route.kind === 'admin') {
+        if (botAdmin) {
+          setSelectedGuildId(null);
+          setRouteBracketId(null);
+          setShowBotAdmin(true);
+          syncUrl('/admin', historyMode);
+        } else {
+          setShowBotAdmin(false);
+          setSelectedGuildId(null);
+          setRouteBracketId(null);
+          syncUrl('/servers', 'replace');
+        }
+        return;
+      }
+
+      if (route.kind === 'guild') {
+        if (mutualGuilds.some((g) => g.id === route.guildId)) {
+          navigateToGuild(
+            route.guildId,
+            route.tab,
+            historyMode,
+            route.watchlistSubTab,
+            route.bracketId
+          );
+        } else {
+          setShowBotAdmin(false);
+          setSelectedGuildId(null);
+          setRouteBracketId(null);
+          syncUrl('/servers', 'replace');
+        }
+        return;
+      }
+
+      if (route.kind === 'shorthand') {
+        const lastGuildId = readLastGuildId();
+        if (lastGuildId && mutualGuilds.some((g) => g.id === lastGuildId)) {
+          navigateToGuild(
+            lastGuildId,
+            route.tab,
+            'replace',
+            route.watchlistSubTab,
+            route.bracketId
+          );
+        } else {
+          setShowBotAdmin(false);
+          setSelectedGuildId(null);
+          setRouteBracketId(null);
+          syncUrl('/servers', 'replace');
+        }
+        return;
+      }
+
+      // 'servers' or 'root' when authenticated -> server picker at /servers
+      setShowBotAdmin(false);
+      setSelectedGuildId(null);
+      setRouteBracketId(null);
+      syncUrl('/servers', historyMode);
+    },
+    [navigateToGuild, syncUrl]
+  );
+
   const openBotAdmin = useCallback(() => {
     setSelectedGuildId(null);
+    setRouteBracketId(null);
     setShowBotAdmin(true);
     setProfileMenuOpen(false);
-    if (window.location.pathname !== '/admin') {
-      window.history.pushState({}, '', '/admin');
-    }
-  }, []);
+    syncUrl('/admin', 'push');
+  }, [syncUrl]);
 
   const closeBotAdmin = useCallback(() => {
     setShowBotAdmin(false);
-    if (window.location.pathname === '/admin') {
-      window.history.pushState({}, '', '/');
+    if (!inActivity && window.location.pathname === '/admin') {
+      syncUrl('/servers', 'push');
     }
-  }, []);
+  }, [inActivity, syncUrl]);
 
   useEffect(() => {
+    if (inActivity) return;
     const onPopState = () => {
-      setShowBotAdmin(window.location.pathname === '/admin');
+      const parsed = parsePortalLocation(window.location.pathname, window.location.search);
+      if (!auth?.authenticated) {
+        setShowBotAdmin(false);
+        setSelectedGuildId(null);
+        setRouteBracketId(null);
+        const authErr = new URLSearchParams(window.location.search).get('auth_error');
+        syncUrl(authErr ? `/?auth_error=${encodeURIComponent(authErr)}` : '/', 'replace');
+        return;
+      }
+      applyResolvedRoute(parsed, guilds, isBotAdmin, 'replace');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [inActivity, auth?.authenticated, guilds, isBotAdmin, applyResolvedRoute, syncUrl]);
 
   useEffect(() => {
+    if (inActivity) return;
     if (backendStatus === 'ready' && auth && !isBotAdmin && showBotAdmin) {
       setShowBotAdmin(false);
       if (window.location.pathname === '/admin') {
-        window.history.replaceState({}, '', '/');
+        syncUrl(auth.authenticated ? '/servers' : '/', 'replace');
       }
     }
-  }, [backendStatus, auth, isBotAdmin, showBotAdmin]);
+  }, [inActivity, backendStatus, auth, isBotAdmin, showBotAdmin, syncUrl]);
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -314,7 +503,6 @@ const ConsoleApp: React.FC = () => {
   }, [profileMenuOpen]);
 
   const authErrorParam = new URLSearchParams(window.location.search).get('auth_error');
-  const deepLinkAppliedRef = useRef(false);
 
   const checkSession = useCallback(async (manual = false) => {
     if (manual) setRetrying(true);
@@ -355,57 +543,43 @@ const ConsoleApp: React.FC = () => {
       }
       return;
     }
+    const initialRoute = parsePortalLocation(window.location.pathname, window.location.search);
     try {
       const res = await apiFetch<AuthState>('/api/me');
       writeSessionHint(Boolean(res.authenticated));
-      setAuth(res);
-      setBackendStatus('ready');
       setError(null);
-      if (res.authenticated) {
-        try {
-          const gRes = await apiFetch<{ guilds: MutualGuild[] }>('/api/guilds');
-          const mutualGuilds = gRes.guilds || [];
-          setGuilds(mutualGuilds);
-
-          // Apply deep link params (?guild=<id>&tab=<tabKey>) once after login/guild load
-          if (!deepLinkAppliedRef.current) {
-            deepLinkAppliedRef.current = true;
-            const params = new URLSearchParams(window.location.search);
-            const targetGuild = params.get('guild');
-            const targetTab = params.get('tab') as TabKey | null;
-            const validTabs: TabKey[] = [
-              'overview',
-              'watchlist',
-              'insights',
-              'polls',
-              'activity',
-              'betting',
-              'leaderboard',
-              'cards',
-              'store',
-              'brackets',
-              'settings',
-              'bot-info',
-            ];
-            if (targetGuild && mutualGuilds.some((g) => g.id === targetGuild)) {
-              setSelectedGuildId(targetGuild);
-              if (targetTab && validTabs.includes(targetTab)) {
-                if (targetTab === 'polls' || targetTab === 'insights') {
-                  setWatchlistSubTab(targetTab);
-                  setTab('watchlist');
-                } else {
-                  setTab(targetTab);
-                }
-              }
-              params.delete('guild');
-              params.delete('tab');
-              const nextQs = params.toString();
-              window.history.replaceState({}, '', `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}`);
-            }
-          }
-        } catch (e) {
-          setError(e instanceof Error ? e.message : 'Failed loading servers');
+      if (!res.authenticated) {
+        if (
+          initialRoute.kind === 'guild' ||
+          initialRoute.kind === 'shorthand' ||
+          initialRoute.kind === 'admin'
+        ) {
+          savePendingRoute(initialRoute);
         }
+        const authErr = new URLSearchParams(window.location.search).get('auth_error');
+        syncUrl(authErr ? `/?auth_error=${encodeURIComponent(authErr)}` : '/', 'replace');
+        setSelectedGuildId(null);
+        setShowBotAdmin(false);
+        setRouteBracketId(null);
+        setAuth(res);
+        setBackendStatus('ready');
+        return;
+      }
+
+      try {
+        const gRes = await apiFetch<{ guilds: MutualGuild[] }>('/api/guilds');
+        const mutualGuilds = gRes.guilds || [];
+        const pending = consumePendingRoute();
+        const targetRoute: ParsedPortalRoute =
+          initialRoute.kind !== 'root' ? initialRoute : pending ?? { kind: 'servers' };
+        setGuilds(mutualGuilds);
+        setAuth(res);
+        setBackendStatus('ready');
+        applyResolvedRoute(targetRoute, mutualGuilds, Boolean(res.isBotAdmin), 'replace');
+      } catch (e) {
+        setAuth(res);
+        setBackendStatus('ready');
+        setError(e instanceof Error ? e.message : 'Failed loading servers');
       }
     } catch {
       setBackendStatus('unreachable');
@@ -413,7 +587,7 @@ const ConsoleApp: React.FC = () => {
     } finally {
       if (manual) setRetrying(false);
     }
-  }, [inActivity]);
+  }, [inActivity, applyResolvedRoute, syncUrl]);
 
   useEffect(() => {
     void checkSession();
@@ -491,7 +665,7 @@ const ConsoleApp: React.FC = () => {
   }, [overview, effectiveIsAdmin]);
   const effectiveOverview = useMemo(
     () =>
-      overview
+      overview && selectedGuildId && overview.guild.id === selectedGuildId
         ? {
             ...overview,
             guild: {
@@ -501,31 +675,42 @@ const ConsoleApp: React.FC = () => {
             },
           }
         : null,
-    [overview, effectiveIsAdmin, viewAsMember]
+    [overview, selectedGuildId, effectiveIsAdmin, viewAsMember]
   );
 
   useEffect(() => {
-    if (!overview) return;
+    if (!overview || !selectedGuildId || overview.guild.id !== selectedGuildId) return;
     if (!overview.guild.isAdmin && viewAsMember) {
       setViewAsMember(false);
     }
-    if (
-      !overview.guild.watchlistExpansion &&
-      (tab === 'watchlist' || tab === 'insights' || tab === 'polls')
-    ) {
+    if (!overview.guild.watchlistExpansion && tab === 'watchlist') {
       setTab('overview');
+      setWatchlistSubTab('lists');
+      syncUrl(
+        buildPortalPath({ kind: 'guild', guildId: selectedGuildId, tab: 'overview' }),
+        'replace'
+      );
     } else if (!overview.guild.cardDrawingEnabled && tab === 'cards') {
       setTab('overview');
+      syncUrl(
+        buildPortalPath({ kind: 'guild', guildId: selectedGuildId, tab: 'overview' }),
+        'replace'
+      );
     } else if (tab === 'settings' && !effectiveIsAdmin) {
       setTab('overview');
+      syncUrl(
+        buildPortalPath({ kind: 'guild', guildId: selectedGuildId, tab: 'overview' }),
+        'replace'
+      );
     }
-  }, [overview, tab, effectiveIsAdmin, viewAsMember]);
+  }, [overview, selectedGuildId, tab, effectiveIsAdmin, viewAsMember, syncUrl]);
 
   const handleLogout = async () => {
     setProfileMenuOpen(false);
     setViewAsMember(false);
-    closeBotAdmin();
+    setShowBotAdmin(false);
     writeSessionHint(false);
+    writeLastGuildId(null);
     try {
       await apiFetch('/auth/logout', { method: 'POST' });
     } catch {
@@ -535,7 +720,9 @@ const ConsoleApp: React.FC = () => {
       setAuth({ authenticated: false, oauthConfigured: auth?.oauthConfigured ?? true });
       setGuilds([]);
       setSelectedGuildId(null);
+      setRouteBracketId(null);
       setOverview(null);
+      syncUrl('/', 'replace');
     }
   };
 
@@ -604,7 +791,7 @@ const ConsoleApp: React.FC = () => {
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {inMobileActivity && overview ? (
             <button
-              onClick={() => setTab('overview')}
+              onClick={() => navigateToTab('overview', 'push')}
               className="flex items-center gap-2 min-w-0 cursor-pointer"
             >
               {overview.guild.iconUrl ? (
@@ -624,11 +811,16 @@ const ConsoleApp: React.FC = () => {
             <button
               onClick={() => {
                 if (lockedToActivityGuild) {
-                  setTab('overview');
+                  navigateToTab('overview', 'push');
                   return;
                 }
-                closeBotAdmin();
-                setSelectedGuildId(null);
+                if (auth?.authenticated) {
+                  navigateToServers('push');
+                } else {
+                  setShowBotAdmin(false);
+                  setSelectedGuildId(null);
+                  syncUrl('/', 'replace');
+                }
               }}
               className="flex items-center gap-2 sm:gap-2.5 min-w-0 cursor-pointer"
             >
@@ -650,7 +842,7 @@ const ConsoleApp: React.FC = () => {
               {!lockedToActivityGuild && (
                 <>
                   <button
-                    onClick={() => setSelectedGuildId(null)}
+                    onClick={() => navigateToServers('push')}
                     className="text-[var(--pf-muted)] hover:text-primary-400 inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <ChevronLeft className="w-4 h-4" /> {t('header.servers')}
@@ -775,10 +967,7 @@ const ConsoleApp: React.FC = () => {
                                 type="button"
                                 role="menuitem"
                                 onClick={() => {
-                                  closeBotAdmin();
-                                  setSelectedGuildId(g.id);
-                                  setTab('overview');
-                                  setProfileMenuOpen(false);
+                                  navigateToGuild(g.id, 'overview', 'push');
                                 }}
                                 className={`w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-xs transition cursor-pointer ${
                                   isCurrent
@@ -874,11 +1063,7 @@ const ConsoleApp: React.FC = () => {
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={() => {
-                          closeBotAdmin();
-                          setSelectedGuildId(null);
-                          setProfileMenuOpen(false);
-                        }}
+                        onClick={() => navigateToServers('push')}
                         className="w-full px-3.5 py-2 text-left text-xs text-[var(--pf-muted)] hover:text-[var(--pf-text)] hover:bg-[var(--pf-card-alt)] flex items-center gap-2 transition cursor-pointer"
                       >
                         <Server className="w-3.5 h-3.5" /> {t('header.allServers')}
@@ -1257,10 +1442,7 @@ const ConsoleApp: React.FC = () => {
               {guilds.map((g) => (
                 <button
                   key={g.id}
-                  onClick={() => {
-                    setSelectedGuildId(g.id);
-                    setTab('overview');
-                  }}
+                  onClick={() => navigateToGuild(g.id, 'overview', 'push')}
                   className="pf-card p-4 text-left hover:border-primary-500 transition flex items-center gap-3.5 cursor-pointer"
                 >
                   {g.iconUrl ? (
@@ -1358,7 +1540,7 @@ const ConsoleApp: React.FC = () => {
                     {grpItems.map((item) => (
                       <button
                         key={item.key}
-                        onClick={() => setTab(item.key)}
+                        onClick={() => navigateToTab(item.key, 'push')}
                         className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-sm font-medium transition cursor-pointer ${
                           tab === item.key
                             ? 'bg-primary-500 text-white'
@@ -1412,7 +1594,7 @@ const ConsoleApp: React.FC = () => {
                 {visibleNav.map((item) => (
                   <button
                     key={item.key}
-                    onClick={() => setTab(item.key)}
+                    onClick={() => navigateToTab(item.key, 'push')}
                     className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold cursor-pointer ${
                       tab === item.key ? 'bg-primary-500 text-white' : 'pf-card text-[var(--pf-muted)]'
                     }`}
@@ -1432,7 +1614,7 @@ const ConsoleApp: React.FC = () => {
                 ))}
               </div>
 
-              {!overview ? (
+              {!effectiveOverview ? (
                 error ? (
                   <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 p-4 text-sm text-red-800 dark:text-red-400 flex items-center justify-between gap-3">
                     <span>{error}</span>
@@ -1455,10 +1637,9 @@ const ConsoleApp: React.FC = () => {
                         onRefresh={() => loadOverview(selectedGuildId)}
                         onNavigate={(targetTab) => {
                           if (targetTab === 'polls' || targetTab === 'insights') {
-                            setWatchlistSubTab(targetTab);
-                            setTab('watchlist');
+                            navigateToTab('watchlist', 'push', targetTab);
                           } else {
-                            setTab(targetTab);
+                            navigateToTab(targetTab, 'push');
                           }
                         }}
                       />
@@ -1469,8 +1650,8 @@ const ConsoleApp: React.FC = () => {
                         isAdmin={effectiveIsAdmin}
                         currentUserId={auth.user?.id || ''}
                         initialSubTab={watchlistSubTab}
-                        onSubTabChange={setWatchlistSubTab}
-                        onOpenStore={() => setTab('store')}
+                        onSubTabChange={handleWatchlistSubTabChange}
+                        onOpenStore={() => navigateToTab('store', 'push')}
                         currency={{
                           currencyName: effectiveOverview.guild.currencyName,
                           currencyEmoji: effectiveOverview.guild.currencyEmoji,
@@ -1535,11 +1716,8 @@ const ConsoleApp: React.FC = () => {
                         isAdmin={effectiveIsAdmin}
                         overview={effectiveOverview}
                         onBalanceUpdated={() => loadOverview(selectedGuildId)}
-                        onOpenCards={() => setTab('cards')}
-                        onOpenWatchlist={() => {
-                          setWatchlistSubTab('lists');
-                          setTab('watchlist');
-                        }}
+                        onOpenCards={() => navigateToTab('cards', 'push')}
+                        onOpenWatchlist={() => navigateToTab('watchlist', 'push', 'lists')}
                       />
                     )}
                     {tab === 'brackets' && (
@@ -1547,14 +1725,16 @@ const ConsoleApp: React.FC = () => {
                         guildId={selectedGuildId}
                         isAdmin={effectiveIsAdmin}
                         overview={effectiveOverview}
+                        routeBracketId={routeBracketId}
+                        onSelectedBracketChange={handleSelectedBracketChange}
                         onBalanceUpdated={() => loadOverview(selectedGuildId)}
-                        onOpenBetting={() => setTab('betting')}
+                        onOpenBetting={() => navigateToTab('betting', 'push')}
                       />
                     )}
                     {tab === 'settings' && effectiveIsAdmin && (
                       <SettingsTab
                         guildId={selectedGuildId}
-                        guildName={overview.guild.name}
+                        guildName={effectiveOverview.guild.name}
                         onSettingsSaved={() => loadOverview(selectedGuildId)}
                       />
                     )}

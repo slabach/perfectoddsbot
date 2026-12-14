@@ -154,7 +154,7 @@ func TestSubscriptionSettingsPortalComponents(t *testing.T) {
 	if webBtn.Style != discordgo.LinkButton || webBtn.Label != "Open Web Portal" {
 		t.Errorf("unexpected web button style/label: style=%v label=%q", webBtn.Style, webBtn.Label)
 	}
-	if !strings.HasSuffix(webBtn.URL, "/?guild=123456&tab=settings") {
+	if !strings.HasSuffix(webBtn.URL, "/servers/123456/settings") {
 		t.Errorf("expected settings deep-link URL, got %q", webBtn.URL)
 	}
 }

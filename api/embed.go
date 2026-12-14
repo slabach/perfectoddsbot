@@ -31,7 +31,47 @@ var (
 	reTwitterTitle   = regexp.MustCompile(`(?is)<meta\s+name=["']twitter:title["'][^>]*/?>`)
 	reTwitterDesc    = regexp.MustCompile(`(?is)<meta\s+name=["']twitter:description["'][^>]*/?>`)
 	reTwitterImgAlt  = regexp.MustCompile(`(?is)<meta\s+name=["']twitter:image:alt["'][^>]*/?>`)
+	validGuildIDSeg  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	validNumericIDSeg = regexp.MustCompile(`^[0-9]{1,20}$`)
+	validPortalTabs  = map[string]bool{
+		"overview":    true,
+		"activity":    true,
+		"betting":     true,
+		"leaderboard": true,
+		"cards":       true,
+		"store":       true,
+		"brackets":    true,
+		"watchlist":   true,
+		"settings":    true,
+		"bot-info":    true,
+		"polls":       true,
+		"insights":    true,
+	}
 )
+
+func isPortalAppRoute(urlPath string) bool {
+	trimmed := strings.Trim(path.Clean(urlPath), "/")
+	if trimmed == "" || trimmed == "." {
+		return false
+	}
+	segs := strings.Split(trimmed, "/")
+	switch len(segs) {
+	case 1:
+		return segs[0] == "servers" || validPortalTabs[segs[0]]
+	case 2:
+		return (segs[0] == "servers" && validGuildIDSeg.MatchString(segs[1])) ||
+			(segs[0] == "watchlist" && (segs[1] == "polls" || segs[1] == "insights")) ||
+			(segs[0] == "brackets" && validNumericIDSeg.MatchString(segs[1]))
+	case 3:
+		return segs[0] == "servers" && validGuildIDSeg.MatchString(segs[1]) && validPortalTabs[segs[2]]
+	case 4:
+		return segs[0] == "servers" && validGuildIDSeg.MatchString(segs[1]) &&
+			((segs[2] == "watchlist" && (segs[3] == "polls" || segs[3] == "insights")) ||
+				(segs[2] == "brackets" && validNumericIDSeg.MatchString(segs[3])))
+	default:
+		return false
+	}
+}
 
 const notFoundHTML = `<!doctype html>
 <html lang="en" class="dark">
@@ -164,6 +204,16 @@ func spaHandler(db *gorm.DB, baseURL string) http.Handler {
 
 		// Owner Bot Admin SPA route (unlisted)
 		if r.URL.Path == "/admin" || r.URL.Path == "/admin/" {
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+			if hasIndex {
+				indexBytes = []byte(injectNoIndexMeta(string(indexBytes)))
+			}
+			writeIndex(w, http.StatusOK, indexBytes)
+			return
+		}
+
+		// Web Portal routes (/servers, /servers/<guildId>/<tab>, /<tab>, etc.)
+		if isPortalAppRoute(r.URL.Path) {
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			if hasIndex {
 				indexBytes = []byte(injectNoIndexMeta(string(indexBytes)))
