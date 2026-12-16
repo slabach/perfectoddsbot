@@ -161,6 +161,7 @@ async function runActivityInit(): Promise<ActivityInitResult> {
     user: tokenRes.user,
     isBotAdmin: tokenRes.isBotAdmin,
     unreadContactCount: tokenRes.unreadContactCount,
+    unreadTicketsCount: tokenRes.unreadTicketsCount,
   };
 
   let activityLocale: string | null = null;

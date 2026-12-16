@@ -10,6 +10,7 @@ export interface AuthState {
   oauthConfigured: boolean;
   isBotAdmin?: boolean;
   unreadContactCount?: number;
+  unreadTicketsCount?: number;
   user?: UserProfile;
 }
 
@@ -1124,6 +1125,26 @@ export interface BroadcastHistoryItem {
 export type ContactCategory = 'support' | 'bug' | 'feature' | 'billing' | 'privacy' | 'other';
 export type ContactStatus = 'new' | 'read' | 'resolved';
 
+export interface TicketAttachmentDTO {
+  id: number;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  url: string;
+  createdAt: string;
+}
+
+export interface TicketReplyDTO {
+  id: number;
+  authorRole: 'user' | 'admin' | string;
+  authorDiscordId?: string;
+  authorName: string;
+  body: string;
+  sentViaDm?: boolean;
+  createdAt: string;
+  attachments: TicketAttachmentDTO[];
+}
+
 export interface ContactMessageItem {
   id: number;
   category: ContactCategory;
@@ -1136,9 +1157,16 @@ export interface ContactMessageItem {
   guildId: string;
   guildName: string;
   status: ContactStatus;
+  locked: boolean;
+  adminUnread: boolean;
+  userUnread: boolean;
   adminNotes: string;
   lastReplyText: string;
   lastRepliedAt?: string | null;
+  lastMessageAt?: string | null;
+  lastMessageBy?: 'user' | 'admin' | string;
+  replyCount: number;
+  attachmentCount: number;
   createdAt: string;
 }
 
@@ -1150,6 +1178,56 @@ export interface BotAdminContactResponse {
     open: number;
     resolved: number;
   };
+}
+
+export interface AdminTicketDetailResponse {
+  ticket: ContactMessageItem;
+  attachments: TicketAttachmentDTO[];
+  replies: TicketReplyDTO[];
+  unreadContactCount: number;
+}
+
+export interface AdminTicketReplyResponse {
+  ok: boolean;
+  reply: TicketReplyDTO;
+  ticket: ContactMessageItem;
+  message: ContactMessageItem;
+  dmSent: boolean;
+  dmWarning?: string;
+}
+
+export interface UserTicketSummary {
+  id: number;
+  category: ContactCategory;
+  subject: string;
+  message: string;
+  guildId: string;
+  guildName: string;
+  status: ContactStatus;
+  locked: boolean;
+  userUnread: boolean;
+  lastMessageAt?: string | null;
+  lastMessageBy?: 'user' | 'admin' | string;
+  replyCount: number;
+  attachmentCount: number;
+  createdAt: string;
+}
+
+export interface UserTicketListResponse {
+  tickets: UserTicketSummary[];
+  counts: {
+    total: number;
+    open: number;
+    resolved: number;
+    unread: number;
+  };
+}
+
+export interface TicketDetailDTO {
+  ticket: UserTicketSummary;
+  attachments: TicketAttachmentDTO[];
+  replies: TicketReplyDTO[];
+  unreadTicketsCount: number;
 }
 
 export interface PortalOnlineNow {

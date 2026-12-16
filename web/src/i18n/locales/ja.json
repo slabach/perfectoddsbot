@@ -17,6 +17,8 @@
   "nav.botInfo": "ボット情報",
   "header.servers": "サーバー",
   "header.botAdmin": "Bot管理",
+  "header.inbox": "受信箱",
+  "header.supportInbox": "サポート受信箱",
   "header.toggleTheme": "ライト / ダークテーマ切替",
   "header.switchServer": "サーバー切替",
   "header.noMutualServers": "共通サーバーが見つかりません",

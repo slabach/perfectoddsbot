@@ -1,9 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Copy, Loader2, Mail, Send, X } from 'lucide-react';
+import { ArrowRight, Check, CheckCircle2, Copy, Inbox, Loader2, Mail, Send, X } from 'lucide-react';
 import { apiFetch } from '../api';
 import { resolveImageUrl } from '../discordActivity';
 import { ContactCategory, MutualGuild, UserProfile } from '../types';
 import { useToast } from './Toast';
+import {
+  AttachmentPicker,
+  extractPastedImages,
+  validateAndMergeAttachments,
+} from './tickets/AttachmentPicker';
 
 export const SUPPORT_EMAIL = 'admin@perfectfall.com';
 
@@ -23,6 +28,9 @@ interface Props {
   guilds?: MutualGuild[];
   defaultGuildId?: string | null;
   defaultGuildName?: string | null;
+  onOpenInbox?: () => void;
+  onOpenTicket?: (ticketId: number) => void;
+  onTicketCreated?: (ticketId: number) => void;
 }
 
 export const ContactModal: React.FC<Props> = ({
@@ -32,6 +40,9 @@ export const ContactModal: React.FC<Props> = ({
   guilds = [],
   defaultGuildId,
   defaultGuildName,
+  onOpenInbox,
+  onOpenTicket,
+  onTicketCreated,
 }) => {
   const toast = useToast();
   const [category, setCategory] = useState<ContactCategory>('support');
@@ -40,6 +51,7 @@ export const ContactModal: React.FC<Props> = ({
   const [contactName, setContactName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [selectedGuildId, setSelectedGuildId] = useState('');
+  const [attachments, setAttachments] = useState<File[]>([]);
   const [website, setWebsite] = useState(''); // hidden honeypot
   const [submitting, setSubmitting] = useState(false);
   const [submittedId, setSubmittedId] = useState<number | null>(null);
@@ -49,6 +61,7 @@ export const ContactModal: React.FC<Props> = ({
     if (!open) return;
     setSelectedGuildId(defaultGuildId || '');
     setSubmittedId(null);
+    setAttachments([]);
   }, [open, defaultGuildId]);
 
   useEffect(() => {
@@ -80,8 +93,17 @@ export const ContactModal: React.FC<Props> = ({
     setMessage('');
     setContactName('');
     setContactEmail('');
+    setAttachments([]);
     setWebsite('');
     setSubmittedId(null);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!isSignedIn) return;
+    const pasted = extractPastedImages(e);
+    if (pasted.length === 0) return;
+    e.preventDefault();
+    setAttachments((prev) => validateAndMergeAttachments(prev, pasted, (msg) => toast.error(msg)));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -112,20 +134,44 @@ export const ContactModal: React.FC<Props> = ({
 
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ ok: boolean; id: number }>('/api/contact', {
-        method: 'POST',
-        body: JSON.stringify({
-          category,
-          subject: trimmedSubject,
-          message: trimmedMessage,
-          contactName: contactName.trim(),
-          contactEmail: trimmedEmail,
-          guildId: selectedGuildId,
-          guildName,
-          website,
-        }),
-      });
-      setSubmittedId(res.id ?? 0);
+      let res: { ok: boolean; id: number; ticketUrl?: string };
+      if (isSignedIn) {
+        const formData = new FormData();
+        formData.append('category', category);
+        formData.append('subject', trimmedSubject);
+        formData.append('message', trimmedMessage);
+        formData.append('contactName', contactName.trim());
+        formData.append('contactEmail', trimmedEmail);
+        formData.append('guildId', selectedGuildId);
+        formData.append('guildName', guildName);
+        formData.append('website', website);
+        for (const file of attachments) {
+          formData.append('attachments', file);
+        }
+        res = await apiFetch<{ ok: boolean; id: number; ticketUrl?: string }>('/api/contact', {
+          method: 'POST',
+          body: formData,
+        });
+      } else {
+        res = await apiFetch<{ ok: boolean; id: number }>('/api/contact', {
+          method: 'POST',
+          body: JSON.stringify({
+            category,
+            subject: trimmedSubject,
+            message: trimmedMessage,
+            contactName: contactName.trim(),
+            contactEmail: trimmedEmail,
+            guildId: selectedGuildId,
+            guildName,
+            website,
+          }),
+        });
+      }
+      const createdId = res.id ?? 0;
+      setSubmittedId(createdId);
+      if (createdId > 0) {
+        onTicketCreated?.(createdId);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed sending message. You can also email ' + SUPPORT_EMAIL);
     } finally {
@@ -153,7 +199,7 @@ export const ContactModal: React.FC<Props> = ({
             <div>
               <div className="pf-micro text-primary-500 dark:text-primary-400">Support &amp; Feedback</div>
               <h2 id="contact-modal-title" className="pf-display text-base font-bold leading-tight">
-                Contact Us
+                {isSignedIn ? 'Open Support Ticket' : 'Contact Us'}
               </h2>
             </div>
           </div>
@@ -166,6 +212,37 @@ export const ContactModal: React.FC<Props> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Shortcut to User Support Inbox (signed in) OR Sign-in Callout (signed out) */}
+        {isSignedIn && onOpenInbox ? (
+          <div className="rounded-lg border border-primary-500/30 bg-primary-500/[0.06] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <span className="text-[var(--pf-muted)]">
+              Looking for an existing conversation or reply?
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenInbox();
+              }}
+              className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 hover:underline shrink-0 cursor-pointer"
+            >
+              <Inbox className="w-3.5 h-3.5" /> View My Tickets <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+        ) : !isSignedIn ? (
+          <div className="rounded-lg border border-primary-500/30 bg-primary-500/[0.06] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[var(--pf-muted)]">
+              Sign in with Discord to attach screenshots and track two-way replies in your Support Inbox.
+            </span>
+            <a
+              href="/auth/discord/login"
+              className="font-semibold text-primary-600 dark:text-primary-400 hover:underline shrink-0"
+            >
+              Sign in
+            </a>
+          </div>
+        ) : null}
 
         {/* Direct Email Callout */}
         <div className="rounded-lg border border-[var(--pf-border)] bg-[var(--pf-card-alt)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -201,13 +278,29 @@ export const ContactModal: React.FC<Props> = ({
               <CheckCircle2 className="w-6 h-6" />
             </div>
             <div className="space-y-1">
-              <h3 className="text-sm font-bold">Message Received!</h3>
+              <h3 className="text-sm font-bold">
+                {submittedId > 0 ? `Ticket #${submittedId} Created!` : 'Message Received!'}
+              </h3>
               <p className="text-xs text-[var(--pf-muted)] leading-relaxed max-w-sm mx-auto">
-                Thanks for reaching out{submittedId > 0 ? ` (Reference #${submittedId})` : ''}. We&apos;ll review your
-                message and follow up{isSignedIn ? ' via Discord DM or email' : ' by email'} as soon as possible.
+                {isSignedIn
+                  ? 'Your ticket is now open in your Support Inbox. If your Discord DMs are open, we also sent a confirmation link there. Reply or add screenshots anytime inside the portal.'
+                  : 'Thanks for reaching out. We’ll review your message and follow up by email as soon as possible.'}
               </p>
             </div>
-            <div className="pt-2 flex items-center justify-center gap-2">
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+              {isSignedIn && submittedId > 0 && onOpenTicket && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = submittedId;
+                    onClose();
+                    onOpenTicket(id);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white px-4 py-1.5 text-xs font-semibold transition cursor-pointer"
+                >
+                  <Inbox className="w-3.5 h-3.5" /> Open Ticket #{submittedId}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={resetForm}
@@ -218,7 +311,11 @@ export const ContactModal: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-md bg-primary-500 hover:bg-primary-600 text-white px-4 py-1.5 text-xs font-semibold transition cursor-pointer"
+                className={`rounded-md px-4 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  isSignedIn && submittedId > 0 && onOpenTicket
+                    ? 'border border-[var(--pf-border)] hover:bg-[var(--pf-card-alt)]'
+                    : 'bg-primary-500 hover:bg-primary-600 text-white'
+                }`}
               >
                 Done
               </button>
@@ -369,10 +466,20 @@ export const ContactModal: React.FC<Props> = ({
                 maxLength={3000}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
-                placeholder="Tell us how we can help..."
+                onPaste={handlePaste}
+                placeholder={
+                  isSignedIn
+                    ? 'Tell us how we can help... (you can also paste screenshots here)'
+                    : 'Tell us how we can help...'
+                }
                 className="pf-input w-full px-3 py-2 text-xs leading-relaxed resize-y"
               />
             </div>
+
+            {/* Screenshots (Signed-in users only) */}
+            {isSignedIn && (
+              <AttachmentPicker files={attachments} onChange={setAttachments} disabled={submitting} />
+            )}
 
             <div className="pt-2 border-t border-[var(--pf-border)] flex items-center justify-end gap-2">
               <button
@@ -388,7 +495,7 @@ export const ContactModal: React.FC<Props> = ({
                 className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 text-white px-4 py-2 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
               >
                 {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                Send Message
+                {isSignedIn ? 'Create Ticket' : 'Send Message'}
               </button>
             </div>
           </form>

@@ -119,7 +119,7 @@ func runApp() {
 		&models.CardRarity{}, &models.Card{}, &models.CardOption{},
 		&models.Bet{}, &models.BetOption{}, &models.BetEntry{}, &models.BetMessage{}, &models.BetIntegrityAlert{},
 		&models.Parlay{}, &models.ParlayEntry{}, &models.UserInventory{},
-		&models.ErrorLog{}, &models.CardPlayHistory{}, &models.CardDrawHistory{}, &models.BroadcastLog{}, &models.ContactMessage{},
+		&models.ErrorLog{}, &models.CardPlayHistory{}, &models.CardDrawHistory{}, &models.BroadcastLog{}, &models.ContactMessage{}, &models.ContactReply{}, &models.ContactAttachment{},
 		&models.PortalUserDaily{}, &models.PortalHourlyStat{}, &models.PortalFeatureDaily{},
 		&models.WatchlistList{}, &models.WatchlistItem{},
 		&models.WatchlistTag{}, &models.WatchlistItemTag{},
@@ -184,6 +184,11 @@ func runApp() {
 	err = services.RunWatchlistMovieOnlyDefaultBackfill(db)
 	if err != nil {
 		log.Fatalf("Error running watchlist movie-only default backfill: %v", err)
+	}
+
+	err = services.RunContactTicketBackfill(db)
+	if err != nil {
+		log.Fatalf("Error running contact ticket backfill: %v", err)
 	}
 
 	token := os.Getenv("DISCORD_BOT_TOKEN")

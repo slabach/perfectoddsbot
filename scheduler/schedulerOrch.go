@@ -216,5 +216,12 @@ func SetupCron(s *discordgo.Session, db *gorm.DB) {
 	})
 	go bracketService.DiscoverUpcomingSportsBrackets(s, db, false)
 
+	// Hard-delete attachment blobs on resolved support tickets older than 90 days (daily at 4:00 AM).
+	addJob("0 0 4 * * *", func() {
+		if err := scheduler_jobs.CleanupResolvedTicketAttachments(db); err != nil {
+			fmt.Println(err)
+		}
+	})
+
 	cronService.Start()
 }

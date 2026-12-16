@@ -93,6 +93,13 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/search", a.RequireAuth(h.HandleMediaSearch))
 	mux.HandleFunc("GET /api/teams", a.RequireAuth(h.HandleListTeams))
 
+	// Authenticated User Support Tickets / Inbox
+	mux.HandleFunc("GET /api/tickets", a.RequireAuth(h.HandleListMyTickets))
+	mux.HandleFunc("GET /api/tickets/{id}", a.RequireAuth(h.HandleGetMyTicket))
+	mux.HandleFunc("POST /api/tickets/{id}/replies", a.RequireAuth(h.HandleReplyMyTicket))
+	mux.HandleFunc("PATCH /api/tickets/{id}", a.RequireAuth(h.HandleUpdateMyTicket))
+	mux.HandleFunc("GET /api/tickets/{id}/attachments/{attachmentId}", a.RequireAuth(h.HandleGetTicketAttachment))
+
 	// Watchlist Console API (gated on guild.WatchlistExpansion)
 	mux.HandleFunc("GET /api/guilds/{id}/overview", a.RequireGuildMember(h.HandleGuildOverview))
 	mux.HandleFunc("GET /api/guilds/{id}/lists", a.RequireGuildMember(requireWatchlistEnabled(h.HandleGetLists)))
@@ -231,8 +238,11 @@ func (srv *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/bot-admin/broadcast/jobs/{jobId}", a.RequireBotAdmin(h.HandleBotAdminBroadcastJobStatus))
 	mux.HandleFunc("GET /api/bot-admin/broadcast/history", a.RequireBotAdmin(h.HandleBotAdminBroadcastHistory))
 	mux.HandleFunc("GET /api/bot-admin/contact", a.RequireBotAdmin(h.HandleBotAdminListContact))
+	mux.HandleFunc("GET /api/bot-admin/contact/{id}", a.RequireBotAdmin(h.HandleBotAdminGetContact))
 	mux.HandleFunc("PATCH /api/bot-admin/contact/{id}", a.RequireBotAdmin(h.HandleBotAdminUpdateContact))
+	mux.HandleFunc("POST /api/bot-admin/contact/{id}/replies", a.RequireBotAdmin(h.HandleBotAdminReplyContact))
 	mux.HandleFunc("POST /api/bot-admin/contact/{id}/reply-dm", a.RequireBotAdmin(h.HandleBotAdminReplyContactDM))
+	mux.HandleFunc("GET /api/bot-admin/contact/{id}/attachments/{attachmentId}", a.RequireBotAdmin(h.HandleGetTicketAttachment))
 	mux.HandleFunc("DELETE /api/bot-admin/contact/{id}", a.RequireBotAdmin(h.HandleBotAdminDeleteContact))
 	mux.HandleFunc("GET /api/bot-admin/portal-usage", a.RequireBotAdmin(h.HandleBotAdminPortalUsage))
 	mux.HandleFunc("GET /api/bot-admin/sports-brackets", a.RequireBotAdmin(h.HandleBotAdminListSportsBrackets))

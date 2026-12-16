@@ -63,6 +63,9 @@ const PublicShareView = lazy(() =>
 const BotAdminPage = lazy(() =>
   import('./pages/BotAdminPage').then((m) => ({ default: m.BotAdminPage }))
 );
+const UserInboxPage = lazy(() =>
+  import('./pages/UserInboxPage').then((m) => ({ default: m.UserInboxPage }))
+);
 const OverviewTab = lazy(() =>
   import('./components/tabs/OverviewTab').then((m) => ({ default: m.OverviewTab }))
 );
@@ -187,12 +190,22 @@ const ConsoleApp: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [viewAsMember, setViewAsMember] = useState(false);
   const [showBotAdmin, setShowBotAdmin] = useState(() => !isDiscordActivity() && window.location.pathname === '/admin');
+  const [adminInitialSection, setAdminInitialSection] = useState<string | null>(null);
+  const [adminInitialTicketId, setAdminInitialTicketId] = useState<number | null>(null);
+  const [showUserInbox, setShowUserInbox] = useState(() => {
+    if (isDiscordActivity()) return false;
+    return window.location.pathname === '/inbox' || window.location.pathname.startsWith('/inbox/');
+  });
+  const [routeInboxTicketId, setRouteInboxTicketId] = useState<number | null>(null);
+  const [inboxRefreshSignal, setInboxRefreshSignal] = useState(0);
   const [unreadContactCount, setUnreadContactCount] = useState(0);
+  const [unreadTicketsCount, setUnreadTicketsCount] = useState(0);
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const isBotAdmin = Boolean(!inActivity && auth?.authenticated && auth.isBotAdmin);
+  const isRealBotAdmin = Boolean(!inActivity && auth?.authenticated && auth.isBotAdmin);
+  const isBotAdmin = isRealBotAdmin && !viewAsMember;
   const lockedToActivityGuild = Boolean(
     inActivity && activityGuildId && guilds.some((g) => g.id === activityGuildId)
   );
@@ -202,16 +215,23 @@ const ConsoleApp: React.FC = () => {
   }, [overview?.guild.language, setGuildLanguage]);
 
   useEffect(() => {
-    if (isBotAdmin && typeof auth?.unreadContactCount === 'number') {
+    if (isRealBotAdmin && typeof auth?.unreadContactCount === 'number') {
       setUnreadContactCount(auth.unreadContactCount);
-    } else if (!isBotAdmin) {
+    } else if (!isRealBotAdmin) {
       setUnreadContactCount(0);
     }
-  }, [isBotAdmin, auth?.unreadContactCount]);
+    if (auth?.authenticated && typeof auth?.unreadTicketsCount === 'number') {
+      setUnreadTicketsCount(auth.unreadTicketsCount);
+    } else if (!auth?.authenticated) {
+      setUnreadTicketsCount(0);
+    }
+  }, [isRealBotAdmin, auth?.authenticated, auth?.unreadContactCount, auth?.unreadTicketsCount]);
 
-  // Periodically refresh unread inbox count for the bot admin while browsing outside /admin.
+  // Periodically refresh unread counts while browsing outside /admin or /inbox.
   useEffect(() => {
-    if (!isBotAdmin || showBotAdmin) return;
+    if (!auth?.authenticated) return;
+    if (!isRealBotAdmin && showUserInbox) return;
+    if (isRealBotAdmin && showBotAdmin && !viewAsMember) return;
     const id = window.setInterval(() => {
       if (document.hidden) return;
       apiFetch<AuthState>('/api/me')
@@ -219,16 +239,19 @@ const ConsoleApp: React.FC = () => {
           if (typeof res.unreadContactCount === 'number') {
             setUnreadContactCount(res.unreadContactCount);
           }
+          if (typeof res.unreadTicketsCount === 'number') {
+            setUnreadTicketsCount(res.unreadTicketsCount);
+          }
         })
         .catch(() => {});
     }, 60_000);
     return () => window.clearInterval(id);
-  }, [isBotAdmin, showBotAdmin]);
+  }, [auth?.authenticated, isRealBotAdmin, showBotAdmin, showUserInbox, viewAsMember]);
 
   // Lightweight portal usage telemetry (strictly skips bot admin traffic).
   const lastTrackedViewRef = useRef<string>('');
   useEffect(() => {
-    if (backendStatus !== 'ready' || !auth || isBotAdmin || showBotAdmin) return;
+    if (backendStatus !== 'ready' || !auth || isRealBotAdmin || showBotAdmin) return;
     let activeTab = 'landing';
     let gId: string | null = null;
     let gName: string | null = null;
@@ -248,10 +271,10 @@ const ConsoleApp: React.FC = () => {
     if (lastTrackedViewRef.current === key) return;
     lastTrackedViewRef.current = key;
     trackPortalEvent({ kind: 'view', tab: activeTab, guildId: gId, guildName: gName });
-  }, [backendStatus, auth, isBotAdmin, showBotAdmin, selectedGuildId, tab, overview?.guild.name, guilds]);
+  }, [backendStatus, auth, isRealBotAdmin, showBotAdmin, selectedGuildId, tab, overview?.guild.name, guilds]);
 
   useEffect(() => {
-    if (backendStatus !== 'ready' || !auth || isBotAdmin || showBotAdmin) return;
+    if (backendStatus !== 'ready' || !auth || isRealBotAdmin || showBotAdmin) return;
     const id = window.setInterval(() => {
       if (document.hidden) return;
       trackPortalEvent({
@@ -275,6 +298,8 @@ const ConsoleApp: React.FC = () => {
   const navigateToServers = useCallback(
     (mode: 'push' | 'replace' = 'push') => {
       setShowBotAdmin(false);
+      setShowUserInbox(false);
+      setRouteInboxTicketId(null);
       setSelectedGuildId(null);
       setRouteBracketId(null);
       setProfileMenuOpen(false);
@@ -294,6 +319,8 @@ const ConsoleApp: React.FC = () => {
       const nextSubTab: WatchlistSubTabKey = targetTab === 'watchlist' ? subTab : 'lists';
       const nextBracket = targetTab === 'brackets' ? bracketId : null;
       setShowBotAdmin(false);
+      setShowUserInbox(false);
+      setRouteInboxTicketId(null);
       setSelectedGuildId(guildId);
       writeLastGuildId(guildId);
       setTab(targetTab);
@@ -384,13 +411,51 @@ const ConsoleApp: React.FC = () => {
         if (botAdmin) {
           setSelectedGuildId(null);
           setRouteBracketId(null);
+          setShowUserInbox(false);
+          setRouteInboxTicketId(null);
+          setAdminInitialSection(route.section ?? null);
+          setAdminInitialTicketId(route.ticketId ?? null);
           setShowBotAdmin(true);
-          syncUrl('/admin', historyMode);
+          syncUrl(
+            buildPortalPath({
+              kind: 'admin',
+              section: route.section ?? null,
+              ticketId: route.ticketId ?? null,
+            }),
+            historyMode
+          );
         } else {
           setShowBotAdmin(false);
+          setShowUserInbox(false);
+          setRouteInboxTicketId(null);
           setSelectedGuildId(null);
           setRouteBracketId(null);
           syncUrl('/servers', 'replace');
+        }
+        return;
+      }
+
+      if (route.kind === 'inbox') {
+        if (botAdmin) {
+          setSelectedGuildId(null);
+          setRouteBracketId(null);
+          setShowUserInbox(false);
+          setAdminInitialSection('inbox');
+          setAdminInitialTicketId(route.ticketId ?? null);
+          setShowBotAdmin(true);
+          syncUrl(
+            buildPortalPath({
+              kind: 'admin',
+              section: 'inbox',
+              ticketId: route.ticketId ?? null,
+            }),
+            'replace'
+          );
+        } else {
+          setShowBotAdmin(false);
+          setShowUserInbox(true);
+          setRouteInboxTicketId(route.ticketId ?? null);
+          syncUrl(buildPortalPath({ kind: 'inbox', ticketId: route.ticketId ?? null }), historyMode);
         }
         return;
       }
@@ -406,6 +471,8 @@ const ConsoleApp: React.FC = () => {
           );
         } else {
           setShowBotAdmin(false);
+          setShowUserInbox(false);
+          setRouteInboxTicketId(null);
           setSelectedGuildId(null);
           setRouteBracketId(null);
           syncUrl('/servers', 'replace');
@@ -425,6 +492,8 @@ const ConsoleApp: React.FC = () => {
           );
         } else {
           setShowBotAdmin(false);
+          setShowUserInbox(false);
+          setRouteInboxTicketId(null);
           setSelectedGuildId(null);
           setRouteBracketId(null);
           syncUrl('/servers', 'replace');
@@ -434,6 +503,8 @@ const ConsoleApp: React.FC = () => {
 
       // 'servers' or 'root' when authenticated -> server picker at /servers
       setShowBotAdmin(false);
+      setShowUserInbox(false);
+      setRouteInboxTicketId(null);
       setSelectedGuildId(null);
       setRouteBracketId(null);
       syncUrl('/servers', historyMode);
@@ -444,6 +515,10 @@ const ConsoleApp: React.FC = () => {
   const openBotAdmin = useCallback(() => {
     setSelectedGuildId(null);
     setRouteBracketId(null);
+    setShowUserInbox(false);
+    setRouteInboxTicketId(null);
+    setAdminInitialSection(null);
+    setAdminInitialTicketId(null);
     setShowBotAdmin(true);
     setProfileMenuOpen(false);
     syncUrl('/admin', 'push');
@@ -456,12 +531,54 @@ const ConsoleApp: React.FC = () => {
     }
   }, [inActivity, syncUrl]);
 
+  const openUserInbox = useCallback(
+    (ticketId: number | null = null, historyMode: 'push' | 'replace' = 'push') => {
+      setShowBotAdmin(false);
+      setShowUserInbox(true);
+      setRouteInboxTicketId(ticketId);
+      setProfileMenuOpen(false);
+      syncUrl(buildPortalPath({ kind: 'inbox', ticketId }), historyMode);
+    },
+    [syncUrl]
+  );
+
+  const handleSelectInboxTicket = useCallback(
+    (ticketId: number | null) => {
+      setRouteInboxTicketId(ticketId);
+      syncUrl(buildPortalPath({ kind: 'inbox', ticketId }), 'push');
+    },
+    [syncUrl]
+  );
+
+  const closeUserInbox = useCallback(() => {
+    setShowUserInbox(false);
+    setRouteInboxTicketId(null);
+    if (!inActivity && (window.location.pathname === '/inbox' || window.location.pathname.startsWith('/inbox/'))) {
+      if (selectedGuildId) {
+        syncUrl(
+          buildPortalPath({
+            kind: 'guild',
+            guildId: selectedGuildId,
+            tab,
+            watchlistSubTab,
+            bracketId: routeBracketId,
+          }),
+          'push'
+        );
+      } else {
+        syncUrl('/servers', 'push');
+      }
+    }
+  }, [inActivity, selectedGuildId, tab, watchlistSubTab, routeBracketId, syncUrl]);
+
   useEffect(() => {
     if (inActivity) return;
     const onPopState = () => {
       const parsed = parsePortalLocation(window.location.pathname, window.location.search);
       if (!auth?.authenticated) {
         setShowBotAdmin(false);
+        setShowUserInbox(false);
+        setRouteInboxTicketId(null);
         setSelectedGuildId(null);
         setRouteBracketId(null);
         const authErr = new URLSearchParams(window.location.search).get('auth_error');
@@ -552,7 +669,8 @@ const ConsoleApp: React.FC = () => {
         if (
           initialRoute.kind === 'guild' ||
           initialRoute.kind === 'shorthand' ||
-          initialRoute.kind === 'admin'
+          initialRoute.kind === 'admin' ||
+          initialRoute.kind === 'inbox'
         ) {
           savePendingRoute(initialRoute);
         }
@@ -560,6 +678,8 @@ const ConsoleApp: React.FC = () => {
         syncUrl(authErr ? `/?auth_error=${encodeURIComponent(authErr)}` : '/', 'replace');
         setSelectedGuildId(null);
         setShowBotAdmin(false);
+        setShowUserInbox(false);
+        setRouteInboxTicketId(null);
         setRouteBracketId(null);
         setAuth(res);
         setBackendStatus('ready');
@@ -620,9 +740,40 @@ const ConsoleApp: React.FC = () => {
       });
   };
 
+  const toggleViewAsMember = useCallback(
+    (forceNext?: boolean) => {
+      const next = typeof forceNext === 'boolean' ? forceNext : !viewAsMember;
+      setViewAsMember(next);
+      setProfileMenuOpen(false);
+      if (next && showBotAdmin) {
+        setShowBotAdmin(false);
+        syncUrl('/servers', 'push');
+      } else if (!next && showUserInbox && isRealBotAdmin) {
+        setShowUserInbox(false);
+        setRouteInboxTicketId(null);
+        syncUrl('/servers', 'push');
+      }
+      if (auth?.authenticated) {
+        apiFetch<AuthState>('/api/me')
+          .then((res) => {
+            if (typeof res.unreadContactCount === 'number') {
+              setUnreadContactCount(res.unreadContactCount);
+            }
+            if (typeof res.unreadTicketsCount === 'number') {
+              setUnreadTicketsCount(res.unreadTicketsCount);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [viewAsMember, showBotAdmin, showUserInbox, isRealBotAdmin, auth?.authenticated, syncUrl]
+  );
+
   useEffect(() => {
     toast.clear();
-    setViewAsMember(false);
+    if (!isRealBotAdmin) {
+      setViewAsMember(false);
+    }
     if (!selectedGuildId) {
       setOverview(null);
       setError(null);
@@ -630,7 +781,7 @@ const ConsoleApp: React.FC = () => {
     }
     setOverview(null);
     loadOverview(selectedGuildId);
-  }, [selectedGuildId, toast]);
+  }, [selectedGuildId, isRealBotAdmin, toast]);
 
   const isRealAdmin = Boolean(overview?.guild.isAdmin);
   const effectiveIsAdmin = isRealAdmin && !viewAsMember;
@@ -709,6 +860,9 @@ const ConsoleApp: React.FC = () => {
     setProfileMenuOpen(false);
     setViewAsMember(false);
     setShowBotAdmin(false);
+    setShowUserInbox(false);
+    setRouteInboxTicketId(null);
+    setUnreadTicketsCount(0);
     writeSessionHint(false);
     writeLastGuildId(null);
     try {
@@ -818,6 +972,8 @@ const ConsoleApp: React.FC = () => {
                   navigateToServers('push');
                 } else {
                   setShowBotAdmin(false);
+                  setShowUserInbox(false);
+                  setRouteInboxTicketId(null);
                   setSelectedGuildId(null);
                   syncUrl('/', 'replace');
                 }
@@ -856,7 +1012,7 @@ const ConsoleApp: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {isBotAdmin && (
+          {isBotAdmin ? (
             <button
               type="button"
               onClick={() => (showBotAdmin ? closeBotAdmin() : openBotAdmin())}
@@ -885,7 +1041,36 @@ const ConsoleApp: React.FC = () => {
                 </span>
               )}
             </button>
-          )}
+          ) : auth?.authenticated ? (
+            <button
+              type="button"
+              onClick={() => (showUserInbox ? closeUserInbox() : openUserInbox(null, 'push'))}
+              className={`relative min-h-[36px] inline-flex items-center gap-1.5 rounded-md border px-2.5 sm:px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                showUserInbox
+                  ? 'bg-primary-500 border-primary-500 text-white'
+                  : 'border-primary-500/50 bg-primary-500/10 text-primary-600 dark:text-primary-400 hover:bg-primary-500 hover:text-white'
+              }`}
+              title={
+                unreadTicketsCount > 0
+                  ? `${t('header.supportInbox')} (${unreadTicketsCount} unread ${unreadTicketsCount === 1 ? 'reply' : 'replies'})`
+                  : t('header.supportInbox')
+              }
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t('header.inbox')}</span>
+              {unreadTicketsCount > 0 && (
+                <span
+                  className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold leading-none ${
+                    showUserInbox
+                      ? 'bg-white text-primary-600'
+                      : 'bg-secondary-500 text-white'
+                  }`}
+                >
+                  {unreadTicketsCount > 99 ? '99+' : unreadTicketsCount}
+                </span>
+              )}
+            </button>
+          ) : null}
           <LanguageSwitcher />
           <button
             onClick={toggle}
@@ -1001,16 +1186,13 @@ const ConsoleApp: React.FC = () => {
                     </div>
                   )}
 
-                  {selectedGuildId && isRealAdmin && (
+                  {((selectedGuildId && isRealAdmin) || isRealBotAdmin) && (
                     <div className="border-t border-[var(--pf-border)] py-1">
                       <button
                         type="button"
                         role="menuitemcheckbox"
                         aria-checked={viewAsMember}
-                        onClick={() => {
-                          setViewAsMember((prev) => !prev);
-                          setProfileMenuOpen(false);
-                        }}
+                        onClick={() => toggleViewAsMember()}
                         className={`w-full px-3.5 py-2 text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
                           viewAsMember
                             ? 'bg-amber-100 dark:bg-pf-heat/15 text-amber-900 dark:text-amber-300 font-semibold'
@@ -1038,7 +1220,7 @@ const ConsoleApp: React.FC = () => {
                   )}
 
                   <div className="border-t border-[var(--pf-border)] py-1">
-                    {isBotAdmin && (
+                    {isBotAdmin ? (
                       <button
                         type="button"
                         role="menuitem"
@@ -1058,8 +1240,28 @@ const ConsoleApp: React.FC = () => {
                           </span>
                         )}
                       </button>
+                    ) : (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => openUserInbox(null, 'push')}
+                        className={`w-full px-3.5 py-2 text-left text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
+                          showUserInbox
+                            ? 'bg-primary-500/15 text-primary-500 dark:text-primary-400 font-semibold'
+                            : 'text-primary-600 dark:text-primary-400 hover:bg-[var(--pf-card-alt)] font-medium'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Mail className="w-3.5 h-3.5" /> {t('header.supportInbox')}
+                        </span>
+                        {unreadTicketsCount > 0 && (
+                          <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-secondary-500 text-white text-[10px] font-bold leading-none">
+                            {unreadTicketsCount > 99 ? '99+' : unreadTicketsCount}
+                          </span>
+                        )}
+                      </button>
                     )}
-                    {!lockedToActivityGuild && (selectedGuildId || showBotAdmin) && (
+                    {!lockedToActivityGuild && (selectedGuildId || showBotAdmin || showUserInbox) && (
                       <button
                         type="button"
                         role="menuitem"
@@ -1419,10 +1621,67 @@ const ConsoleApp: React.FC = () => {
           </main>
         ) : isBotAdmin && showBotAdmin ? (
           <Suspense fallback={<LazyFallback label="Loading Bot Admin..." />}>
-            <BotAdminPage onBack={closeBotAdmin} onUnreadCountChange={setUnreadContactCount} />
+            <BotAdminPage
+              onBack={closeBotAdmin}
+              onUnreadCountChange={setUnreadContactCount}
+              initialSection={adminInitialSection}
+              initialTicketId={adminInitialTicketId}
+            />
           </Suspense>
+        ) : auth?.authenticated && !isBotAdmin && showUserInbox ? (
+          <div className="flex-1 flex flex-col min-w-0">
+            {viewAsMember && isRealBotAdmin && (
+              <div className="w-full max-w-[1280px] mx-auto px-4 sm:px-6 pt-4">
+                <div className="rounded-md bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 px-3.5 py-2 text-xs text-amber-900 dark:text-amber-300 flex items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Eye className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      <strong>{t('preview.bannerTitle')}</strong>
+                      <span className="hidden sm:inline"> — {t('preview.bannerDesc')}</span>
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleViewAsMember(false)}
+                    className="shrink-0 rounded border border-amber-700/40 dark:border-amber-500/40 hover:bg-amber-200/70 dark:hover:bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer"
+                  >
+                    {t('preview.exit')}
+                  </button>
+                </div>
+              </div>
+            )}
+            <Suspense fallback={<LazyFallback label="Loading Support Inbox..." />}>
+              <UserInboxPage
+                user={auth.user}
+                selectedTicketId={routeInboxTicketId}
+                refreshSignal={inboxRefreshSignal}
+                onSelectTicketId={handleSelectInboxTicket}
+                onNewTicket={() => setContactModalOpen(true)}
+                onBack={closeUserInbox}
+                onUnreadCountChange={setUnreadTicketsCount}
+              />
+            </Suspense>
+          </div>
         ) : !selectedGuildId ? (
           <main className="flex-1 p-5 sm:p-8 space-y-5">
+            {viewAsMember && isRealBotAdmin && (
+              <div className="rounded-md bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 px-3.5 py-2 text-xs text-amber-900 dark:text-amber-300 flex items-center justify-between gap-3">
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    <strong>{t('preview.bannerTitle')}</strong>
+                    <span className="hidden sm:inline"> — {t('preview.bannerDesc')}</span>
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => toggleViewAsMember(false)}
+                  className="shrink-0 rounded border border-amber-700/40 dark:border-amber-500/40 hover:bg-amber-200/70 dark:hover:bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer"
+                >
+                  {t('preview.exit')}
+                </button>
+              </div>
+            )}
             {error && <div className="rounded-md bg-red-100/80 dark:bg-pf-loss/15 border border-red-400/50 dark:border-pf-loss/40 px-4 py-2.5 text-sm text-red-800 dark:text-red-400">{error}</div>}
             <div>
               <div className="pf-micro text-primary-400">{t('servers.eyebrow')}</div>
@@ -1570,7 +1829,7 @@ const ConsoleApp: React.FC = () => {
             </aside>
 
             <main className="flex-1 min-w-0 p-4 sm:p-6 space-y-4 sm:space-y-5">
-              {viewAsMember && isRealAdmin && (
+              {viewAsMember && (isRealAdmin || isRealBotAdmin) && (
                 <div className="rounded-md bg-amber-100 dark:bg-pf-heat/15 border border-amber-400/70 dark:border-pf-heat/40 px-3.5 py-2 text-xs text-amber-900 dark:text-amber-300 flex items-center justify-between gap-3">
                   <span className="inline-flex items-center gap-2 min-w-0">
                     <Eye className="w-3.5 h-3.5 shrink-0" />
@@ -1581,7 +1840,7 @@ const ConsoleApp: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setViewAsMember(false)}
+                    onClick={() => toggleViewAsMember(false)}
                     className="shrink-0 rounded border border-amber-700/40 dark:border-amber-500/40 hover:bg-amber-200/70 dark:hover:bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer"
                   >
                     {t('preview.exit')}
@@ -1785,6 +2044,15 @@ const ConsoleApp: React.FC = () => {
         guilds={guilds}
         defaultGuildId={selectedGuildId}
         defaultGuildName={overview?.guild.name}
+        onOpenInbox={
+          auth?.authenticated && !isBotAdmin ? () => openUserInbox(null, 'push') : undefined
+        }
+        onOpenTicket={
+          auth?.authenticated && !isBotAdmin
+            ? (ticketId) => openUserInbox(ticketId, 'push')
+            : undefined
+        }
+        onTicketCreated={() => setInboxRefreshSignal((n) => n + 1)}
       />
     </div>
   );

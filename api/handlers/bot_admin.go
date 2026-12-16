@@ -70,8 +70,10 @@ type botAdminState struct {
 	jobs        map[string]*broadcastJobSnapshot
 	jobOrder    []string
 
-	contactMu   sync.Mutex
-	contactHits map[string][]time.Time
+	contactMu       sync.Mutex
+	contactHits     map[string][]time.Time
+	ticketReplyMu   sync.Mutex
+	ticketReplyHits map[string][]time.Time
 
 	publicStatsMu     sync.Mutex
 	cachedPublicStats *publicStatsResponse
@@ -80,8 +82,9 @@ type botAdminState struct {
 
 func newBotAdminState() *botAdminState {
 	return &botAdminState{
-		jobs:        make(map[string]*broadcastJobSnapshot),
-		contactHits: make(map[string][]time.Time),
+		jobs:            make(map[string]*broadcastJobSnapshot),
+		contactHits:     make(map[string][]time.Time),
+		ticketReplyHits: make(map[string][]time.Time),
 	}
 }
 
@@ -548,7 +551,7 @@ func (h *Handler) HandleBotAdminOverview(w http.ResponseWriter, r *http.Request)
 		cardsDrawnAllTime = sumRow.Total
 
 		h.DB.Model(&models.ErrorLog{}).Where("created_at >= ?", cutoff).Count(&errorsInWindow)
-		h.DB.Model(&models.ContactMessage{}).Where("status = ?", models.ContactStatusNew).Count(&unreadContactCount)
+		h.DB.Model(&models.ContactMessage{}).Where("admin_unread = ?", true).Count(&unreadContactCount)
 	}
 
 	activeGuildIDs := h.computeActiveGuildIDs(cutoff)
@@ -632,7 +635,7 @@ func (h *Handler) HandleBotAdminFeeds(w http.ResponseWriter, r *http.Request) {
 
 	var unreadContactCount int64
 	if h.DB != nil {
-		h.DB.Model(&models.ContactMessage{}).Where("status = ?", models.ContactStatusNew).Count(&unreadContactCount)
+		h.DB.Model(&models.ContactMessage{}).Where("admin_unread = ?", true).Count(&unreadContactCount)
 	}
 	portalOnlineNow := 0
 	if h.Tracker != nil {

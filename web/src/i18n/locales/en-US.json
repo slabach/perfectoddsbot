@@ -17,6 +17,8 @@
   "nav.botInfo": "Bot Info",
   "header.servers": "Servers",
   "header.botAdmin": "Bot Admin",
+  "header.inbox": "Inbox",
+  "header.supportInbox": "Support Inbox",
   "header.toggleTheme": "Toggle Light / Dark theme",
   "header.switchServer": "Switch Server",
   "header.noMutualServers": "No mutual servers found",

@@ -17,6 +17,8 @@
   "nav.botInfo": "Bot-Info",
   "header.servers": "Server",
   "header.botAdmin": "Bot-Admin",
+  "header.inbox": "Postfach",
+  "header.supportInbox": "Support-Postfach",
   "header.toggleTheme": "Helles / Dunkles Design wechseln",
   "header.switchServer": "Server wechseln",
   "header.noMutualServers": "Keine gemeinsamen Server gefunden",

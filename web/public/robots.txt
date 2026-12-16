@@ -3,6 +3,7 @@ Allow: /
 Disallow: /api/
 Disallow: /auth/
 Disallow: /admin
+Disallow: /inbox
 Disallow: /health
 
 Sitemap: https://bot.perfectfall.com/sitemap.xml

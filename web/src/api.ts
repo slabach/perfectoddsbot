@@ -31,13 +31,18 @@ function buildAuthHeaders(extra?: HeadersInit): Record<string, string> {
 
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const { headers: initHeaders, ...restInit } = init || {};
+  const isFormData = typeof FormData !== 'undefined' && restInit.body instanceof FormData;
+  const headers: Record<string, string> = isFormData
+    ? buildAuthHeaders(initHeaders)
+    : {
+        'Content-Type': 'application/json',
+        ...buildAuthHeaders(initHeaders),
+      };
+
   const resp = await fetch(url, {
     credentials: 'include',
     ...restInit,
-    headers: {
-      'Content-Type': 'application/json',
-      ...buildAuthHeaders(initHeaders),
-    },
+    headers,
   });
 
   if (resp.status === 204) {
@@ -81,6 +86,18 @@ export async function downloadAuthenticatedFile(url: string, fallbackFilename: s
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
+  const resp = await fetch(url, {
+    credentials: 'include',
+    headers: buildAuthHeaders(),
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed loading image (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
 }
 
 export function trackPortalEvent(payload: {

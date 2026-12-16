@@ -57,9 +57,10 @@ func isPortalAppRoute(urlPath string) bool {
 	segs := strings.Split(trimmed, "/")
 	switch len(segs) {
 	case 1:
-		return segs[0] == "servers" || validPortalTabs[segs[0]]
+		return segs[0] == "servers" || segs[0] == "inbox" || validPortalTabs[segs[0]]
 	case 2:
 		return (segs[0] == "servers" && validGuildIDSeg.MatchString(segs[1])) ||
+			(segs[0] == "inbox" && validNumericIDSeg.MatchString(segs[1])) ||
 			(segs[0] == "watchlist" && (segs[1] == "polls" || segs[1] == "insights")) ||
 			(segs[0] == "brackets" && validNumericIDSeg.MatchString(segs[1]))
 	case 3:

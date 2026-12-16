@@ -17,6 +17,8 @@
   "nav.botInfo": "機器人資訊",
   "header.servers": "伺服器",
   "header.botAdmin": "機器人管理",
+  "header.inbox": "收件匣",
+  "header.supportInbox": "支援收件匣",
   "header.toggleTheme": "切換淺色 / 深色主題",
   "header.switchServer": "切換伺服器",
   "header.noMutualServers": "找不到共同的伺服器",

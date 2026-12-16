@@ -15,7 +15,8 @@ export type WatchlistSubTabKey = 'lists' | 'polls' | 'insights';
 export type ParsedPortalRoute =
   | { kind: 'root' }
   | { kind: 'servers' }
-  | { kind: 'admin' }
+  | { kind: 'admin'; section?: string | null; ticketId?: number | null }
+  | { kind: 'inbox'; ticketId: number | null }
   | {
       kind: 'guild';
       guildId: string;
@@ -73,9 +74,22 @@ function normalizeTabSegment(rawTab?: string | null): {
 export function parsePortalLocation(pathname: string, search: string): ParsedPortalRoute {
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
   const segs = cleanPath === '/' ? [] : cleanPath.slice(1).split('/');
+  const params = new URLSearchParams(search);
 
   if (segs.length === 1 && segs[0] === 'admin') {
-    return { kind: 'admin' };
+    const rawSection = params.get('section')?.trim() || null;
+    const ticketId = parsePositiveInt(params.get('ticket'));
+    return { kind: 'admin', section: rawSection, ticketId };
+  }
+
+  if (segs[0] === 'inbox') {
+    if (segs.length === 1) {
+      return { kind: 'inbox', ticketId: null };
+    }
+    if (segs.length === 2) {
+      return { kind: 'inbox', ticketId: parsePositiveInt(segs[1]) };
+    }
+    return { kind: 'inbox', ticketId: null };
   }
 
   if (segs.length === 1 && segs[0] === 'servers') {
@@ -156,7 +170,6 @@ export function parsePortalLocation(pathname: string, search: string): ParsedPor
   }
 
   // Legacy query-parameter deep links (e.g. /?guild=<id>&tab=<tab>&bracket=<id>)
-  const params = new URLSearchParams(search);
   const queryGuild = params.get('guild');
   const queryTabRaw = params.get('tab');
   const queryBracket = parsePositiveInt(params.get('bracket'));
@@ -189,7 +202,8 @@ export function parsePortalLocation(pathname: string, search: string): ParsedPor
 export type PortalBuildTarget =
   | { kind: 'root' }
   | { kind: 'servers' }
-  | { kind: 'admin' }
+  | { kind: 'admin'; section?: string | null; ticketId?: number | null }
+  | { kind: 'inbox'; ticketId?: number | null }
   | {
       kind: 'guild';
       guildId: string;
@@ -201,7 +215,19 @@ export type PortalBuildTarget =
 export function buildPortalPath(target: PortalBuildTarget): string {
   if (target.kind === 'root') return '/';
   if (target.kind === 'servers') return '/servers';
-  if (target.kind === 'admin') return '/admin';
+  if (target.kind === 'admin') {
+    const qp = new URLSearchParams();
+    if (target.section) qp.set('section', target.section);
+    if (target.ticketId && target.ticketId > 0) qp.set('ticket', String(target.ticketId));
+    const qs = qp.toString();
+    return qs ? `/admin?${qs}` : '/admin';
+  }
+  if (target.kind === 'inbox') {
+    if (target.ticketId && target.ticketId > 0) {
+      return `/inbox/${target.ticketId}`;
+    }
+    return '/inbox';
+  }
 
   const tab = target.tab ?? 'overview';
   if (tab === 'watchlist' && target.watchlistSubTab && target.watchlistSubTab !== 'lists') {
@@ -235,7 +261,7 @@ export function writeLastGuildId(guildId: string | null): void {
 }
 
 export function savePendingRoute(route: ParsedPortalRoute): void {
-  if (route.kind !== 'guild' && route.kind !== 'shorthand' && route.kind !== 'admin') {
+  if (route.kind !== 'guild' && route.kind !== 'shorthand' && route.kind !== 'admin' && route.kind !== 'inbox') {
     return;
   }
   try {
@@ -265,7 +291,13 @@ export function consumePendingRoute(): ParsedPortalRoute | null {
     if (!parsed || typeof parsed !== 'object') return null;
 
     if (parsed.kind === 'admin') {
-      return { kind: 'admin' };
+      const section = typeof parsed.section === 'string' && parsed.section.trim() ? parsed.section.trim() : null;
+      const ticketId = isValidBracketId(parsed.ticketId) ? parsed.ticketId : null;
+      return { kind: 'admin', section, ticketId };
+    }
+    if (parsed.kind === 'inbox') {
+      const ticketId = isValidBracketId(parsed.ticketId) ? parsed.ticketId : null;
+      return { kind: 'inbox', ticketId };
     }
     if (parsed.kind === 'shorthand') {
       if (

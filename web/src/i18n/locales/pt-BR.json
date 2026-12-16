@@ -17,6 +17,8 @@
   "nav.botInfo": "Info do Bot",
   "header.servers": "Servidores",
   "header.botAdmin": "Admin do Bot",
+  "header.inbox": "Caixa",
+  "header.supportInbox": "Caixa de Suporte",
   "header.toggleTheme": "Alternar tema Claro / Escuro",
   "header.switchServer": "Trocar Servidor",
   "header.noMutualServers": "Nenhum servidor em comum encontrado",

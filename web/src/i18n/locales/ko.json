@@ -17,6 +17,8 @@
   "nav.botInfo": "봇 정보",
   "header.servers": "서버",
   "header.botAdmin": "봇 관리자",
+  "header.inbox": "받은함",
+  "header.supportInbox": "지원 받은함",
   "header.toggleTheme": "라이트 / 다크 테마 전환",
   "header.switchServer": "서버 전환",
   "header.noMutualServers": "함께 있는 서버가 없습니다",

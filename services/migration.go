@@ -1117,3 +1117,77 @@ func RunWatchlistMovieOnlyDefaultBackfill(db *gorm.DB) error {
 
 	return db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error
 }
+
+// RunContactTicketBackfill initializes two-way ticket unread/timestamp fields on legacy
+// contact_messages rows and converts any legacy last_reply_text into ContactReply records.
+func RunContactTicketBackfill(db *gorm.DB) error {
+	const name = "contact_ticket_two_way_backfill"
+	var existing models.Migration
+	if err := db.Where("name = ?", name).First(&existing).Error; err == nil && existing.ID != 0 {
+		return nil
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("checking %s migration status: %w", name, err)
+	}
+
+	if !db.Migrator().HasTable(&models.ContactMessage{}) {
+		if recErr := db.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error; recErr != nil && !isMigrationDuplicateKeyError(recErr) {
+			return fmt.Errorf("record %s migration: %w", name, recErr)
+		}
+		return nil
+	}
+
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`
+			UPDATE contact_messages
+			SET admin_unread = (status = 'new'),
+			    user_unread = 0,
+			    locked = 0,
+			    last_message_at = COALESCE(last_replied_at, created_at),
+			    last_message_by = CASE WHEN last_reply_text <> '' THEN 'admin' ELSE 'user' END
+			WHERE last_message_at IS NULL
+		`).Error; err != nil {
+			return fmt.Errorf("backfill contact_messages two-way fields: %w", err)
+		}
+
+		if tx.Migrator().HasTable(&models.ContactReply{}) {
+			var legacyReplies []models.ContactMessage
+			if err := tx.Where("last_reply_text <> ''").Find(&legacyReplies).Error; err != nil {
+				return fmt.Errorf("query legacy contact replies: %w", err)
+			}
+			for _, m := range legacyReplies {
+				var count int64
+				if err := tx.Model(&models.ContactReply{}).
+					Where("contact_message_id = ?", m.ID).
+					Count(&count).Error; err != nil {
+					return fmt.Errorf("count contact replies for ticket %d: %w", m.ID, err)
+				}
+				if count > 0 {
+					continue
+				}
+				replyAt := m.UpdatedAt
+				if m.LastRepliedAt != nil {
+					replyAt = *m.LastRepliedAt
+				} else if replyAt.IsZero() {
+					replyAt = m.CreatedAt
+				}
+				reply := models.ContactReply{
+					CreatedAt:        replyAt,
+					ContactMessageID: m.ID,
+					AuthorRole:       models.ContactAuthorAdmin,
+					AuthorName:       "Support",
+					Body:             m.LastReplyText,
+					SentViaDM:        true,
+				}
+				if err := tx.Create(&reply).Error; err != nil {
+					return fmt.Errorf("create legacy contact reply for ticket %d: %w", m.ID, err)
+				}
+			}
+		}
+
+		if recErr := tx.Create(&models.Migration{Name: name, ExecutedAt: time.Now()}).Error; recErr != nil && !isMigrationDuplicateKeyError(recErr) {
+			return fmt.Errorf("record %s migration: %w", name, recErr)
+		}
+		return nil
+	})
+	return err
+}

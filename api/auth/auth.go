@@ -572,11 +572,17 @@ func (m *Manager) buildAuthMePayload(sess *SessionData) map[string]interface{} {
 			"avatarUrl":   discordAvatarURL(sess.UserID, sess.Avatar),
 		},
 	}
+	var userUnread int64
+	if m.DB != nil {
+		m.DB.Model(&models.ContactMessage{}).Where("discord_user_id = ? AND user_unread = ?", sess.UserID, true).Count(&userUnread)
+	}
+	payload["unreadTicketsCount"] = userUnread
+
 	if m.IsBotAdmin(sess.UserID) {
 		payload["isBotAdmin"] = true
 		var unread int64
 		if m.DB != nil {
-			m.DB.Model(&models.ContactMessage{}).Where("status = ?", models.ContactStatusNew).Count(&unread)
+			m.DB.Model(&models.ContactMessage{}).Where("admin_unread = ?", true).Count(&unread)
 		}
 		payload["unreadContactCount"] = unread
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"perfectOddsBot/api/auth"
@@ -1557,14 +1558,18 @@ func TestBotAdminContactInbox_AuthUpdateReplyAndDelete(t *testing.T) {
 
 		h := handlers.New(nil, gdb, nil, "https://bot.perfectfall.com")
 
-		// PATCH status + notes
+		// PATCH status + notes + locked
 		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
 			WithArgs(7, 1).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subject", "message", "contact_email"}).
 				AddRow(7, "new", "Need help", "Question body here", "a@b.com"))
 		mock.ExpectExec("UPDATE `contact_messages` SET").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery("SELECT contact_message_id, COUNT\\(\\*\\) AS cnt FROM `contact_replies`").
+			WillReturnRows(sqlmock.NewRows([]string{"contact_message_id", "cnt"}))
+		mock.ExpectQuery("SELECT contact_message_id, COUNT\\(\\*\\) AS cnt FROM `contact_attachments`").
+			WillReturnRows(sqlmock.NewRows([]string{"contact_message_id", "cnt"}))
 
-		reqPatch := httptest.NewRequest(http.MethodPatch, "/api/bot-admin/contact/7", bytes.NewBufferString(`{"status":"resolved","adminNotes":"Handled via email"}`))
+		reqPatch := httptest.NewRequest(http.MethodPatch, "/api/bot-admin/contact/7", bytes.NewBufferString(`{"status":"resolved","adminNotes":"Handled via email","locked":true}`))
 		reqPatch.SetPathValue("id", "7")
 		recPatch := httptest.NewRecorder()
 		h.HandleBotAdminUpdateContact(recPatch, reqPatch)
@@ -1585,9 +1590,16 @@ func TestBotAdminContactInbox_AuthUpdateReplyAndDelete(t *testing.T) {
 			t.Fatalf("expected 400 when ticket has no DiscordUserID, got %d body=%s", recReply.Code, recReply.Body.String())
 		}
 
-		// DELETE soft-deletes ticket
+		// DELETE hard-deletes attachments and soft-deletes replies + ticket
+		mock.ExpectBegin()
+		mock.ExpectExec("DELETE FROM `contact_attachments` WHERE contact_message_id = \\?").
+			WithArgs(sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("UPDATE `contact_replies` SET `deleted_at`=\\? WHERE contact_message_id = \\?").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec("UPDATE `contact_messages` SET `deleted_at`=\\? WHERE `contact_messages`\\.`id` = \\?").
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 		reqDel := httptest.NewRequest(http.MethodDelete, "/api/bot-admin/contact/7", nil)
 		reqDel.SetPathValue("id", "7")
 		recDel := httptest.NewRecorder()
@@ -2211,6 +2223,8 @@ func TestPortalAppRoutes(t *testing.T) {
 
 	allowedRoutes := []string{
 		"/servers",
+		"/inbox",
+		"/inbox/42",
 		"/servers/123456",
 		"/servers/123456/overview",
 		"/servers/123456/activity",
@@ -2501,4 +2515,365 @@ func TestHandleCreateWebBet_MultiOptionRequiresPro(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "PerfectOdds Pro") {
 		t.Fatalf("expected PerfectOdds Pro message in body, got %s", rec.Body.String())
 	}
+}
+
+func buildTestMultipartRequest(t *testing.T, urlPath string, fields map[string]string, files map[string][]byte) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatalf("WriteField %s: %v", k, err)
+		}
+	}
+	for name, content := range files {
+		fw, err := mw.CreateFormFile("attachments", name)
+		if err != nil {
+			t.Fatalf("CreateFormFile %s: %v", name, err)
+		}
+		if _, err := fw.Write(content); err != nil {
+			t.Fatalf("Write %s: %v", name, err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("Close multipart writer: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, urlPath, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req
+}
+
+func TestContactTicket_MultipartValidationAndAttachments(t *testing.T) {
+	// Valid minimal 1x1 PNG bytes
+	validPNG := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+
+	mgr := &auth.Manager{
+		SessionSecret: []byte("test-secret-key"),
+		BotAdminIDs:   []string{"owner-1"},
+		BaseURL:       "https://bot.perfectfall.com",
+	}
+	userTok, _ := mgr.SignSession(&auth.SessionData{
+		UserID:      "user-42",
+		Username:    "kaleb",
+		DisplayName: "Kaleb",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+
+	t.Run("rejects attachments from unauthenticated visitors", func(t *testing.T) {
+		h := handlers.New(nil, nil, mgr, mgr.BaseURL)
+		req := buildTestMultipartRequest(t, "/api/contact", map[string]string{
+			"category":     "bug",
+			"subject":      "Button broken",
+			"message":      "Here is a screenshot of what happened.",
+			"contactEmail": "anon@example.com",
+		}, map[string][]byte{"shot.png": validPNG})
+		rec := httptest.NewRecorder()
+		h.HandleSubmitContact(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 when unauthenticated user uploads attachment, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("rejects SVG / non-image payloads even when signed in", func(t *testing.T) {
+		h := handlers.New(nil, nil, mgr, mgr.BaseURL)
+		req := buildTestMultipartRequest(t, "/api/contact", map[string]string{
+			"category": "bug",
+			"subject":  "SVG attempt",
+			"message":  "Trying to upload an SVG payload here.",
+		}, map[string][]byte{"xss.svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)})
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: userTok})
+		rec := httptest.NewRecorder()
+		h.HandleSubmitContact(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for SVG upload, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("saves authenticated ticket with PNG screenshot and returns ticketUrl", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		h := handlers.New(nil, gdb, mgr, mgr.BaseURL)
+		mock.ExpectBegin()
+		mock.ExpectExec("INSERT INTO `contact_messages`").WillReturnResult(sqlmock.NewResult(15, 1))
+		mock.ExpectExec("INSERT INTO `contact_attachments`").WillReturnResult(sqlmock.NewResult(99, 1))
+		mock.ExpectCommit()
+
+		req := buildTestMultipartRequest(t, "/api/contact", map[string]string{
+			"category": "bug",
+			"subject":  "Bet slip glitch",
+			"message":  "Attached screenshot showing the bet slip state.",
+		}, map[string][]byte{"shot.png": validPNG})
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: userTok})
+		req.RemoteAddr = "198.51.100.77:1234"
+		rec := httptest.NewRecorder()
+		h.HandleSubmitContact(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201 Created, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"/inbox/15"`) {
+			t.Fatalf("expected ticketUrl /inbox/15 in response, got %s", rec.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}
+
+func TestUserTicketsInbox_IDORLockingReplyAndAttachments(t *testing.T) {
+	mgr := &auth.Manager{
+		SessionSecret: []byte("test-secret-key"),
+		BotAdminIDs:   []string{"owner-1"},
+		BaseURL:       "https://bot.perfectfall.com",
+	}
+	userTok, _ := mgr.SignSession(&auth.SessionData{
+		UserID:      "user-42",
+		Username:    "kaleb",
+		DisplayName: "Kaleb",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	otherTok, _ := mgr.SignSession(&auth.SessionData{
+		UserID:      "user-99",
+		Username:    "stranger",
+		DisplayName: "Stranger",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	ownerTok, _ := mgr.SignSession(&auth.SessionData{
+		UserID:      "owner-1",
+		Username:    "byron",
+		DisplayName: "Byron",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+
+	t.Run("GET /api/tickets scopes to user and omits adminNotes", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		srv := &Server{Auth: mgr, Handlers: handlers.New(nil, gdb, mgr, mgr.BaseURL)}
+		router := srv.Handler()
+
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM `contact_messages` WHERE discord_user_id = \\?").
+			WithArgs("user-42").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM `contact_messages` WHERE .*discord_user_id = \\? AND status = \\?").
+			WithArgs("user-42", "resolved").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM `contact_messages` WHERE .*discord_user_id = \\? AND user_unread = \\?").
+			WithArgs("user-42", true).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE discord_user_id = \\?").
+			WithArgs("user-42", 100).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "category", "subject", "message", "discord_user_id", "status", "user_unread", "admin_notes", "created_at"}).
+				AddRow(5, "support", "Need help", "Original question", "user-42", "read", true, "SECRET ADMIN NOTE", time.Now()))
+		mock.ExpectQuery("SELECT contact_message_id, COUNT\\(\\*\\) AS cnt FROM `contact_replies`").
+			WillReturnRows(sqlmock.NewRows([]string{"contact_message_id", "cnt"}).AddRow(5, 1))
+		mock.ExpectQuery("SELECT contact_message_id, COUNT\\(\\*\\) AS cnt FROM `contact_attachments`").
+			WillReturnRows(sqlmock.NewRows([]string{"contact_message_id", "cnt"}).AddRow(5, 0))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/tickets", nil)
+		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: userTok})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "SECRET ADMIN NOTE") || strings.Contains(rec.Body.String(), "adminNotes") {
+			t.Fatalf("user ticket list must never expose adminNotes: %s", rec.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("GET /api/tickets/{id} clears user_unread for owner and returns 404 for another user", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		srv := &Server{Auth: mgr, Handlers: handlers.New(nil, gdb, mgr, mgr.BaseURL)}
+		router := srv.Handler()
+
+		// Stranger gets 404
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_user_id", "status", "user_unread"}).
+				AddRow(5, "user-42", "read", true))
+		reqOther := httptest.NewRequest(http.MethodGet, "/api/tickets/5", nil)
+		reqOther.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: otherTok})
+		recOther := httptest.NewRecorder()
+		router.ServeHTTP(recOther, reqOther)
+		if recOther.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for non-owner, got %d body=%s", recOther.Code, recOther.Body.String())
+		}
+
+		// Owner opens ticket -> clears user_unread
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_user_id", "status", "user_unread", "created_at"}).
+				AddRow(5, "user-42", "read", true, time.Now()))
+		mock.ExpectExec("UPDATE `contact_messages` SET `user_unread`=\\?").
+			WithArgs(false, sqlmock.AnyArg(), 5).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery("SELECT \\* FROM `contact_replies` WHERE contact_message_id = \\?").
+			WithArgs(5).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "contact_message_id", "author_role", "author_name", "body", "created_at"}))
+		mock.ExpectQuery("SELECT id, created_at, contact_message_id, contact_reply_id, filename, content_type, size_bytes FROM `contact_attachments`").
+			WithArgs(5).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "contact_message_id", "contact_reply_id", "filename", "content_type", "size_bytes"}))
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM `contact_messages` WHERE .*discord_user_id = \\? AND user_unread = \\?").
+			WithArgs("user-42", true).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+
+		reqOwn := httptest.NewRequest(http.MethodGet, "/api/tickets/5", nil)
+		reqOwn.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: userTok})
+		recOwn := httptest.NewRecorder()
+		router.ServeHTTP(recOwn, reqOwn)
+		if recOwn.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for owner, got %d body=%s", recOwn.Code, recOwn.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("locked ticket returns 403 on user reply and status patch; unlocked resolved ticket auto-reopens on reply", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		srv := &Server{Auth: mgr, Handlers: handlers.New(nil, gdb, mgr, mgr.BaseURL)}
+		router := srv.Handler()
+
+		// Locked reply -> 403
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_user_id", "status", "locked"}).
+				AddRow(5, "user-42", "resolved", true))
+		reqLockedReply := httptest.NewRequest(http.MethodPost, "/api/tickets/5/replies", bytes.NewBufferString(`{"body":"Can I reopen?"}`))
+		reqLockedReply.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: userTok})
+		recLockedReply := httptest.NewRecorder()
+		router.ServeHTTP(recLockedReply, reqLockedReply)
+		if recLockedReply.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 on locked ticket reply, got %d body=%s", recLockedReply.Code, recLockedReply.Body.String())
+		}
+
+		// Locked PATCH -> 403
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_user_id", "status", "locked"}).
+				AddRow(5, "user-42", "resolved", true))
+		reqLockedPatch := httptest.NewRequest(http.MethodPatch, "/api/tickets/5", bytes.NewBufferString(`{"status":"open"}`))
+		reqLockedPatch.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: userTok})
+		recLockedPatch := httptest.NewRecorder()
+		router.ServeHTTP(recLockedPatch, reqLockedPatch)
+		if recLockedPatch.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 on locked ticket patch, got %d body=%s", recLockedPatch.Code, recLockedPatch.Body.String())
+		}
+
+		// Unlocked resolved reply -> 201 and auto-reopens (status='new', admin_unread=true)
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_user_id", "status", "locked", "subject"}).
+				AddRow(5, "user-42", "resolved", false, "Resolved issue"))
+		mock.ExpectBegin()
+		mock.ExpectExec("INSERT INTO `contact_replies`").WillReturnResult(sqlmock.NewResult(21, 1))
+		mock.ExpectExec("UPDATE `contact_messages` SET").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		mock.ExpectQuery("SELECT contact_message_id, COUNT\\(\\*\\) AS cnt FROM `contact_replies`").
+			WillReturnRows(sqlmock.NewRows([]string{"contact_message_id", "cnt"}).AddRow(5, 1))
+		mock.ExpectQuery("SELECT contact_message_id, COUNT\\(\\*\\) AS cnt FROM `contact_attachments`").
+			WillReturnRows(sqlmock.NewRows([]string{"contact_message_id", "cnt"}).AddRow(5, 0))
+
+		reqReopen := httptest.NewRequest(http.MethodPost, "/api/tickets/5/replies", bytes.NewBufferString(`{"body":"Still happening!"}`))
+		reqReopen.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: userTok})
+		recReopen := httptest.NewRecorder()
+		router.ServeHTTP(recReopen, reqReopen)
+		if recReopen.Code != http.StatusCreated {
+			t.Fatalf("expected 201 on unlocked reply, got %d body=%s", recReopen.Code, recReopen.Body.String())
+		}
+		if !strings.Contains(recReopen.Body.String(), `"status":"new"`) {
+			t.Fatalf("expected ticket status to auto-reopen to new, got %s", recReopen.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("attachment download streams image with nosniff for owner/admin and 404 for stranger", func(t *testing.T) {
+		gdb, mock, cleanup := openAPITestMockDB(t)
+		defer cleanup()
+
+		srv := &Server{Auth: mgr, Handlers: handlers.New(nil, gdb, mgr, mgr.BaseURL)}
+		router := srv.Handler()
+
+		// Stranger blocked with 404
+		mock.ExpectQuery("SELECT id, discord_user_id FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_user_id"}).AddRow(5, "user-42"))
+		reqStranger := httptest.NewRequest(http.MethodGet, "/api/tickets/5/attachments/99", nil)
+		reqStranger.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: otherTok})
+		recStranger := httptest.NewRecorder()
+		router.ServeHTTP(recStranger, reqStranger)
+		if recStranger.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for unauthorized attachment fetch, got %d", recStranger.Code)
+		}
+
+		// Owner succeeds with nosniff
+		mock.ExpectQuery("SELECT id, discord_user_id FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_user_id"}).AddRow(5, "user-42"))
+		mock.ExpectQuery("SELECT \\* FROM `contact_attachments` WHERE .*id = \\? AND contact_message_id = \\?").
+			WithArgs(99, 5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "contact_message_id", "filename", "content_type", "size_bytes", "data"}).
+				AddRow(99, 5, "shot.png", "image/png", 4, []byte("PNG!")))
+		reqOwner := httptest.NewRequest(http.MethodGet, "/api/tickets/5/attachments/99", nil)
+		reqOwner.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: userTok})
+		recOwner := httptest.NewRecorder()
+		router.ServeHTTP(recOwner, reqOwner)
+		if recOwner.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for owner attachment fetch, got %d body=%s", recOwner.Code, recOwner.Body.String())
+		}
+		if recOwner.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("expected X-Content-Type-Options: nosniff")
+		}
+		if recOwner.Header().Get("Content-Type") != "image/png" {
+			t.Fatalf("expected Content-Type image/png, got %q", recOwner.Header().Get("Content-Type"))
+		}
+
+		// Admin succeeds via /api/bot-admin/contact/{id}/replies even when Discord session is nil (dmSent=false)
+		mock.ExpectQuery("SELECT \\* FROM `contact_messages` WHERE `contact_messages`\\.`id` = \\?").
+			WithArgs(5, 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "discord_user_id", "status", "subject"}).
+				AddRow(5, "user-42", "new", "Need help"))
+		mock.ExpectBegin()
+		mock.ExpectExec("INSERT INTO `contact_replies`").WillReturnResult(sqlmock.NewResult(22, 1))
+		mock.ExpectExec("UPDATE `contact_messages` SET").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		mock.ExpectQuery("SELECT contact_message_id, COUNT\\(\\*\\) AS cnt FROM `contact_replies`").
+			WillReturnRows(sqlmock.NewRows([]string{"contact_message_id", "cnt"}).AddRow(5, 2))
+		mock.ExpectQuery("SELECT contact_message_id, COUNT\\(\\*\\) AS cnt FROM `contact_attachments`").
+			WillReturnRows(sqlmock.NewRows([]string{"contact_message_id", "cnt"}).AddRow(5, 1))
+
+		reqAdminReply := httptest.NewRequest(http.MethodPost, "/api/bot-admin/contact/5/replies", bytes.NewBufferString(`{"reply":"We fixed this!","sendDmNotification":true}`))
+		reqAdminReply.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: ownerTok})
+		recAdminReply := httptest.NewRecorder()
+		router.ServeHTTP(recAdminReply, reqAdminReply)
+		if recAdminReply.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for admin portal reply with nil discord session, got %d body=%s", recAdminReply.Code, recAdminReply.Body.String())
+		}
+		if !strings.Contains(recAdminReply.Body.String(), `"authorName":"Byron"`) || !strings.Contains(recAdminReply.Body.String(), `"dmSent":false`) {
+			t.Fatalf("unexpected admin reply payload: %s", recAdminReply.Body.String())
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
 }
